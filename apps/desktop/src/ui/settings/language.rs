@@ -78,6 +78,7 @@ pub(super) fn view(s: &State, p: Palette) -> El {
                 press(option, format!("settings-language-{key}"), name, move |s| {
                     s.update_look(|prefs| prefs.language = language);
                     s.appearance.language.activate();
+                    s.restore_unread_indicator();
                     if let Some(tray) = &s.tray {
                         tray.set_menu(crate::tray::menu());
                     }

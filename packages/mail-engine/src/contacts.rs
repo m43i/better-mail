@@ -60,6 +60,17 @@ impl Contact {
     }
 }
 
+pub fn addresses(header: &str) -> Vec<String> {
+    header
+        .parse::<Mailboxes>()
+        .map(|v| {
+            v.iter()
+                .map(|m| m.email.to_string().to_ascii_lowercase())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn contains_address(header: &str, address: &str) -> bool {
     header.parse::<Mailboxes>().is_ok_and(|mailboxes| {
         mailboxes
@@ -68,96 +79,10 @@ pub(crate) fn contains_address(header: &str, address: &str) -> bool {
     })
 }
 
+pub(crate) mod recipients;
+pub use recipients::ContactDirectory;
+
 impl Engine {
-    pub fn contacts(&self) -> Result<Vec<Contact>> {
-        let mut contacts = BTreeMap::new();
-        let mut saved = self
-            .db
-            .prepare("SELECT id,name,email FROM contacts")
-            .map_err(service("Contacts"))?;
-        let mut rows = saved.query([]).map_err(service("Contacts"))?;
-        while let Some(row) = rows.next().map_err(service("Contacts"))? {
-            let id: String = row.get(0).map_err(service("Contacts"))?;
-            let email: String = row.get(2).map_err(service("Contacts"))?;
-            contacts.insert(
-                email.to_ascii_lowercase(),
-                Contact {
-                    id: Some(Uuid::parse_str(&id).map_err(service("Contact ID"))?),
-                    name: row.get(1).map_err(service("Contacts"))?,
-                    email,
-                    accounts: vec![],
-                },
-            );
-        }
-        let mut ignored = self
-            .db
-            .prepare("SELECT email FROM accounts UNION SELECT email FROM hidden_correspondents")
-            .map_err(service("Contacts"))?;
-        let ignored: HashSet<_> = ignored
-            .query_map([], |r| {
-                r.get::<_, String>(0).map(|v| v.to_ascii_lowercase())
-            })
-            .map_err(service("Contacts"))?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(service("Contacts"))?;
-
-        let mut indexed = self.db.prepare(
-            "SELECT DISTINCT m.account, json_extract(CAST(m.data AS TEXT),'$.from') AS sender, a.email,
-                 CASE WHEN instr(lower(json_extract(CAST(m.data AS TEXT),'$.from')),lower(a.email))>0
-                    THEN json_extract(CAST(m.data AS TEXT),'$.to') END AS recipients
-             FROM thread_messages m JOIN accounts a ON m.account=a.id
-             WHERE sender IS NOT NULL AND sender != '' ORDER BY m.account,sender,recipients"
-        ).map_err(service("Mail correspondents"))?;
-        let mut rows = indexed.query([]).map_err(service("Mail correspondents"))?;
-        while let Some(row) = rows.next().map_err(service("Mail correspondents"))? {
-            let id: String = row.get(0).map_err(service("Mail correspondents"))?;
-            let account = Uuid::parse_str(&id).map_err(service("Account ID"))?;
-            let from: String = row.get(1).map_err(service("Mail correspondents"))?;
-            let Ok(senders) = from.parse::<Mailboxes>() else {
-                continue;
-            };
-            let own: String = row.get(2).map_err(service("Mail correspondents"))?;
-            let recipients: Option<String> = row.get(3).map_err(service("Mail correspondents"))?;
-            let outgoing = senders
-                .iter()
-                .any(|m| m.email.to_string().eq_ignore_ascii_case(&own));
-            let others = outgoing
-                .then(|| recipients?.parse::<Mailboxes>().ok())
-                .flatten();
-            for mailbox in senders.iter().chain(others.iter().flat_map(|m| m.iter())) {
-                let email = mailbox.email.to_string();
-                let normalized = email.to_ascii_lowercase();
-                if ignored.contains(&normalized) {
-                    continue;
-                }
-                let person = contacts.entry(normalized).or_insert_with(|| Contact {
-                    id: None,
-                    name: String::new(),
-                    email,
-                    accounts: vec![],
-                });
-                if person.id.is_none()
-                    && person.name.is_empty()
-                    && let Some(name) = &mailbox.name
-                {
-                    person.name.clone_from(name);
-                }
-                if !person.accounts.contains(&account) {
-                    person.accounts.push(account);
-                }
-            }
-        }
-        let mut result: Vec<_> = contacts.into_values().collect();
-        result.sort_by_cached_key(|c| {
-            (
-                c.id.is_none(),
-                c.display_name().to_lowercase(),
-                c.email.to_ascii_lowercase(),
-            )
-        });
-        Ok(result)
-    }
-
     pub fn save_contact(&mut self, id: Option<Uuid>, name: &str, email: &str) -> Result<Uuid> {
         let email: lettre::Address = email.trim().parse().map_err(service("Email address"))?;
         let name = name.trim();
@@ -222,6 +147,110 @@ mod tests {
             )
             .unwrap();
         account
+    }
+
+    #[test]
+    fn completion_uses_saved_contacts_frequency_recency_and_the_sending_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::open_at(dir.path()).unwrap();
+        let home = account(&engine, "me@home.test");
+        let work = account(&engine, "me@work.test");
+        let junk = mail_core::Folder {
+            id: "opaque-id".into(),
+            name: "Junk Email".into(),
+            role: mail_core::FolderRole::Spam,
+            inbox: false,
+        };
+        engine
+            .db
+            .execute(
+                "INSERT INTO cache(account,kind,folder,resource,data) VALUES(?,'folders','','',?)",
+                params![home.id.to_string(), serde_json::to_vec(&[junk]).unwrap()],
+            )
+            .unwrap();
+        engine
+            .index_messages(
+                home.id,
+                "opaque-id",
+                &[Summary {
+                    id: "1".into(),
+                    from: "Unknown <unsolicited@example.org>".into(),
+                    ..Default::default()
+                }],
+                false,
+            )
+            .unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        engine
+            .save_contact(None, "Alex Friend", "friend@example.org")
+            .unwrap();
+        for (acct, email, count, when) in [
+            (&home, "recent", 1, now),
+            (&home, "old", 1, now - 90 * 86_400_000),
+            (&work, "client", 9, now),
+            (&home, "partner", 7, now),
+        ] {
+            for id in 0..count {
+                let sent = Summary {
+                    id: format!("{email}-{id}"),
+                    internet_id: Some(format!("<{email}-{id}@example.org>")),
+                    from: acct.email.clone(),
+                    to: format!("Alex {email} <{email}@example.org>"),
+                    received_at_ms: Some(when),
+                    ..Default::default()
+                };
+                engine
+                    .index_messages(acct.id, "Sent", std::slice::from_ref(&sent), false)
+                    .unwrap();
+                engine
+                    .index_messages(acct.id, "Copies", &[sent], false)
+                    .unwrap();
+            }
+        }
+        let count: i64 = engine
+            .db
+            .query_row(
+                "SELECT sent FROM recipient_activity WHERE email='partner@example.org'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 7);
+        let draft = mail_core::Draft {
+            cc: "Alex CC <cc@example.org>".into(),
+            bcc: "Alex BCC <bcc@example.org>".into(),
+            ..Default::default()
+        };
+        recipients::submitted(&engine.db, home.id, &draft).unwrap();
+        drop(engine);
+        let engine = Engine::open_at(dir.path()).unwrap();
+        let directory = engine.contact_directory().unwrap();
+        assert!(
+            directory
+                .suggest("unsolicited", Some(home.id), &HashSet::new(), now)
+                .is_empty()
+        );
+        let matches = |account, excluded: &HashSet<String>| {
+            directory
+                .suggest("alex", Some(account), excluded, now)
+                .into_iter()
+                .map(|c| c.email.as_str())
+                .collect::<Vec<_>>()
+        };
+        let home_list = matches(home.id, &HashSet::new());
+        assert_eq!(home_list[0], "partner@example.org");
+        assert!(
+            home_list.contains(&"recent@example.org") && !home_list.contains(&"old@example.org")
+        );
+        assert_eq!(matches(work.id, &HashSet::new())[0], "client@example.org");
+        assert!(
+            !matches(home.id, &HashSet::from(["partner@example.org".into()]))
+                .contains(&"partner@example.org")
+        );
+        assert_eq!(
+            directory.suggest("alex friend", None, &Default::default(), now)[0].email,
+            "friend@example.org"
+        );
     }
 
     #[test]

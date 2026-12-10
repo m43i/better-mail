@@ -101,7 +101,7 @@ pub fn chips(p: Palette, tags: &[&Tag], limit: usize) -> El {
 
 /// Applied tags with a button to choose more. `key` names this placement for focus and tests.
 pub fn tag_field(s: &State, p: Palette, target: &TagTarget, key: &str) -> El {
-    let applied = s.tags.book.on(target);
+    let applied = s.shown_tags(target);
     let open = s.tags.picker.as_ref() == Some(target);
     let mut line = row().w_full().gap(5.).center_y().flex_wrap().items_center();
     for tag in &applied {
@@ -169,7 +169,7 @@ pub fn picker(s: &State, p: Palette, target: &TagTarget, key: &str) -> El {
         .items_center()
         .focus_group();
     for tag in s.tags.book.tags() {
-        let on = s.tags.book.has(target, tag.id);
+        let on = s.has_tag(target, tag.id);
         let (target, id) = (target.clone(), tag.id);
         let mut surface = chip_surface(p, tag, on).max_w(180.).hover(p.hover);
         if on {
@@ -349,5 +349,66 @@ pub fn dialog(s: &State, p: Palette, root: El) -> El {
                 .focus_return(editor.return_to.clone())
                 .cursor(Cursor::Default),
             ),
+    )
+}
+
+/// A sidebar tag's context menu: edit or delete the tag.
+pub(super) fn menu_overlay(s: &State, p: Palette, root: El) -> El {
+    let Some(menu) = &s.tags.menu else {
+        return root;
+    };
+    let item = |key: &str, name: L, glyph: &'static rune::Icon, delete: bool| {
+        row()
+            .key(key)
+            .w_full()
+            .h(31.)
+            .px(8.)
+            .gap(9.)
+            .center_y()
+            .radius(5.)
+            .focus_highlight(p.hover)
+            .hover(p.hover)
+            .cursor(Cursor::Pointer)
+            .label(name.get())
+            .role("menuitem")
+            .focusable(true)
+            .child(icon(glyph, 15.).color(if delete { p.danger } else { p.muted }))
+            .child(
+                label(name.get(), NAV, if delete { p.danger } else { p.ink })
+                    .grow(1.)
+                    .min_w(0.)
+                    .truncate(),
+            )
+            .on_press(move |s: &mut State| {
+                if s.busy.is_none() {
+                    s.edit_tag_from_menu(delete);
+                }
+            })
+    };
+    let name = s.tags.book.get(menu.id).map_or("", |t| t.name.as_str());
+    root.child(
+        el().key("tag-menu-point")
+            .absolute(menu.point.x, menu.point.y)
+            .size(0., 0.),
+    )
+    .child(
+        col()
+            .key("tag-menu")
+            .role("menu")
+            .label(name)
+            .focus_group()
+            .items_stretch()
+            .w(190.)
+            .radius(8.)
+            .border(1., p.line)
+            .fill(p.card)
+            .shadow(4., 15., Color::BLACK.alpha(0.25))
+            .padding(4.)
+            .hit()
+            .child(item("tag-menu-edit", L::EditTag, &PEN, false))
+            .child(item("tag-menu-delete", L::DeleteTag, &TRASH, true))
+            .modal(true, |s: &mut State| s.tags.menu = None)
+            .focus_return(menu.return_to.clone())
+            .anchored_fit("tag-menu-point", rune::Side::Bottom, rune::Align::Start, 0.),
     )
 }

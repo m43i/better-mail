@@ -78,6 +78,7 @@ fn delivery_and_drafts_should_remain_scoped_to_their_account() -> Result<()> {
         mail_engine::MailboxOptions {
             drafts: mail_engine::DraftDestination::Account,
             delete: mail_engine::DeleteBehavior::Permanent,
+            ..Default::default()
         },
     );
     engine.save_mail_preferences(&prefs)?;
@@ -189,6 +190,22 @@ fn delivery_and_drafts_should_remain_scoped_to_their_account() -> Result<()> {
             .is_empty()
     );
     let letter = engine.letter(reader.id, "INBOX", &item.id)?.value;
+    let (preview, sizes) = engine
+        .saved_reading_copy(reader.id, "INBOX", &item.id)?
+        .unwrap();
+    assert_eq!(sizes, vec![b"field notes".len()]);
+    assert!(preview.attachments[0].bytes.is_empty());
+    assert_eq!(
+        engine.saved_attachment(
+            &mail_engine::threads::MessageKey {
+                account: reader.id,
+                folder: "INBOX".into(),
+                id: item.id.clone()
+            },
+            0
+        )?,
+        b"field notes"
+    );
     assert_eq!(letter.subject, draft.subject);
     assert_eq!(letter.body.trim(), draft.body);
     assert!(
@@ -264,7 +281,13 @@ fn delivery_and_drafts_should_remain_scoped_to_their_account() -> Result<()> {
             .messages
             .is_empty()
     );
-    assert_eq!(inbox.list("Trash", &draft.subject, None)?.messages.len(), 1);
+    assert_eq!(
+        inbox
+            .list("Deleted Messages", &draft.subject, None)?
+            .messages
+            .len(),
+        1
+    );
     assert_eq!(
         engine
             .mailbox(sender.id)?
@@ -299,20 +322,88 @@ fn delivery_and_drafts_should_remain_scoped_to_their_account() -> Result<()> {
         external.body
     );
     let trashed = inbox
-        .list("Trash", &draft.subject, None)?
+        .list("Deleted Messages", &draft.subject, None)?
         .messages
         .remove(0);
-    engine.change(reader.id, "Trash", &trashed.id, Change::Permanent)?;
+    engine.change(
+        reader.id,
+        "Deleted Messages",
+        &trashed.id,
+        Change::Permanent,
+    )?;
     assert!(
         inbox
-            .list("Trash", &draft.subject, None)?
+            .list("Deleted Messages", &draft.subject, None)?
             .messages
             .is_empty()
     );
+    // The automatic importer discovers unopened folders, commits one page at a time,
+    // and continues in a fresh engine after the process is restarted.
+    let folders = engine.folders(reader.id)?.value;
+    engine.discover_history(reader.id, &folders)?;
+    let store = rusqlite::Connection::open(directory.path().join("mail.sqlite3")).unwrap();
+    // Simulate one message that cannot be saved on its first attempt.
+    store
+        .execute_batch(
+            "CREATE TRIGGER reject_one_letter BEFORE INSERT ON cache WHEN NEW.kind='letter'
+      AND NEW.folder='Archive' AND json_extract(NEW.data,'$.subject')='Imported 20'
+      BEGIN SELECT RAISE(ABORT,'temporary storage failure'); END;",
+        )
+        .unwrap();
+    let mut retried = false;
+    let mut restarted = false;
+    let mut pages = 0;
+    let mut first_total = None;
+    while let Some(job) = engine.next_history_job()? {
+        pages += 1;
+        assert!(pages < 128, "history cursor did not terminate");
+        if !retried && job.ready_at > chrono::Utc::now().timestamp_millis() + 30_000 {
+            let from_older_page: bool=store.query_row("SELECT EXISTS(SELECT 1 FROM cache WHERE kind='letter' AND folder='Archive' AND json_extract(data,'$.subject')='Imported 41')",[],|row|row.get(0)).unwrap();
+            assert!(
+                from_older_page,
+                "one failed body held up the rest of the folder"
+            );
+            store
+                .execute_batch("DROP TRIGGER reject_one_letter")
+                .unwrap();
+            retried = true;
+        }
+        let before = engine.history_progress()?;
+        if !job.is_discovery() && first_total.is_none() {
+            assert_eq!(before.folders_checked, before.folders);
+            assert_eq!(before.saved, 0);
+            assert!(before.pending >= 42);
+            first_total = Some(before.total());
+        }
+        engine.import_history_with_progress(&job, |p| {
+            assert_eq!(Some(p.total()), first_total);
+            assert!(p.saved >= before.saved);
+        })?;
+        if !restarted && job.folder == "Archive" {
+            drop(engine);
+            engine = Engine::open_at(directory.path())?;
+            engine.discover_history(reader.id, &folders)?;
+            restarted = true;
+        }
+    }
+    assert!(restarted && retried);
+    let completed = engine.history_progress()?;
+    assert_eq!(completed.pending, 0);
+    assert_eq!(Some(completed.saved), first_total);
+    engine.discover_history(reader.id, &folders)?;
+    assert!(engine.next_history_job()?.is_none());
     let first = inbox.list("Archive", "", None)?;
     let second = inbox.list("Archive", "", first.next.as_deref())?;
     let received: Vec<_> = first.messages.into_iter().chain(second.messages).collect();
     assert_eq!(received.len(), 42);
+    for header in &received {
+        let saved = engine
+            .saved_letter(reader.id, "Archive", &header.id)?
+            .expect("automatically downloaded body");
+        assert_eq!(saved.subject, header.subject);
+        assert_eq!(saved.body.trim(), "Archive");
+        assert!(!header.read, "background import marked a message read");
+    }
     assert!(
         received
             .windows(2)
@@ -320,6 +411,103 @@ fn delivery_and_drafts_should_remain_scoped_to_their_account() -> Result<()> {
     );
     assert_eq!(received.first().unwrap().subject, "Imported 41");
     assert_eq!(received.last().unwrap().subject, "Imported 0");
+    // Mail arriving while the client is quit, across more than one page and outside Inbox.
+    drop(engine);
+    let count = mail_core::PAGE_SIZE + 3;
+    let mut arrivals = Vec::new();
+    for index in 0..count {
+        let folder = if index == count - 1 {
+            "Writing"
+        } else {
+            "INBOX"
+        };
+        let subject = format!("Away {index}");
+        let raw = format!(
+            "From: sender@localhost\r\nTo: reader@localhost\r\nSubject: {subject}\r\nDate: Thu, 01 Jan 2004 00:00:00 +0000\r\n\r\nArrived while closed.\r\n"
+        );
+        let remote = inbox.create_draft(folder, raw.as_bytes())?;
+        arrivals.push((folder, remote.message, subject));
+    }
+    let mut engine = Engine::open_at(directory.path())?;
+    engine.catch_up_on_open()?;
+    // The usual first-page refresh may index the newest headers before import runs.
+    let first = engine.messages(reader.id, "INBOX", "", None)?.value;
+    assert!(first.next.is_some());
+    engine.catch_up_folder(reader.id, "INBOX", &first.messages)?;
+    let mut interrupted = false;
+    while let Some(job) = engine.next_history_job()? {
+        engine.import_history_page(&job)?;
+        if !interrupted && job.folder == "INBOX" {
+            drop(engine);
+            engine = Engine::open_at(directory.path())?;
+            engine.catch_up_on_open()?;
+            interrupted = true;
+        }
+    }
+    assert!(interrupted);
+    for (folder, id, subject) in arrivals {
+        let saved = engine
+            .saved_letter(reader.id, folder, &id)?
+            .expect("catch-up missed an arrival");
+        assert_eq!(saved.subject, subject);
+        assert_eq!(saved.body.trim(), "Arrived while closed.");
+    }
+    // Exercise calendar mail through real IMAP, SMTP and the SQLite cache.
+    let invite=Draft {to:reader.email.clone(), subject:"Planning invitation".into(), attachments:vec![Attachment {
+        name:"meeting.ics".into(),bytes:format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:planning@example.org\r\nDTSTAMP:20261210T090000Z\r\nDTSTART:20261217T090000Z\r\nDTEND:20261217T100000Z\r\nSUMMARY:Planning\r\nORGANIZER:mailto:{}\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:{}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",sender.email,reader.email).into_bytes()
+    }],..Default::default()};
+    engine.send(sender.id, &invite)?;
+    let message = engine
+        .messages(reader.id, "INBOX", &invite.subject, None)?
+        .value
+        .messages
+        .remove(0);
+    engine.letter(reader.id, "INBOX", &message.id)?;
+    let meeting_key = mail_engine::threads::MessageKey {
+        account: reader.id,
+        folder: "INBOX".into(),
+        id: message.id.clone(),
+    };
+    let stale_key = mail_engine::threads::MessageKey {
+        id: "invalid".into(),
+        ..meeting_key.clone()
+    };
+    let receipts = engine.change_messages([
+        (meeting_key.clone(), Change::Star(true)),
+        (stale_key, Change::Read(true)),
+        (meeting_key, Change::Star(false)),
+    ]);
+    assert!(receipts[0].1.is_ok() && receipts[1].1.is_err() && receipts[2].1.is_ok());
+    let pending = engine.calendar_invitations(reader.id)?.value;
+    assert_eq!(pending.len(), 1);
+    engine.respond_to_invitation(reader.id, &pending[0], mail_core::invitations::Rsvp::Accept)?;
+    assert!(engine.calendar_invitations(reader.id)?.value.is_empty());
+    assert!(
+        engine
+            .respond_to_invitation(reader.id, &pending[0], mail_core::invitations::Rsvp::Accept)
+            .is_err()
+    );
+    let accepted = engine.appointments(
+        reader.id,
+        mail_core::calendar::DateRange {
+            start: "2026-12-17".parse().unwrap(),
+            end: "2026-12-18".parse().unwrap(),
+        },
+    )?;
+    assert_eq!(accepted.value[0].title, "Planning");
+    let reply = engine
+        .messages(sender.id, "INBOX", "subject:Planning", None)?
+        .value
+        .messages
+        .remove(0);
+    let response = engine.letter(sender.id, "INBOX", &reply.id)?.value;
+    assert!(
+        response
+            .attachments
+            .iter()
+            .filter_map(|a| std::str::from_utf8(&a.bytes).ok())
+            .any(|ics| ics.contains("METHOD:REPLY") && ics.contains("PARTSTAT=ACCEPTED"))
+    );
     // A keyword beyond the preview must file and label the conversation without marking it read.
     use mail_engine::rules::{Comparison, Condition, Destination, Field, FilingRule};
     use mail_engine::tags::{TagColor, TagTarget};

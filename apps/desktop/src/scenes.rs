@@ -68,6 +68,7 @@ pub fn mailbox(s: &mut State) {
     s.folders = ["Inbox", "Starred", "Sent", "Drafts", "Archive", "Trash"]
         .into_iter()
         .map(|name| Folder {
+            role: Default::default(),
             id: name.into(),
             name: name.into(),
             inbox: name == "Inbox",
@@ -196,6 +197,26 @@ pub fn mailbox(s: &mut State) {
             s.selected = Some((item.clone(), letter));
         }
     }
+}
+
+/// A styled multipart newsletter with an embedded proof and an optional hosted image.
+pub fn html_mail(s: &mut State) {
+    mailbox(s);
+    let Some((_, letter)) = &mut s.selected else {
+        return;
+    };
+    let template = r##"<html><head><style>.masthead {background-color:#244943;color:#ffffff;padding:20px}
+        .copy {padding:18px;color:#21332d} .button {background-color:#24534a;color:#ffffff;padding:8px 14px;border-radius:4px}</style></head>
+        <body bgcolor="#f8f6ee"><table width="100%"><tr><td class="masthead">
+        <b>Coast Journal</b></td><td class="masthead" align="right">December edition</td></tr></table>
+        <div class="copy"><h2>Winter print proof</h2><p>Hi Alex,</p>
+        <p>These are the <strong>six inks</strong> for our winter issue.</p>
+        <img src="cid:coast-inks@example.org" alt="Six ink swatches">
+        <p>Please check the captions before Thursday.</p>
+        <a class="button" href="https://example.org/proofs">View page proofs</a>
+        <p><img src="https://example.org/winter-cover.jpg" alt="Winter cover"></p></div></body></html>"##;
+    letter.html = Some(template.to_string());
+    s.reader.document = crate::ui::html_mail::Document::parse(template, &mut s.reader_images);
 }
 
 pub fn maximized(s: &mut State) {
@@ -558,4 +579,35 @@ pub fn power_through(s: &mut State) {
     .map(|l| (mail, l));
     s.selected_key = Some(key);
     s.triage = Some(crate::triage::Triage { queue, position: 0 });
+}
+
+/// Three conversations from both accounts chosen in All inboxes, with the bulk toolbar.
+pub fn mail_selection(s: &mut State) {
+    use mail_engine::threads::MessageKey;
+    mailbox(s);
+    tags(s);
+    s.clear_reader();
+    let (first, second) = (s.accounts[0].id, s.accounts[1].id);
+    for (account, id) in [(first, "0"), (second, "3"), (first, "1")] {
+        s.toggle_row(&MessageKey {
+            account,
+            folder: "Inbox".into(),
+            id: id.into(),
+        });
+    }
+}
+
+/// The selection being dragged over Reply later, with an account's folders open below.
+pub fn mail_drag(s: &mut State) {
+    mail_selection(s);
+    let rows = s.selected_rows();
+    let second = s.accounts[1].id;
+    s.expanded_accounts.insert(second);
+    let mut drag = crate::selection::DragSession::new(rows);
+    drag.pointer = Some([150., 176.]);
+    drag.in_sidebar = true;
+    drag.target = Some(crate::selection::DropTarget::Pile(
+        mail_engine::threads::Pile::ReplyLater,
+    ));
+    s.drag = Some(drag);
 }

@@ -13,8 +13,11 @@
 - **Power through new** steps through the unread messages in the current All inboxes results, one message at a time.
 - **Local appointment** is an editable calendar event saved on the device. Provider appointments appear in the same calendar views.
 - **Tag** is a named color saved on this device that marks conversations and appointments. Provider labels, categories and calendars are separate and unchanged.
+- **Selection** is the set of message-list rows chosen together with Ctrl/Cmd-click, Shift-click, their check boxes or the keyboard. **Bulk actions** and dragging rows onto a pile, tag or account folder in the sidebar file the whole selection.
 - **Date navigator** is the month beside the calendar grid. It pages independently and selects the day the grid shows.
 
 - **Mail search** combines free text with account, address, subject, date, and message-state criteria.
 - **Filing rule** files a newly indexed inbox conversation into Reply Later, Set Aside, Feed or Paper Trail when its sender and subject match.
 - **Contact** is a saved address-book entry or a correspondent suggested from indexed mail.
+
+**Desktop calendar subscription** — a read-only calendar on this computer containing appointments from the calendars selected in Better Mail. The system calendar reads updates while Better Mail runs, including in the tray.

@@ -251,21 +251,16 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         return Ok(());
     }
     db.execute_batch(
-        "BEGIN IMMEDIATE;
-        CREATE TABLE filing_rules_next(
+        "CREATE TABLE filing_rules_next(
             id TEXT NOT NULL PRIMARY KEY, account TEXT REFERENCES accounts(id) ON DELETE CASCADE,
             sender TEXT NOT NULL, subject TEXT NOT NULL,
             destination TEXT NOT NULL CHECK(destination IN ('later','aside','feed','paper')), enabled INTEGER NOT NULL);
         INSERT INTO filing_rules_next(rowid,id,account,sender,subject,destination,enabled)
             SELECT rowid,id,account,sender,subject,destination,enabled FROM filing_rules;
         DROP TABLE filing_rules;
-        ALTER TABLE filing_rules_next RENAME TO filing_rules;
-        COMMIT;",
+        ALTER TABLE filing_rules_next RENAME TO filing_rules;",
     )
-    .map_err(|e| {
-        let _ = db.execute_batch("ROLLBACK");
-        service("Filing rules")(e)
-    })
+    .map_err(service("Filing rules"))
 }
 
 /// Whether this folder is the account's inbox.

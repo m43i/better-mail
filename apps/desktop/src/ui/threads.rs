@@ -186,7 +186,7 @@ pub fn organizer(s: &State, p: Palette, bounds: [f32; 2]) -> El {
 }
 
 fn actions(s: &State, p: Palette, thread: &Conversation) -> El {
-    let changed = s.organize.title.text.trim() != thread.title();
+    let changed = s.organize.title.text.trim() != s.shown_title(thread);
     let rename = |s: &mut State| s.edit_thread(ThreadEdit::Rename(s.organize.title.text.clone()));
     let edit = field!(s, p, "local-title", L::PrivateTitle.get(), organize.title)
         .w(0.)
@@ -195,7 +195,7 @@ fn actions(s: &State, p: Palette, thread: &Conversation) -> El {
         .on_submit(move |s: &mut State, _| {
             if s.busy.is_none()
                 && s.organizer_thread()
-                    .is_some_and(|t| t.title() != s.organize.title.text.trim())
+                    .is_some_and(|t| s.shown_title(t) != s.organize.title.text.trim())
             {
                 rename(s);
             }
@@ -258,7 +258,7 @@ fn destinations(s: &State, p: Palette, thread: &Conversation, kind: Destination)
         .filter(|t| {
             t.id != thread.id
                 && (query.is_empty()
-                    || t.title().to_lowercase().contains(&query)
+                    || s.shown_title(t).to_lowercase().contains(&query)
                     || t.members.iter().any(|m| {
                         m.mail.from.to_lowercase().contains(&query)
                             || m.mail.subject.to_lowercase().contains(&query)
@@ -289,7 +289,7 @@ fn destinations(s: &State, p: Palette, thread: &Conversation, kind: Destination)
         };
         let id = t.id;
         let active = s.organize.selected_target == Some(id);
-        let name = subject(t.title());
+        let name = subject(s.shown_title(t));
         let mut detail = sender(&member.mail.from).to_owned();
         if let Some(account) = account_name(s, member.key.account) {
             if !detail.is_empty() {
@@ -338,7 +338,7 @@ fn destinations(s: &State, p: Palette, thread: &Conversation, kind: Destination)
         }));
     }
     let source = match kind {
-        Destination::Conversation => subject(thread.title()),
+        Destination::Conversation => subject(s.shown_title(thread)),
         Destination::Message => subject(s.selected.as_ref().map_or("", |(mail, _)| &mail.subject)),
     };
     col()

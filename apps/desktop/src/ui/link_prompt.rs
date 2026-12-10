@@ -6,6 +6,7 @@ use url::{Position, Url};
 /// Invoked only by activating a link in a received message.
 pub(super) fn request(s: &mut State, value: &str, tx: &mut Tx) {
     let Some(url) = mail_core::parse_web_address(value) else {
+        s.receive_mail_link(value);
         return;
     };
     if s.preferences.confirm_external_links {

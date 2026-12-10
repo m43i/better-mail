@@ -3,7 +3,7 @@ use crate::triage::Step;
 use mail_engine::screener::Screening;
 
 glyph!(BACK, "M14.5 5.5 8 12l6.5 6.5");
-glyph!(ARCHIVE_BOX, "M3 4h18v5H3z M5 9v11h14V9 M10 13h4");
+use crate::ui::folders::ARCHIVE as ARCHIVE_BOX;
 glyph!(REPLY_ARROW, "M9 5l-6 6 6 6 M3 11h9c5 0 8 3 9 8");
 glyph!(
     REPLY_ALL_ARROW,
@@ -12,12 +12,34 @@ glyph!(
 glyph!(FORWARD_ARROW, "M15 5l6 6-6 6 M21 11h-9c-5 0-8 3-9 8");
 glyph!(OPTIONS, "M4 12h1 M11.5 12h1 M19 12h1");
 
+const MAX_CONTENT_WIDTH: f32 = 828.;
+fn content_padding(compact: bool) -> f32 {
+    if compact { 18. } else { 28. }
+}
+
+pub(super) fn measure_reader(pane: El, compact: bool) -> El {
+    pane.on_layout_tx(move |s: &mut State, [_, _, width, _], tx| {
+        s.reader.viewport_width =
+            (width.min(MAX_CONTENT_WIDTH) - 2. * content_padding(compact)).max(1.);
+        s.reader.viewport_scale = tx.scale();
+        tx.live_only();
+    })
+}
+
 pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
-    let mut pane = col().key("reader").grow(1.).min_w(0.).h_full().fill(p.bg);
+    let pane = col().key("reader").grow(1.).min_w(0.).h_full().fill(p.bg);
+    let mut pane = if compact {
+        pane
+    } else {
+        measure_reader(pane, false)
+    };
     if let Some(bar) = triage_bar(s, p, compact) {
         pane = pane.child(bar);
     }
-    let Some((item, letter)) = &s.selected else {
+    let Some((item, letter)) = s.selected.as_ref().filter(|_| !s.reader_leaving()) else {
+        if s.reader.pending.is_some() && !s.reader_leaving() {
+            return pane.children(opening_header(s, p, compact));
+        }
         let (glyph, title, hint) = if s.triage.as_ref().is_some_and(|t| t.finished()) {
             (&THREAD_CHECK, L::TriageDone, Some(L::TriageDoneHint))
         } else {
@@ -35,10 +57,15 @@ pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
                 .children(hint.map(|h| label(h.get(), META, p.faint).wrap())),
         );
     };
+    let item = s
+        .selected_key
+        .as_ref()
+        .and_then(|k| s.edits.visible(k, item))
+        .unwrap_or(item);
     let display_title = s
         .current_thread()
-        .filter(|t| !t.name.is_empty())
-        .map(|t| t.name.as_str())
+        .filter(|t| !s.shown_name(t).is_empty())
+        .map(|t| s.shown_name(t))
         .unwrap_or(&letter.subject);
     let title = if display_title.is_empty() {
         L::NoSubject.get()
@@ -48,8 +75,8 @@ pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
     let mut content = col()
         .key("message-content")
         .w_full()
-        .max_w(828.)
-        .px(if compact { 18. } else { 28. })
+        .max_w(MAX_CONTENT_WIDTH)
+        .px(content_padding(compact))
         .py(20.)
         .gap(14.)
         .child(label(title, TextStyle::new(25., 650.).lh(32.), p.ink).wrap());
@@ -77,7 +104,13 @@ pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
     }
     content = content.child(message_body(s, letter, p));
     for (index, attachment) in letter.attachments.iter().enumerate() {
-        let size = attachment_size(attachment.bytes.len());
+        let size = attachment_size(
+            s.reader
+                .disk_sizes
+                .as_ref()
+                .and_then(|sizes| sizes.get(index).copied())
+                .unwrap_or(attachment.bytes.len()),
+        );
         content = content.child(press(
             row()
                 .h(38.)
@@ -92,16 +125,7 @@ pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
                 .child(label(size, META, p.muted)),
             format!("attachment-{index}"),
             &attachment.name,
-            move |s| {
-                if let Some(file) = s
-                    .selected
-                    .as_ref()
-                    .and_then(|(_, l)| l.attachments.get(index))
-                    .cloned()
-                {
-                    s.save_attachment(file);
-                }
-            },
+            move |s| s.save_attachment(index),
         ));
     }
     let pane = pane
@@ -126,6 +150,80 @@ pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
     }
 }
 
+/// What the list row already knows, laid out where the opened message will show it, so a
+/// click answers on the next frame while the body loads.
+fn opening_header(s: &State, p: Palette, compact: bool) -> [El; 3] {
+    let mut bar = row()
+        .key("reader-toolbar")
+        .h(HEADER_H)
+        .px(if compact { 6. } else { 12. })
+        .center_y();
+    if compact {
+        bar = bar.child(icon_button(p, "back-list", L::Back, &BACK, |s| {
+            s.stop_triage();
+            s.clear_reader()
+        }));
+    }
+    let mut content = col()
+        .key("message-content")
+        .w_full()
+        .max_w(MAX_CONTENT_WIDTH)
+        .px(content_padding(compact))
+        .py(20.)
+        .gap(14.)
+        .role("status")
+        .label(L::Working.get());
+    if let Some(item) = &s.reader.opening {
+        let title = s
+            .selected_key
+            .as_ref()
+            .and_then(|key| s.thread_for(key))
+            .map(|t| s.shown_name(t))
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&item.subject);
+        let date = item
+            .timestamp_ms()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|d| s.calendar.message_date(d))
+            .unwrap_or_else(|| item.date.clone());
+        content = content
+            .child(
+                label(
+                    if title.is_empty() {
+                        L::NoSubject.get()
+                    } else {
+                        title
+                    },
+                    TextStyle::new(25., 650.).lh(32.),
+                    p.ink,
+                )
+                .wrap(),
+            )
+            .child(
+                row()
+                    .gap(6.)
+                    .center_y()
+                    .child(
+                        label(display_name(&item.from), STRONG, p.ink)
+                            .truncate()
+                            .grow(1.)
+                            .min_w(0.),
+                    )
+                    .child(label(date, META, p.muted).truncate().max_w(94.)),
+            );
+    }
+    [
+        bar,
+        el().w_full().h(1.).fill(p.line),
+        col()
+            .grow(1.)
+            .min_h(0.)
+            .w_full()
+            .items_center()
+            .child(content),
+    ]
+}
+
 fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> El {
     let mut bar = row()
         .key("reader-toolbar")
@@ -136,7 +234,7 @@ fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> E
     if compact {
         bar = bar.child(icon_button(p, "back-list", L::Back, &BACK, |s| {
             s.stop_triage();
-            s.selected = None
+            s.clear_reader()
         }));
     }
     if s.reader_folders()
@@ -164,12 +262,16 @@ fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> E
     );
     if let Some(t) = s
         .current_thread()
-        .filter(|t| matches!(t.pile, Pile::Feed | Pile::PaperTrail))
+        .filter(|t| matches!(s.shown_pile(t), Pile::Feed | Pile::PaperTrail))
     {
         bar = bar.child(
-            icon_button(p, "file-inbox", L::ToInbox, pile_glyph(t.pile), |s| {
-                s.edit_thread(ThreadEdit::File(Pile::Inbox))
-            })
+            icon_button(
+                p,
+                "file-inbox",
+                L::ToInbox,
+                pile_glyph(s.shown_pile(t)),
+                |s| s.edit_thread(ThreadEdit::File(Pile::Inbox)),
+            )
             .checked(true)
             .fill(p.selected),
         );
@@ -179,7 +281,7 @@ fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> E
             (Pile::ReplyLater, "file-later", &CLOCK),
             (Pile::SetAside, "file-aside", &BOOKMARK),
         ] {
-            let active = t.pile == pile;
+            let active = s.shown_pile(t) == pile;
             let target = if active { Pile::Inbox } else { pile };
             bar = bar.child(
                 icon_button(
@@ -345,6 +447,15 @@ fn sender(s: &State, p: Palette, item: &mail_core::Summary, letter: &mail_core::
                 );
             }
         }
+        // The sender preference remains available after all hosted images have loaded.
+        if !s
+            .reader
+            .document
+            .as_ref()
+            .is_some_and(|d| d.showing_permission(s))
+        {
+            details = details.children(crate::ui::html_mail::sender_permission(s, p));
+        }
         header = header.child(details);
     }
     header
@@ -420,7 +531,7 @@ fn response_bar(s: &State, p: Palette, compact: bool) -> El {
 /// Screener choices for a conversation awaiting a decision or screened out.
 fn screening_panel(s: &State, p: Palette, item: &mail_core::Summary) -> Option<El> {
     let thread = s.current_thread()?;
-    let prompt = match thread.pile {
+    let prompt = match s.shown_pile(thread) {
         Pile::Screener => L::ScreenPrompt,
         Pile::ScreenedOut => L::ScreenedOutPrompt,
         _ => return None,
@@ -435,7 +546,7 @@ fn screening_panel(s: &State, p: Palette, item: &mail_core::Summary) -> Option<E
         (Screening::PaperTrail, "screen-paper", L::PaperTrail),
         (Screening::Out, "screen-out", L::ScreenOut),
     ] {
-        if thread.pile == Pile::ScreenedOut && screening == Screening::Out {
+        if s.shown_pile(thread) == Pile::ScreenedOut && screening == Screening::Out {
             continue;
         }
         let from = from.clone();
@@ -460,7 +571,7 @@ fn screening_panel(s: &State, p: Palette, item: &mail_core::Summary) -> Option<E
                 row()
                     .gap(10.)
                     .center_y()
-                    .child(icon(pile_glyph(thread.pile), 16.).color(p.accent))
+                    .child(icon(pile_glyph(s.shown_pile(thread)), 16.).color(p.accent))
                     .child(label(prompt.get(), NAV, p.ink).wrap().grow(1.).shrink()),
             )
             .child(

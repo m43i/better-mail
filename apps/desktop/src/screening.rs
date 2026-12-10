@@ -56,11 +56,12 @@ impl State {
     }
 
     pub fn set_screening(&mut self, account: Uuid, enabled: bool) {
+        let scope = self.conversation_scope();
         self.run(
             Label::Working,
             move |e| {
                 e.set_screening(account, enabled)?;
-                e.conversations()
+                e.conversation_snapshot(&scope)
             },
             move |s, book| {
                 if enabled {
@@ -87,11 +88,12 @@ impl State {
         let reviewing = self.unified && matches!(pile, Pile::Screener | Pile::ScreenedOut);
         let current = self.current_thread().map(|t| t.id);
         self.message_menu = None;
+        let scope = self.conversation_scope();
         self.run(
             Label::Working,
             move |e| {
                 e.screen_sender(&from, screening)?;
-                e.conversations()
+                e.conversation_snapshot(&scope)
             },
             move |s, book| {
                 s.screening.routes.insert(sender, screening);
@@ -104,8 +106,7 @@ impl State {
                         .is_none_or(|t| t.pile != s.pile)
                 });
                 if s.unified && s.pile != Pile::Inbox && moved {
-                    s.selected = None;
-                    s.selected_key = None;
+                    s.clear_reader();
                     if reviewing && s.pile == pile {
                         s.open_first_in_pile();
                     }

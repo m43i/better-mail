@@ -6,11 +6,15 @@ mod filing_rules;
 mod forms;
 mod i18n;
 mod inbox;
+mod mail_edits;
+mod mail_links;
+mod mail_reader;
 mod notifications;
 mod organize;
 mod scenes;
 mod screening;
 mod search;
+mod selection;
 mod settings;
 mod setup;
 mod setup_bridge;
@@ -23,12 +27,24 @@ mod ui;
 use rune::{App, AppSpec};
 use state::State;
 fn main() {
+    rune::url_schemes(["mailto"]);
     rune::set_app_id(tray::APP_ID);
+    #[cfg(target_os = "windows")]
+    rune::set_app_icon_resource(1);
+    #[cfg(not(target_os = "windows"))]
+    let _ = rune::set_app_icon(
+        include_bytes!("../../../packaging/icons/better-mail-256.png").as_slice(),
+    );
     let app = App::new(AppSpec {
         on_key: Some(shortcut),
         poll: Some(|s, now, tx| {
+            let opened = s.open_pending_mail_link();
             let delivery = s.poll_delivery(now, tx);
-            s.poll_bridge(now, tx) || delivery
+            let (sprung, wait) = s.poll_spring_load(now);
+            if let Some(wait) = wait {
+                tx.wake_after(std::time::Duration::from_secs_f64(wait));
+            }
+            s.poll_bridge(now, tx) || delivery || sprung || opened
         }),
         setup: Some(|s: &mut State, waker| {
             s.marks = Some(ui::ProviderMarks::new(waker));
@@ -40,7 +56,18 @@ fn main() {
         scenes: &[
             ("manual-setup", |s| s.login.manual_open = true),
             ("mailbox", scenes::mailbox),
+            ("html-mail", scenes::html_mail),
             ("mailbox-syncing", scenes::syncing),
+            ("mailbox-catch-up", |s| {
+                scenes::mailbox(s);
+                s.history_status =
+                    mail_reader::HistoryStatus::Importing(mail_engine::history::HistoryProgress {
+                        saved: 1250,
+                        pending: 3750,
+                        folders_checked: 8,
+                        folders: 8,
+                    });
+            }),
             ("settings", |s| scenes::settings(s, settings::Tab::General)),
             ("settings-reading", |s| {
                 scenes::settings(s, settings::Tab::Mail)
@@ -72,7 +99,7 @@ fn main() {
             }),
             ("mail-filters", |s| {
                 scenes::mailbox(s);
-                s.selected = None;
+                s.clear_reader();
                 s.toggle_filters();
             }),
             ("filing-rules", filing_rules::scene),
@@ -96,12 +123,15 @@ fn main() {
                 s.open_organizer();
             }),
             ("screener", scenes::screener),
+            ("mail-selection", scenes::mail_selection),
+            ("mail-drag", scenes::mail_drag),
             ("power-through", scenes::power_through),
             ("settings-screener", |s| {
                 scenes::settings(s, settings::Tab::Mail);
                 s.screening.accounts.insert(s.accounts[0].id);
             }),
             ("calendar", scenes::calendar),
+            ("calendar-inbox", calendar::invites::scene),
             ("calendar-week", |s| {
                 scenes::calendar(s);
                 s.calendar.period = calendar::Period::Week;
@@ -128,6 +158,31 @@ fn main() {
                         Some(mail_engine::tags::TagTarget::appointment(source, &event.id));
                     s.calendar.detail = Some((source, event));
                 }
+            }),
+            ("calendar-new-event", |s| {
+                scenes::calendar(s);
+                s.calendar.period = calendar::Period::Week;
+                let day = s.calendar.date;
+                s.calendar.editor = Some(calendar::EventForm::slot(day, 16 * 60, 17 * 60 + 30));
+            }),
+            ("calendar-drag", |s| {
+                scenes::calendar(s);
+                s.calendar.period = calendar::Period::Week;
+                let held = s.calendar.events.iter().find(|(_, e)| e.id == "1").cloned();
+                if let Some((source, original)) = held {
+                    s.calendar.gesture = Some(calendar::gesture::Gesture::Adjust {
+                        source,
+                        original,
+                        edge: calendar::gesture::Edge::Move,
+                        days: 1,
+                        minutes: 90,
+                        bounds: (-1440, 1440),
+                    });
+                }
+            }),
+            ("calendar-narrow-month", |s| {
+                scenes::calendar(s);
+                s.calendar.period = calendar::Period::Month;
             }),
             ("tag-editor", |s| {
                 scenes::calendar(s);
@@ -158,36 +213,79 @@ fn main() {
     let app = app
         .keep_running()
         .release_gpu_when_closed()
+        .on_open_args(|s, launch, _| {
+            if let Some(handle) = &s.handle {
+                handle.open();
+            }
+            s.receive_mail_links(launch.args);
+        })
+        .on_open_url(|s, url, _| {
+            if let Some(handle) = &s.handle {
+                handle.open();
+            }
+            s.receive_mail_link(url);
+        })
         .on_close(tray::window_closed)
         .on_quit(|s, _| s.flush_draft());
     let handle = app.handle();
+    notifications::install(handle.clone());
+    let windows = handle.clone();
+    let app = app.on_window(move |window| {
+        let window = window.clone();
+        windows.update(move |s, _| s.attach_notification_window(window));
+    });
     let refresh = handle.clone();
     std::thread::spawn(move || {
+        let mut was_visible = true;
+        let mut last_minute = chrono::Utc::now().timestamp() / 60;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(3));
             let visible = refresh.is_visible();
+            let reopened = visible && !was_visible;
+            was_visible = visible;
             let desktop = visible.then(themes::Appearance::desktop_theme).flatten();
+            let minute = chrono::Utc::now().timestamp() / 60;
+            let minute_changed = minute != last_minute;
+            last_minute = minute;
             refresh.update_if(move |s, _| {
-                s.appearance.apply_desktop_theme(desktop);
-                s.autosave();
-                if s.auto_sync_due(std::time::Instant::now()) {
-                    s.check_mail(!visible);
+                let theme_changed = s.appearance.apply_desktop_theme(desktop);
+                let save_failed = s.autosave();
+                let sync = s.auto_sync_due(std::time::Instant::now());
+                if reopened
+                    && !s.accounts.is_empty()
+                    && let Some(handle) = s.handle.clone()
+                {
+                    s.downloads.catch_up(handle);
+                }
+                if sync || reopened {
+                    s.check_mail(!visible || reopened);
                     if visible && s.screen == state::Screen::Calendar && s.calendar.editor.is_none()
                     {
                         s.reload_calendar();
                     }
                 }
                 visible
+                    && (theme_changed
+                        || save_failed
+                        || reopened
+                        || sync
+                        || (minute_changed && s.screen == state::Screen::Calendar))
             });
         }
     });
     app.on_ready(move |_| {
         let handle = handle.clone();
         handle.clone().update(move |s, _| {
+            // Rune calls on_ready again when a tray window is recreated. The account
+            // worker, tray registration and initial launch arguments belong to the process.
+            if s.handle.is_some() {
+                return;
+            }
             s.appearance.language.activate();
             s.tray = tray::install(handle.clone());
             s.handle = Some(handle);
             s.start();
+            s.receive_mail_links(std::env::args_os().skip(1));
         });
     })
     .run();
@@ -196,7 +294,10 @@ fn main() {
 fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     use rune::Key;
     use state::Screen;
-    if s.link_prompt.is_some() || s.delete_prompt.is_some() {
+    if s.link_prompt.is_some()
+        || s.delete_prompt.is_some()
+        || s.selection.confirm_permanent.is_some()
+    {
         return false;
     }
     if s.pending_send.is_some() {
@@ -248,6 +349,13 @@ fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             _ => {}
         }
     }
+    if s.screen == Screen::Mail
+        && s.message_menu.is_none()
+        && s.tags.menu.is_none()
+        && s.selection_key(event)
+    {
+        return true;
+    }
     if s.screen == Screen::Mail && s.message_menu.is_none() && s.triage_key(event) {
         return true;
     }
@@ -272,7 +380,7 @@ fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         }
         (Screen::Mail, Key::Command('f')) => {
             s.show_folders = false;
-            s.selected = None;
+            s.clear_reader();
             tx.focus("search", true);
         }
         _ => return false,

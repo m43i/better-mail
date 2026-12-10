@@ -48,8 +48,8 @@ for user in ["sender", "reader"]:
             time.sleep(.2)
     with client:
         client.login(user, "example")
-        for folder in ("Sent", "Trash", "Archive", "Drafts", "Writing"):
-            assert client.create(folder)[0] == "OK"
+        for folder in ("Sent", "Deleted Messages", "Archive", "Drafts", "Writing"):
+            assert client.create(f'"{folder}"')[0] == "OK"
         if user == "reader":
             for day in reversed(range(42)):
                 date = datetime.datetime(2025, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(days=day)

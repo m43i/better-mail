@@ -79,3 +79,42 @@ fn conversations_are_tagged_from_the_message_menu_and_listed_by_tag() {
     press(&mut rt, "all-inboxes");
     assert_eq!(rt.state.tags.mail, None);
 }
+
+#[test]
+fn a_sidebar_tag_is_edited_from_its_context_menu() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let [editorial, ..] = crate::scenes::tags(&mut s);
+    let mut rt = runtime(s, 1180.);
+    assert!(
+        rt.find(&format!("mail-edit-tag-{editorial}")).is_none(),
+        "no separate edit button"
+    );
+    let open_menu = |rt: &mut Runtime<State>| {
+        let (x, y) = rt.find(&format!("mail-tag-{editorial}")).unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        for _ in 0..15 {
+            rt.frame(1. / 60.);
+        }
+    };
+    open_menu(&mut rt);
+    assert_eq!(
+        rt.state.tags.mail, None,
+        "right-click does not open the tag"
+    );
+    press(&mut rt, "tag-menu-edit");
+    let editor = rt.state.tags.editor.as_ref().expect("editor");
+    assert_eq!((editor.id, editor.confirm_delete), (Some(editorial), false));
+    press(&mut rt, "cancel-tag");
+    open_menu(&mut rt);
+    press(&mut rt, "tag-menu-delete");
+    assert!(
+        rt.state
+            .tags
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.confirm_delete)
+    );
+    assert!(rt.state.tags.menu.is_none());
+}

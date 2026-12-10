@@ -1,5 +1,6 @@
 //! Day and week time grid. Columns share one width so headers, the all-day lane and the
 //! timed grid stay aligned; times are local wall-clock minutes.
+use super::gesture::{Edge, Gesture, Phase, SHORTEST, SNAP, locked};
 use super::{
     Calendar, Period,
     views::{
@@ -18,15 +19,15 @@ use mail_core::{
     calendar::{Appointment, When},
 };
 use mail_engine::tags::TagBook;
-use rune::{El, TextStyle, col, el, row};
+use rune::{Cursor, Drag, El, TextStyle, Tx, col, el, row};
 
-const HOUR: f32 = 56.;
-const GUTTER: f32 = 58.;
+pub(super) const HOUR: f32 = 56.;
+pub(super) const GUTTER: f32 = 58.;
 /// Space above the first hour line so its label is not clipped.
-const TOP: f32 = 10.;
+pub(super) const TOP: f32 = 10.;
 const LANE: f32 = 26.;
 /// Room for the scroll bar beside the timed grid.
-const SCROLLBAR: f32 = 10.;
+pub(super) const SCROLLBAR: f32 = 10.;
 const HOUR_LABEL: TextStyle = TextStyle::new(11., 500.).features("'tnum' 1");
 
 pub(super) struct Slot<'a> {
@@ -34,8 +35,39 @@ pub(super) struct Slot<'a> {
     pub event: &'a Appointment,
     pub start: u32,
     pub end: u32,
+    /// The appointment began on an earlier day.
+    pub before: bool,
+    /// The appointment continues on a later day.
+    pub after: bool,
     pub lane: usize,
     pub lanes: usize,
+}
+
+/// The minutes after local midnight that `when` covers on `day`, clipped to the day, with
+/// whether it began before the day and whether it continues after it.
+pub(super) fn span_on(when: &When, day: NaiveDate) -> Option<(u32, u32, bool, bool)> {
+    let When::Timed { start, end } = *when else {
+        return None;
+    };
+    let (first, last) = when.days();
+    if day < first || day >= last {
+        return None;
+    }
+    let start = start.with_timezone(&Local);
+    let end = end.with_timezone(&Local);
+    let before = start.date_naive() < day;
+    let after = end.date_naive() > day;
+    let from = if before {
+        0
+    } else {
+        start.num_seconds_from_midnight() / 60
+    };
+    let to = if after {
+        1440
+    } else {
+        end.num_seconds_from_midnight().div_ceil(60)
+    };
+    Some((from, to.max(from + 1), before, after))
 }
 
 /// Timed appointments on a day, in minutes after local midnight, with side-by-side lanes for
@@ -44,26 +76,14 @@ pub(super) fn slots<'a>(c: &'a Calendar, tags: &'a TagBook, day: NaiveDate) -> V
     let mut slots: Vec<_> = c
         .day_events(day, tags)
         .filter_map(|(source, event)| {
-            let When::Timed { start, end } = event.when else {
-                return None;
-            };
-            let start = start.with_timezone(&Local);
-            let end = end.with_timezone(&Local);
-            let start = if start.date_naive() < day {
-                0
-            } else {
-                start.num_seconds_from_midnight() / 60
-            };
-            let end = if end.date_naive() > day {
-                1440
-            } else {
-                end.num_seconds_from_midnight().div_ceil(60)
-            };
+            let (start, end, before, after) = span_on(&event.when, day)?;
             Some(Slot {
                 source: *source,
                 event,
                 start,
-                end: end.max(start + 1),
+                end,
+                before,
+                after,
                 lane: 0,
                 lanes: 1,
             })
@@ -159,56 +179,239 @@ fn zone_name() -> String {
         .unwrap_or_else(|| now.with_timezone(&Local).format("%:z").to_string())
 }
 
-fn block(s: &State, p: Palette, slot: &Slot<'_>, date: NaiveDate, width: f32, height: f32) -> El {
-    let color = event_color(s, slot.source, slot.event, p);
+/// Where the grid draws: the first hour shown and the width of a day column.
+#[derive(Clone, Copy)]
+struct Grid {
+    first: u32,
+    day_width: f32,
+    columns: usize,
+    single: bool,
+}
+
+impl Grid {
+    fn y(self, minute: u32) -> f32 {
+        TOP + (minute as f32 - self.first as f32 * 60.) * HOUR / 60.
+    }
+    fn minute(self, y: f32) -> f32 {
+        self.first as f32 * 60. + (y - TOP) * 60. / HOUR
+    }
+    fn height(self, start: u32, end: u32) -> f32 {
+        ((end - start) as f32 * HOUR / 60.).max(20.) - 2.
+    }
+    /// Whole columns the pointer travelled, kept inside the visible days.
+    fn days(self, dx: f32, column: usize) -> i64 {
+        if self.single {
+            return 0;
+        }
+        ((dx / self.day_width).round() as i64)
+            .clamp(-(column as i64), (self.columns - 1 - column) as i64)
+    }
+}
+
+/// Hours a new appointment being written needs on screen, so the grid shows its proposal.
+fn preview_hours(c: &Calendar, days: &[NaiveDate]) -> impl Iterator<Item = (u32, u32)> {
+    let when = c
+        .editor
+        .as_ref()
+        .filter(|f| f.is_new())
+        .and_then(|f| f.preview());
+    days.iter()
+        .filter_map(move |d| span_on(when.as_ref()?, *d))
+        .map(|(a, b, ..)| (a / 60, b.div_ceil(60)))
+}
+
+/// The text inside a block: title, time and, when tall enough, the place.
+fn block_body(
+    p: Palette,
+    color: rune::Color,
+    title: &str,
+    time: String,
+    location: &str,
+    width: f32,
+    height: f32,
+) -> El {
     let ink = tinted_ink(color, p);
     let time_ink = color.mix(p.ink, 0.22);
-    let title = title_of(slot.event);
     // Narrow overlapping lanes give the text every point they can.
-    let mut body = col()
+    let body = col()
         .grow(1.)
         .min_w(0.)
         .px(if width < 72. { 4. } else { 6. })
         .py(3.)
         .gap(1.);
     if height < 36. || width < 44. {
-        body = body.center_y().child(
+        return body.center_y().child(
             row()
                 .w_full()
                 .gap(5.)
                 .center_y()
                 .child(label(title, EVENT_TITLE, ink).min_w(0.).shrink().truncate())
                 .children((width >= 110.).then(|| {
-                    label(clock(slot.event), EVENT_TIME, time_ink)
+                    label(time.clone(), EVENT_TIME, time_ink)
                         .shrink()
                         .truncate()
                 })),
         );
-    } else {
-        let lines = (((height - 8. - 15.) / 16.).floor() as usize).max(1);
-        body = body
-            .child(label(title, EVENT_TITLE, ink).wrap().max_lines(lines))
-            .child(label(clock(slot.event), EVENT_TIME, time_ink).truncate());
-        if height >= 76. && !slot.event.location.is_empty() {
-            body = body.child(label(&slot.event.location, EVENT_TIME, p.muted).truncate());
-        }
     }
+    let lines = (((height - 8. - 15.) / 16.).floor() as usize).max(1);
+    let mut body = body
+        .child(label(title, EVENT_TITLE, ink).wrap().max_lines(lines))
+        .child(label(time, EVENT_TIME, time_ink).truncate());
+    if height >= 76. && !location.is_empty() {
+        body = body.child(label(location, EVENT_TIME, p.muted).truncate());
+    }
+    body
+}
+
+/// A grab strip along one edge of a block that changes the appointment's length.
+fn resize_handle(slot: &Slot<'_>, edge: Edge, key: &str, [width, height]: [f32; 2]) -> El {
+    let (start, end) = (i64::from(slot.start), i64::from(slot.end));
+    let bounds = match edge {
+        Edge::Start => (-start, end - start - SHORTEST),
+        _ => (start + SHORTEST - end, 1440 - end),
+    };
+    let source = slot.source;
+    let event = slot.event.clone();
+    let y = if edge == Edge::Start { 0. } else { height - 6. };
+    let suffix = if edge == Edge::Start { "start" } else { "end" };
+    el().key(format!("{key}-{suffix}"))
+        .absolute(0., y)
+        .size(width, 6.)
+        .cursor(Cursor::ResizeRow)
+        .on_drag(move |s: &mut State, d: &mut Drag, _tx: &mut Tx| {
+            s.adjust_gesture(
+                source,
+                &event,
+                edge,
+                bounds,
+                (0, d.dy * 60. / HOUR),
+                Phase::of(d),
+            );
+        })
+}
+
+fn block(
+    s: &State,
+    p: Palette,
+    slot: &Slot<'_>,
+    (column, date): (usize, NaiveDate),
+    grid: Grid,
+    [width, height]: [f32; 2],
+) -> El {
+    let color = event_color(s, slot.source, slot.event, p);
     let event = slot.event.clone();
     let source = slot.source;
-    let hint = event_hint(s, source, &event);
-    press(
+    let key = event_key(source, &event, date);
+    let held = s
+        .calendar
+        .gesture
+        .as_ref()
+        .is_some_and(|g| g.holds(source, &event));
+    let lock = locked(s, source, &event);
+    let mut hint = event_hint(s, source, &event);
+    if let Some(reason) = lock {
+        hint = format!("{hint} · {}", reason.get());
+    }
+    let open = event.clone();
+    let mut block = press(
         row()
             .radius(4.)
             .clip_rounded(4.)
             .fill(event_fill(color, p))
             .hover(p.bg.mix(color, 0.26))
+            .opacity(if held { 0.35 } else { 1. })
             .child(el().w(3.).h_full().fill(color))
-            .child(body),
-        event_key(source, &event, date),
+            .child(block_body(
+                p,
+                color,
+                title_of(&event),
+                clock(&event),
+                &event.location,
+                width,
+                height,
+            )),
+        key.clone(),
         &hint,
-        move |s: &mut State| s.calendar.detail = Some((source, event.clone())),
+        move |s: &mut State| s.calendar.detail = Some((source, open.clone())),
     )
-    .help(hint)
+    .help(hint);
+    if let Some(reason) = lock {
+        // A drag on a locked appointment explains itself instead of moving nothing silently.
+        return block.on_drag(move |s: &mut State, d: &mut Drag, _tx: &mut Tx| {
+            if let Phase::Up {
+                cancelled: false,
+                moved: true,
+            } = Phase::of(d)
+            {
+                s.notice = reason.get().into();
+            }
+        });
+    }
+    let (start, end) = (i64::from(slot.start), i64::from(slot.end));
+    let bounds = (
+        if slot.before { -1440 } else { -start },
+        if slot.after {
+            1440 - SNAP - start
+        } else {
+            1440 - end
+        },
+    );
+    if matches!(event.when, When::Timed { .. }) && height >= 22. {
+        if !slot.before {
+            block = block.child(resize_handle(slot, Edge::Start, &key, [width, height]));
+        }
+        if !slot.after {
+            block = block.child(resize_handle(slot, Edge::End, &key, [width, height]));
+        }
+    }
+    block
+        .cursor(if held { Cursor::Grabbing } else { Cursor::Grab })
+        .on_drag(move |s: &mut State, d: &mut Drag, _tx: &mut Tx| {
+            s.adjust_gesture(
+                source,
+                &event,
+                Edge::Move,
+                bounds,
+                (grid.days(d.dx, column), d.dy * 60. / HOUR),
+                Phase::of(d),
+            );
+        })
+}
+
+/// Where an appointment would land: drawn over the grid while a drag lasts, and while the form
+/// for a new appointment is open. It never takes the pointer.
+fn proposal(
+    p: Palette,
+    color: rune::Color,
+    title: &str,
+    when: &When,
+    [width, height]: [f32; 2],
+) -> El {
+    row()
+        .radius(5.)
+        .clip_rounded(5.)
+        .fill(p.bg.mix(color, 0.32))
+        .border(1.5, color)
+        .shadow(4., 14., rune::Color::BLACK.alpha(0.25))
+        .child(block_body(
+            p,
+            color,
+            title,
+            clock_of(when),
+            "",
+            width,
+            height,
+        ))
+        .inert()
+}
+
+fn clock_of(when: &When) -> String {
+    clock(&Appointment {
+        id: String::new(),
+        title: String::new(),
+        location: String::new(),
+        when: when.clone(),
+    })
 }
 
 pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
@@ -230,6 +433,7 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
                 .iter()
                 .flatten()
                 .map(|s| s.start / 60)
+                .chain(preview_hours(c, &days).map(|(a, _)| a))
                 .min()
                 .unwrap_or(8)
                 .min(8),
@@ -237,6 +441,7 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
                 .iter()
                 .flatten()
                 .map(|s| s.end.div_ceil(60))
+                .chain(preview_hours(c, &days).map(|(_, b)| b))
                 .max()
                 .unwrap_or(19)
                 .clamp(19, 24),
@@ -248,6 +453,12 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
     let height = (last - first) as f32 * HOUR;
     let today = Local::now().date_naive();
     let single = c.period == Period::Day;
+    let grid = Grid {
+        first,
+        day_width,
+        columns: days.len().max(1),
+        single,
+    };
 
     let mut headers = row()
         .w_full()
@@ -309,45 +520,84 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
                 .fill(p.rule),
         );
     }
+    let bar_surface = |color: rune::Color, title: &str| {
+        row()
+            .px(8.)
+            .gap(6.)
+            .center_y()
+            .radius(5.)
+            .fill(event_fill(color, p))
+            .border(
+                1.,
+                p.bg.mix(color, if crate::ui::tags::dark(p) { 0.22 } else { 0.3 }),
+            )
+            .child(
+                label(title, EVENT_TITLE, tinted_ink(color, p))
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+            )
+    };
+    let mut moving_bar = None;
     for bar in &bars {
         let color = event_color(s, bar.source, bar.event, p);
         let source = bar.source;
         let event = bar.event.clone();
-        let hint = event_hint(s, source, &event);
-        lane_area = lane_area.child(
-            press(
-                row()
-                    .px(8.)
-                    .gap(6.)
-                    .center_y()
-                    .radius(5.)
-                    .fill(event_fill(color, p))
-                    .border(
-                        1.,
-                        p.bg.mix(color, if crate::ui::tags::dark(p) { 0.22 } else { 0.3 }),
-                    )
-                    .hover(p.bg.mix(color, 0.26))
-                    .child(
-                        label(title_of(&event), EVENT_TITLE, tinted_ink(color, p))
-                            .min_w(0.)
-                            .shrink()
-                            .truncate(),
-                    ),
-                event_key(source, &event, days[bar.first]),
-                &hint,
-                move |s: &mut State| s.calendar.detail = Some((source, event.clone())),
-            )
-            .help(hint)
-            .absolute(
-                bar.first as f32 * day_width + 3.,
-                3. + bar.lane as f32 * LANE,
-            )
-            .size(
-                ((bar.last - bar.first + 1) as f32 * day_width - 6.).max(1.),
-                LANE - 4.,
-            ),
-        );
+        let held = c.gesture.as_ref().is_some_and(|g| g.holds(source, &event));
+        let lock = locked(s, source, &event);
+        let mut hint = event_hint(s, source, &event);
+        if let Some(reason) = lock {
+            hint = format!("{hint} · {}", reason.get());
+        }
+        let open = event.clone();
+        let x = bar.first as f32 * day_width + 3.;
+        let y = 3. + bar.lane as f32 * LANE;
+        let mut chip = press(
+            bar_surface(color, title_of(&event)).opacity(if held { 0.35 } else { 1. }),
+            event_key(source, &event, days[bar.first]),
+            &hint,
+            move |s: &mut State| s.calendar.detail = Some((source, open.clone())),
+        )
+        .help(hint);
+        if held
+            && let Some(When::AllDay { start, end }) = c.gesture.as_ref().and_then(|g| g.preview())
+        {
+            let inside = |d: &NaiveDate| *d >= start && *d < end;
+            if let (Some(a), Some(b)) =
+                (days.iter().position(inside), days.iter().rposition(inside))
+            {
+                moving_bar = Some(
+                    bar_surface(color, title_of(&event))
+                        .key("calendar-drag-preview")
+                        .border(1.5, color)
+                        .shadow(4., 14., rune::Color::BLACK.alpha(0.25))
+                        .inert()
+                        .absolute(a as f32 * day_width + 3., y)
+                        .size(((b - a + 1) as f32 * day_width - 6.).max(1.), LANE - 4.),
+                );
+            }
+        }
+        if lock.is_none() {
+            let column = bar.first;
+            chip = chip
+                .cursor(if held { Cursor::Grabbing } else { Cursor::Grab })
+                .on_drag(move |s: &mut State, d: &mut Drag, _tx: &mut Tx| {
+                    s.adjust_gesture(
+                        source,
+                        &event,
+                        Edge::Move,
+                        (0, 0),
+                        (grid.days(d.dx, column), 0.),
+                        Phase::of(d),
+                    );
+                });
+        }
+        lane_area = lane_area.child(chip.absolute(x, y).size(
+            ((bar.last - bar.first + 1) as f32 * day_width - 6.).max(1.),
+            LANE - 4.,
+        ));
     }
+    let lane_area = lane_area.children(moving_bar);
     let all_day = row()
         .key("all-day-lane")
         .w_full()
@@ -379,7 +629,19 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
                 .align(rune::Align::End),
         );
     }
-    let mut columns = el().w(total).h(grid_height);
+    let first_day = days.first().copied().unwrap_or(range.start);
+    let day_list = days.clone();
+    let mut columns = el()
+        .key("calendar-grid")
+        .w(total)
+        .h(grid_height)
+        .cursor(Cursor::Default)
+        .on_drag(move |s: &mut State, d: &mut Drag, _tx: &mut Tx| {
+            let column = ((d.start_x / day_width).floor().max(0.) as usize)
+                .min(day_list.len().saturating_sub(1));
+            let day = day_list.get(column).copied().unwrap_or(first_day);
+            s.create_gesture(day, grid.minute(d.y), Phase::of(d));
+        });
     let quiet = p.bg.mix(p.rule, 0.7);
     for hour in first..=last {
         columns = columns.child(
@@ -398,16 +660,67 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
     for (i, (date, slots)) in days.iter().zip(&day_slots).enumerate() {
         for slot in slots {
             let span = (day_width - 6.) / slot.lanes as f32;
-            let top = TOP + (slot.start as f32 - first as f32 * 60.) * HOUR / 60.;
-            let block_height = ((slot.end - slot.start) as f32 * HOUR / 60.).max(20.) - 2.;
+            let top = grid.y(slot.start);
+            let block_height = grid.height(slot.start, slot.end);
             let block_width = (span - 2.).max(1.);
             columns = columns.child(
-                block(s, p, slot, *date, block_width, block_height)
+                block(s, p, slot, (i, *date), grid, [block_width, block_height])
                     .absolute(
                         i as f32 * day_width + 3. + span * slot.lane as f32,
                         top + 1.,
                     )
                     .size(block_width, block_height),
+            );
+        }
+    }
+    // The proposal: a held appointment at its new time, or the span of a new one.
+    let proposed = match &c.gesture {
+        Some(Gesture::Adjust {
+            source, original, ..
+        }) => c.gesture.as_ref().and_then(|g| g.preview()).map(|when| {
+            (
+                event_color(s, *source, original, p),
+                title_of(original).to_owned(),
+                when,
+                "calendar-drag-preview",
+            )
+        }),
+        Some(Gesture::Create { .. }) => c.gesture.as_ref().and_then(|g| g.preview()).map(|when| {
+            (
+                p.accent,
+                L::NewEvent.get().to_owned(),
+                when,
+                "calendar-new-preview",
+            )
+        }),
+        None => c
+            .editor
+            .as_ref()
+            .filter(|f| f.is_new())
+            .and_then(|f| Some((f, f.preview()?)))
+            .map(|(f, when)| {
+                let title = f.title.text.trim();
+                let title = if title.is_empty() {
+                    L::NewEvent.get()
+                } else {
+                    title
+                };
+                (p.accent, title.to_owned(), when, "calendar-new-preview")
+            }),
+    };
+    if let Some((color, title, when, key)) = proposed {
+        for (i, date) in days.iter().enumerate() {
+            let Some((a, b, ..)) = span_on(&when, *date) else {
+                continue;
+            };
+            let a = a.max(first * 60);
+            let b = b.min(last * 60).max(a + 1);
+            let size = [day_width - 6., grid.height(a, b)];
+            columns = columns.child(
+                proposal(p, color, &title, &when, size)
+                    .key(format!("{key}-{date}"))
+                    .absolute(i as f32 * day_width + 3., grid.y(a) + 1.)
+                    .size(size[0], size[1]),
             );
         }
     }

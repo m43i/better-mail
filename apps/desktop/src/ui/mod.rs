@@ -1,5 +1,7 @@
 mod accounts;
 mod appearance;
+mod folders;
+pub(crate) mod html_mail;
 mod mail_dialogs;
 mod settings;
 pub use accounts::ProviderMarks;
@@ -12,6 +14,7 @@ pub(crate) mod inline_media;
 pub(crate) mod link_prompt;
 mod mail_search;
 mod mailbox;
+mod selection;
 mod sync_status;
 pub(crate) mod tags;
 mod threads;
@@ -73,7 +76,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(mailbox::rail(s, p)),
         Screen::Remove | Screen::Move => mail_dialogs::view(s, p, bounds),
     };
-    let root = col().key("window").w_full().h_full().child(body);
+    let root = selection::drag_area(
+        col().key("window").w_full().h_full().child(body),
+        crate::selection::Place::Window,
+    );
     let root = if s.screen == Screen::Mail {
         root.children(compose::dock(s, p, bounds))
     } else {
@@ -86,7 +92,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         root
     };
+    let root = if s.screen == Screen::Calendar {
+        crate::calendar::invites::overlay(s, p, bounds, root)
+    } else {
+        root
+    };
     let root = context_menu::overlay(s, p, bounds, root);
+    let root = if s.screen == Screen::Mail {
+        tags::menu_overlay(s, p, selection::menu_overlay(s, p, root))
+    } else {
+        root
+    };
     let root = mail_dialogs::confirm_delete(s, p, bounds, root);
     let root = link_prompt::overlay(s, p, bounds, root);
     let root = if s.screen == Screen::Mail
@@ -102,7 +118,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         root
     };
-    tags::dialog(s, p, root)
+    let root = tags::dialog(s, p, root);
+    selection::drag_overlay(s, p, root)
+}
+
+/// A pile's name, for notices outside the UI.
+pub(crate) fn pile_label(pile: mail_engine::threads::Pile) -> crate::i18n::Label {
+    threads::pile_name(pile)
+}
+
+/// A folder's name in the app language.
+pub(crate) fn folder_name(folder: &mail_core::Folder) -> &str {
+    folders::presentation(folder).0
 }
 
 #[cfg(test)]

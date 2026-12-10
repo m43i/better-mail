@@ -15,6 +15,7 @@ pub enum WeekStart {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CalendarPreferences {
+    pub publish_to_desktop: bool,
     pub week_start: WeekStart,
     pub show_weekends: bool,
     pub full_day: bool,
@@ -26,6 +27,7 @@ pub struct CalendarPreferences {
 impl Default for CalendarPreferences {
     fn default() -> Self {
         Self {
+            publish_to_desktop: false,
             week_start: WeekStart::Monday,
             show_weekends: true,
             full_day: false,
@@ -72,6 +74,7 @@ mod tests {
             CalendarPreferences::default()
         );
         let prefs = CalendarPreferences {
+            publish_to_desktop: true,
             week_start: WeekStart::Sunday,
             show_weekends: false,
             full_day: true,

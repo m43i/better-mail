@@ -23,6 +23,36 @@ fn key(rt: &mut Runtime<State>, key: Key) {
 }
 
 #[test]
+fn typing_and_clearing_the_subject_updates_the_visible_composer_title() {
+    use crate::i18n::Label;
+    let mut state = State::default();
+    scenes::mailbox(&mut state);
+    state.compose(mail_core::Draft::default());
+    let mut rt = Runtime::new(state, ui::view, (1180., 760.), Env::new(true, 1.));
+    settle(&mut rt);
+    let has_title = |rt: &Runtime<State>, title: &str| {
+        let label = format!("{} · {title}", Label::Minimize.get());
+        rt.accessibility_tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some(label.as_str()))
+    };
+    assert!(has_title(&rt, Label::NewMessage.get()));
+    press(&mut rt, "subject");
+    key(&mut rt, Key::Text("A".into()));
+    assert!(has_title(&rt, "A"));
+    key(&mut rt, Key::Text("B".into()));
+    assert!(has_title(&rt, "AB"));
+    press(&mut rt, "compose-resize");
+    assert!(has_title(&rt, "AB"));
+    press(&mut rt, "subject");
+    key(&mut rt, Key::End);
+    key(&mut rt, Key::Backspace);
+    key(&mut rt, Key::Backspace);
+    assert!(has_title(&rt, Label::NewMessage.get()));
+}
+
+#[test]
 fn copied_recipient_fields_take_focus_and_stay_aligned_in_a_small_composer() {
     let mut state = State::default();
     scenes::compose(&mut state);
@@ -53,17 +83,18 @@ fn recipient_completion_replaces_one_mailbox_and_respects_the_keyboard_selection
     scenes::compose(&mut state);
     let prefix = "\"Taylor, Anaïs 🌿\" <ana@example.org>, ";
     state.composer.to = rune::TextEdit::new(prefix);
-    for (name, email) in [
+    state.contacts.people = [
         ("Avery Chen", "avery@example.org"),
         ("Avery, Lou", "lou@example.org"),
-    ] {
-        state.contacts.people.push(Contact {
-            id: None,
-            name: name.into(),
-            email: email.into(),
-            accounts: vec![],
-        });
-    }
+    ]
+    .into_iter()
+    .map(|(name, email)| Contact {
+        id: None,
+        name: name.into(),
+        email: email.into(),
+        accounts: vec![],
+    })
+    .collect();
     let mut rt = Runtime::new(state, ui::view, (518., 650.), Env::new(true, 1.));
     settle(&mut rt);
     press(&mut rt, "to");
@@ -78,6 +109,10 @@ fn recipient_completion_replaces_one_mailbox_and_respects_the_keyboard_selection
     assert!(rt.find("recipient-choice-0").is_none());
     press(&mut rt, "show-cc");
     key(&mut rt, Key::Text("Ave".into()));
+    assert!(
+        rt.find("recipient-choice-1").is_none(),
+        "To recipients must be excluded from Cc"
+    );
     press(&mut rt, "recipient-choice-0");
     assert_eq!(
         rt.state.composer.cc.text,

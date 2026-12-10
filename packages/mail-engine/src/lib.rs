@@ -1,10 +1,11 @@
 //! Reusable account management and authenticated provider routing. Run blocking operations on a worker.
 mod draft_storage;
-pub use draft_storage::{DeleteBehavior, DraftDestination, MailboxOptions};
+pub use draft_storage::{DeleteBehavior, DraftDestination};
 mod delivery;
 pub use delivery::DeliveryReceipt;
 mod cache;
 mod calendar;
+pub mod history;
 mod local_calendar;
 mod search;
 mod snippets;
@@ -17,7 +18,7 @@ pub mod contacts;
 pub use calendar_preferences::{CalendarPreferences, WeekStart};
 mod credentials;
 mod preferences;
-pub use preferences::{MailPreferences, SyncInterval};
+pub use preferences::{MailPreferences, MailboxOptions, SyncInterval};
 pub mod rules;
 pub mod screener;
 mod store;
@@ -239,6 +240,7 @@ impl Engine {
                 if let Err(e) = Imap::connect(incoming, username, &password)
                     .and_then(|mut inbox| inbox.file_sent(&raw))
                 {
+                    let _ = crate::contacts::recipients::submitted(&self.db, id, draft);
                     return Ok(Submission::SentWithoutCopy(e));
                 }
             }
@@ -253,6 +255,8 @@ impl Engine {
             }
             _ => return Err(mismatch()),
         }
+        // Delivery has already succeeded. An address-history failure must never retry the message.
+        let _ = crate::contacts::recipients::submitted(&self.db, id, draft);
         Ok(Submission::Sent)
     }
 }

@@ -36,22 +36,28 @@ fn finish_write(writer: Option<JoinHandle<Result<()>>>) -> Result<()> {
     Ok(())
 }
 impl State {
-    pub fn autosave(&mut self) {
+    pub fn autosave(&mut self) -> bool {
         if self.busy.is_some() || self.draft_write.running() {
-            return;
+            return false;
         }
-        if let Err(e) = self.draft_write.finish() {
+        let failed = if let Err(e) = self.draft_write.finish() {
             self.notice = e.to_string();
             self.dirty = true;
-        }
-        let Some(w) = self.draft_window else { return };
+            true
+        } else {
+            false
+        };
+        let Some(w) = self.draft_window else {
+            return failed;
+        };
         if !self.dirty {
-            return;
+            return failed;
         }
         let draft = self.composer.draft();
         self.dirty = false;
         self.draft_write
             .submit(move || Engine::open()?.update_draft(w.account, w.id, &draft));
+        failed
     }
     pub fn flush_draft(&mut self) {
         self.cancel_send_on_close();
@@ -98,6 +104,12 @@ impl State {
         let response = move |letter: &Letter| letter.response_with_quote(mode, &sender, quote);
         let id = key.account;
         if self.selected_key.as_ref() == Some(&key)
+            && !(matches!(mode, ReplyMode::Forward)
+                && self
+                    .reader
+                    .disk_sizes
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty()))
             && let Some((_, letter)) = &self.selected
         {
             self.compose_from(id, response(letter));

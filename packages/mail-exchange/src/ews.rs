@@ -176,12 +176,27 @@ impl Mailbox for ExchangeServer {
         }
     }
     fn folders(&mut self) -> Result<Vec<Folder>> {
-        let inbox = self.distinguished("inbox")?;
+        let requested: Vec<_> = super::SYSTEM_FOLDERS
+            .iter()
+            .copied()
+            .chain([("msgfolderroot", mail_core::FolderRole::Custom)])
+            .collect();
+        let ids: String = requested
+            .iter()
+            .map(|(name, _)| format!(r#"<t:DistinguishedFolderId Id="{name}"/>"#))
+            .collect();
+        let roles = self.call("GetFolder",&format!(r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds>{ids}</m:FolderIds></m:GetFolder>"#), |root| {
+            let mut roles = std::collections::HashMap::new();
+            for ((_,role), response) in requested.iter().zip(root.descendants().filter(|n| n.has_tag_name((M,"GetFolderResponseMessage")))) {
+                if value(response,"ResponseCode") == "NoError" { roles.insert(id(response,"FolderId")?, *role); }
+            }
+            Ok(roles)
+        })?;
         let mut folders = vec![];
         let mut start = 0;
         loop {
             let body = format!(
-                r#"<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>Default</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:FolderClass"/></t:AdditionalProperties></m:FolderShape><m:IndexedPageFolderView MaxEntriesReturned="100" Offset="{start}" BasePoint="Beginning"/><m:ParentFolderIds><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderIds></m:FindFolder>"#
+                r#"<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>Default</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="folder:FolderClass"/><t:FieldURI FieldURI="folder:ParentFolderId"/></t:AdditionalProperties></m:FolderShape><m:IndexedPageFolderView MaxEntriesReturned="100" Offset="{start}" BasePoint="Beginning"/><m:ParentFolderIds><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderIds></m:FindFolder>"#
             );
             let next = self.call("FindFolder", &body, |root| {
                 let root = first(root, "RootFolder")?;
@@ -192,9 +207,26 @@ impl Mailbox for ExchangeServer {
                     if !class.is_empty() && !class.starts_with("IPF.Note") {
                         continue;
                     }
+                    let parent = first(f, "ParentFolderId")
+                        .ok()
+                        .and_then(|n| n.attribute("Id"));
                     let id = id(f, "FolderId")?;
+                    let name = value(f, "DisplayName");
+                    let mut role = roles
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(mail_core::FolderRole::Custom);
+                    if role == mail_core::FolderRole::Custom
+                        && parent.and_then(|id| roles.get(id))
+                            == Some(&mail_core::FolderRole::Custom)
+                        && mail_core::FolderRole::from_mailbox_name(name)
+                            == mail_core::FolderRole::Archive
+                    {
+                        role = mail_core::FolderRole::Archive;
+                    }
                     folders.push(Folder {
-                        inbox: id == inbox,
+                        role,
+                        inbox: role == mail_core::FolderRole::Inbox,
                         id,
                         name: value(f, "DisplayName").into(),
                     });
@@ -345,7 +377,7 @@ impl Mailbox for ExchangeServer {
                 let archive = self
                     .folders()?
                     .into_iter()
-                    .find(|f| f.name.eq_ignore_ascii_case("archive"))
+                    .find(|f| f.role == mail_core::FolderRole::Archive)
                     .ok_or_else(|| {
                         MailError::Invalid("Choose an archive folder using Move to folder.".into())
                     })?;
@@ -498,3 +530,4 @@ mod tests {
         post.assert();
     }
 }
+mod invitations;

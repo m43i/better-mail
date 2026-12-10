@@ -29,7 +29,17 @@ pub struct Tags {
     pub mail: Option<Uuid>,
     /// The item whose full tag list is expanded for choosing.
     pub picker: Option<TagTarget>,
-    request: u64,
+    /// A sidebar tag's context menu.
+    pub menu: Option<TagMenu>,
+    pub(crate) request: u64,
+}
+
+/// The context menu of a tag in the mail sidebar.
+pub struct TagMenu {
+    pub id: Uuid,
+    pub point: rune::PointerPress,
+    /// The row that takes focus back when the menu closes.
+    pub return_to: String,
 }
 
 impl State {
@@ -59,22 +69,11 @@ impl State {
     }
 
     pub fn set_tag(&mut self, target: TagTarget, tag: Uuid, on: bool) {
-        if self.handle.is_none() {
-            self.tags.book.set(&target, tag, on);
-            return;
-        }
-        self.run(
-            Label::Working,
-            move |e| {
-                e.set_tag(&target, tag, on)?;
-                e.tag_book()
-            },
-            |s, book| s.tags.book = book,
-        );
+        self.save_choice(crate::mail_edits::Choice::Tag(target, tag, on));
     }
 
     pub fn toggle_tag(&mut self, target: TagTarget, tag: Uuid) {
-        let on = !self.tags.book.has(&target, tag);
+        let on = !self.has_tag(&target, tag);
         self.set_tag(target, tag, on);
     }
 
@@ -93,6 +92,17 @@ impl State {
             error: String::new(),
             return_to: return_to.into(),
         });
+    }
+
+    /// Opens the editor of the tag whose context menu is open, asking to delete it if `delete`.
+    pub fn edit_tag_from_menu(&mut self, delete: bool) {
+        let Some(menu) = self.tags.menu.take() else {
+            return;
+        };
+        self.edit_tag(menu.id, &menu.return_to);
+        if let Some(editor) = &mut self.tags.editor {
+            editor.confirm_delete = delete;
+        }
     }
 
     pub fn edit_tag(&mut self, id: Uuid, return_to: &str) {
@@ -218,6 +228,6 @@ impl State {
 
     /// Rows of the open tag view, newest first, after search filters and grouping.
     pub fn tag_rows(&self, tag: Uuid) -> Vec<&Member> {
-        self.conversation_rows(|t| self.tags.book.has(&TagTarget::Conversation(t.id), tag))
+        self.conversation_rows(|t| self.has_tag(&TagTarget::Conversation(t.id), tag))
     }
 }

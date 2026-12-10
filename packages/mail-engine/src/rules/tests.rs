@@ -102,6 +102,7 @@ fn opaque_inbox_ids_are_resolved_without_filing_other_folders_or_preexisting_mai
     let mut e = Engine::open_at(dir.path()).unwrap();
     let account = add(&e, "test@example.org").id;
     let folders = [Folder {
+        role: Default::default(),
         id: "opaque".into(),
         name: "Posteingang".into(),
         inbox: true,

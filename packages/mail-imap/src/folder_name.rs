@@ -29,3 +29,16 @@ pub(super) fn display(mut wire: &str) -> Option<String> {
     name.push_str(wire);
     Some(name)
 }
+
+/// `imap::Session::uid_copy` takes its destination verbatim, unlike `uid_mv`.
+pub(super) fn copy_argument(wire: &str) -> mail_core::Result<String> {
+    if wire.contains(['\0', '\r', '\n']) {
+        return Err(mail_core::MailError::Invalid(
+            "Invalid IMAP folder name.".into(),
+        ));
+    }
+    Ok(format!(
+        "\"{}\"",
+        wire.replace('\\', "\\\\").replace('"', "\\\"")
+    ))
+}

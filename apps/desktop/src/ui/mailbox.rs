@@ -1,5 +1,8 @@
 use super::components::*;
+use super::folders::SEND as SENT_FOLDER;
+use super::selection::{Look, decorate, drop_target, look};
 use super::threads::*;
+use crate::selection::{DropTarget, Place};
 use crate::{
     i18n::Label as L,
     state::{Action, Screen, State},
@@ -7,21 +10,26 @@ use crate::{
 use mail_core::{Draft, ReplyMode, SpecialFolder};
 use mail_engine::threads::{MessageKey, Pile, ThreadEdit};
 use rune::{Color, El, TextStyle, col, el, icon, row};
-glyph!(SENT_FOLDER, "M3 11 21 3l-6 18-3-7-9-3z M12 14l9-11");
 glyph!(BOLT, "M13 3 5 14h6l-1 7 8-11h-6z");
 
 pub fn workspace(s: &State, p: Palette, width: f32) -> El {
-    let mut panes = row().w_full().grow(1.).min_h(0.);
+    let mut panes = row().key("mail-panes").w_full().grow(1.).min_h(0.);
     let compact = width < 870.;
+    if compact {
+        panes = reader::measure_reader(panes, true);
+    }
     let show_folders = !compact || s.show_folders;
     if show_folders {
         panes = panes.child(sidebar(s, p.sidebar(), compact));
     }
-    let reading = s.selected.is_some() || s.triage.is_some();
+    let reading = (s.reader.pending.is_some() || s.selected.is_some()) && !s.reader_leaving()
+        || s.triage.is_some();
     if !compact || (!show_folders && !reading) {
         panes = panes.child(message_list(s, p, compact));
     }
-    if !compact || (!show_folders && reading) {
+    if !compact && s.selected_rows().len() > 1 {
+        panes = panes.child(super::selection::summary(s, p));
+    } else if !compact || (!show_folders && reading) {
         panes = panes.child(reader(s, p, compact));
     }
     let mut root = col()
@@ -35,6 +43,7 @@ pub fn workspace(s: &State, p: Palette, width: f32) -> El {
     if s.busy.is_some() || !s.notice.is_empty() {
         root = root.child(
             row()
+                .key("notice-bar")
                 .w_full()
                 .px(12.)
                 .py(8.)
@@ -145,7 +154,7 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
     for a in &s.accounts {
         let id = a.id;
         let expanded = s.expanded_accounts.contains(&id);
-        accounts = accounts.child(press(
+        let header = press(
             row()
                 .w_full()
                 .h(32.)
@@ -166,7 +175,25 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
                     s.expanded_accounts.insert(id);
                 }
             },
-        ));
+        );
+        // A drag resting on a collapsed account opens it to show its folders.
+        accounts = accounts.child(if expanded {
+            header
+        } else {
+            let target = DropTarget::Account(id);
+            let over = s
+                .drag
+                .as_ref()
+                .is_some_and(|d| d.target.as_ref() == Some(&target));
+            drop_target(
+                if over {
+                    header.fill(p.accent.alpha(0.12))
+                } else {
+                    header
+                },
+                target,
+            )
+        });
         if !expanded {
             continue;
         }
@@ -178,36 +205,38 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
                     && !s.unified
                     && s.active == Some(id)
                     && s.folder == folder;
-                let name = if f.inbox { L::Inbox.get() } else { &f.name };
-                folders =
-                    folders.child(press(
-                        row()
-                            .w_full()
-                            .h(30.)
-                            .pl(TEXT_X)
-                            .pr(ROW_INSET)
-                            .gap(8.)
-                            .center_y()
-                            .radius(7.)
-                            .fill(if active {
-                                p.selected
-                            } else {
-                                Color::TRANSPARENT
-                            })
-                            .hover(if active { p.selected } else { p.hover })
-                            .child(
-                                icon(if f.inbox { &INBOX } else { &FOLDER }, 14.)
-                                    .color(if active { p.accent } else { p.faint }),
-                            )
-                            .child(
-                                label(name, if active { NAV_ON } else { NAV }, p.ink)
-                                    .truncate()
-                                    .shrink(),
-                            ),
-                        format!("folder-{id}-{folder}"),
-                        name,
-                        move |s| s.account_folder(id, folder.clone()),
-                    ));
+                let (name, glyph) = super::folders::presentation(f);
+                let target = DropTarget::Folder {
+                    account: id,
+                    folder: folder.clone(),
+                };
+                let drop = look(s, &target);
+                let line = press(
+                    row()
+                        .w_full()
+                        .h(30.)
+                        .pl(TEXT_X)
+                        .pr(ROW_INSET)
+                        .gap(8.)
+                        .center_y()
+                        .radius(7.)
+                        .fill(if active {
+                            p.selected
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .hover(if active { p.selected } else { p.hover })
+                        .child(icon(glyph, 14.).color(if active { p.accent } else { p.faint }))
+                        .child(
+                            label(name, if active { NAV_ON } else { NAV }, p.ink)
+                                .truncate()
+                                .shrink(),
+                        ),
+                    format!("folder-{id}-{folder}"),
+                    name,
+                    move |s| s.account_folder(id, folder.clone()),
+                );
+                folders = folders.child(drop_target(decorate(line, p, drop), target));
             }
         }
         // Account tools sit on the folder column: 28pt targets whose glyphs line up with the
@@ -266,13 +295,14 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
                 .messages
                 .iter()
                 .filter(|m| {
-                    !m.read
-                        && s.thread_for(&MessageKey {
-                            account,
-                            folder: g.inbox.clone(),
-                            id: m.id.clone(),
-                        })
-                        .is_none_or(|t| t.pile == Pile::Inbox)
+                    let key = MessageKey {
+                        account,
+                        folder: g.inbox.clone(),
+                        id: m.id.clone(),
+                    };
+                    s.edits.visible(&key, m).is_some_and(|m| !m.read)
+                        && s.thread_for(&key)
+                            .is_none_or(|t| s.shown_pile(t) == Pile::Inbox)
                 })
                 .count()
         })
@@ -304,12 +334,34 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
                             .px(8.)
                             .pt(4.)
                             .gap(1.)
-                            .child(press(
-                                nav_row(p, &INBOX, L::AllInbox.get(), all_active, unread),
-                                "all-inboxes",
-                                L::AllInbox.get(),
-                                State::all_inboxes,
-                            ))
+                            .child({
+                                let target = DropTarget::Pile(Pile::Inbox);
+                                let drop = look(s, &target);
+                                let count = if matches!(drop, Look::Over { .. }) {
+                                    0
+                                } else {
+                                    unread
+                                };
+                                drop_target(
+                                    decorate(
+                                        press(
+                                            nav_row(
+                                                p,
+                                                &INBOX,
+                                                L::AllInbox.get(),
+                                                all_active,
+                                                count,
+                                            ),
+                                            "all-inboxes",
+                                            L::AllInbox.get(),
+                                            State::all_inboxes,
+                                        ),
+                                        p,
+                                        drop,
+                                    ),
+                                    target,
+                                )
+                            })
                             .children(
                                 s.shows_screener()
                                     .then(|| pile_link(s, p, Pile::Screener, "screener")),
@@ -361,6 +413,7 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
             )
             .grow(1.),
         );
+    let sidebar = super::selection::drag_area(sidebar, Place::Sidebar);
     if compact { sidebar.grow(1.) } else { sidebar }
 }
 /// Device-local tags; each opens the conversations carrying it.
@@ -388,12 +441,7 @@ fn tag_links(s: &State, p: Palette) -> El {
     for tag in s.tags.book.tags() {
         let id = tag.id;
         let active = s.tags.mail == Some(id);
-        let count = s
-            .tags
-            .book
-            .conversations(id)
-            .filter(|t| s.book.conversations().any(|c| c.id == *t))
-            .count();
+        let count = s.tag_count(id);
         let line = row()
             .w_full()
             .h(32.)
@@ -424,30 +472,35 @@ fn tag_links(s: &State, p: Palette) -> El {
                 .truncate()
                 .grow(1.)
                 .shrink(),
-            )
-            .children((count > 0).then(|| label(count.to_string(), FIGURE, p.faint)));
-        let edit_key = format!("mail-edit-tag-{id}");
-        let return_to = edit_key.clone();
-        links = links.child(
-            row()
-                .w_full()
-                .center_y()
-                .child(
-                    press(line, format!("mail-tag-{id}"), &tag.name, move |s| {
-                        s.show_tag(id)
-                    })
-                    .grow(1.)
-                    .min_w(0.),
-                )
-                .child(glyph_button(
-                    p,
-                    &edit_key,
-                    L::EditTag,
-                    &PEN,
-                    26.,
-                    move |s| s.edit_tag(id, &return_to),
-                )),
-        );
+            );
+        let target = DropTarget::Tag(id);
+        let drop = look(s, &target);
+        let line = if matches!(drop, Look::Over { .. }) {
+            line
+        } else {
+            line.children((count > 0).then(|| label(count.to_string(), FIGURE, p.faint)))
+        };
+        let row_key = format!("mail-tag-{id}");
+        let return_to = row_key.clone();
+        // Editing lives in the tag's context menu (right-click, or Shift+F10 when focused).
+        links = links.child(drop_target(
+            decorate(
+                press(line, row_key, &tag.name, move |s| s.show_tag(id)).on_secondary_press(
+                    move |s: &mut State, point, _| {
+                        if s.busy.is_none() {
+                            s.tags.menu = Some(crate::tags::TagMenu {
+                                id,
+                                point,
+                                return_to: return_to.clone(),
+                            });
+                        }
+                    },
+                ),
+                p,
+                drop,
+            ),
+            target,
+        ));
     }
     links
 }
@@ -458,7 +511,7 @@ fn pile_link(s: &State, p: Palette, pile: Pile, key: &str) -> El {
     let count = s
         .book
         .conversations()
-        .filter(|t| counted && t.pile == pile)
+        .filter(|t| counted && s.shown_pile(t) == pile)
         .map(|t| {
             if s.preferences.group_by_conversation {
                 1
@@ -470,12 +523,28 @@ fn pile_link(s: &State, p: Palette, pile: Pile, key: &str) -> El {
     // Screened-out mail is reviewed from the Screener and highlights it.
     let active =
         s.unified && (s.pile == pile || (pile == Pile::Screener && s.pile == Pile::ScreenedOut));
-    press(
-        nav_row(p, pile_glyph(pile), name.get(), active, count),
-        key,
-        name.get(),
-        move |s| s.show_pile(pile),
-    )
+    // The Screener sorts senders; conversations are filed into the other piles by hand.
+    let target = (pile != Pile::Screener).then_some(DropTarget::Pile(pile));
+    let drop = target.as_ref().map_or(Look::Idle, |t| look(s, t));
+    let count = if matches!(drop, Look::Over { .. }) {
+        0
+    } else {
+        count
+    };
+    let link = decorate(
+        press(
+            nav_row(p, pile_glyph(pile), name.get(), active, count),
+            key,
+            name.get(),
+            move |s| s.show_pile(pile),
+        ),
+        p,
+        drop,
+    );
+    match target {
+        Some(target) => drop_target(link, target),
+        None => link,
+    }
 }
 /// A quiet centred placeholder for empty lists.
 fn empty(p: Palette) -> El {
@@ -502,7 +571,7 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
         s.folders
             .iter()
             .find(|f| f.id == s.folder)
-            .map(|f| if f.inbox { L::Inbox.get() } else { &f.name })
+            .map(|f| super::folders::presentation(f).0)
             .unwrap_or(L::Inbox.get())
     };
     let mut title = row().h(HEADER_H).pl(16.).pr(10.).gap(4.).center_y();
@@ -540,13 +609,22 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
             .fill(if out { p.selected } else { Color::TRANSPARENT }),
         );
     }
+    if s.rows_selectable() {
+        title = title.child(super::selection::select_button(p));
+    }
     title = title.child(icon_button(p, "refresh", L::Refresh, &REFRESH, |s| {
         s.load_page(false)
     }));
+    let selecting = s.selecting() && s.rows_selectable();
+    let title = if selecting {
+        super::selection::header(s, p)
+    } else {
+        title
+    };
     let search = super::mail_search::controls(s, p);
     let mut list = col().key("messages").gap(2.).px(8.).pb(12.);
-    if let Some(tag) = tag_view {
-        let results = s.tag_rows(tag.id);
+    if tag_view.is_some() {
+        let results = s.list_rows();
         if results.is_empty() {
             list = list.child(
                 col()
@@ -558,53 +636,32 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
                     .child(label(L::NoTagged.get(), NAV, p.muted)),
             );
         }
-        for m in results {
-            let address = s
-                .accounts
-                .iter()
-                .find(|a| a.id == m.key.account)
-                .map(|a| a.email.as_str());
-            list = list.child(entry(
-                s,
-                p,
-                m.key.clone(),
-                &m.mail,
-                m.mail.timestamp_ms(),
-                address,
-            ));
+        for row in results {
+            list = list.child(entry(s, p, row.key, row.mail, row.date, row.address));
         }
     } else if let Some(role) = s.collection.role {
         list = collection_rows(s, p, role, list);
     } else if s.unified && s.pile != Pile::Inbox {
-        let results = s.pile_rows();
+        let results = s.list_rows();
         if results.is_empty() {
             list = list.child(empty(p));
         }
-        for m in results {
-            let address = s
-                .accounts
-                .iter()
-                .find(|a| a.id == m.key.account)
-                .map(|a| a.email.as_str());
-            list = list.child(entry(
-                s,
-                p,
-                m.key.clone(),
-                &m.mail,
-                m.mail.timestamp_ms(),
-                address,
-            ));
+        for row in results {
+            list = list.child(entry(s, p, row.key, row.mail, row.date, row.address));
         }
     } else if s.unified {
-        let rows = s.inbox_rows();
-        let has_more =
-            rows.len() > s.timeline_limit || s.sections.values().any(|g| g.page.next.is_some());
+        let has_more = s
+            .inbox_messages(s.preferences.group_by_conversation)
+            .nth(s.timeline_limit)
+            .is_some()
+            || s.sections.values().any(|g| g.page.next.is_some());
+        let rows = s.list_rows();
         let loading = s.sections.values().any(|g| g.loading.is_some());
         if rows.is_empty() && !loading && s.sections.values().all(|g| g.warning.is_empty()) {
             list = list.child(empty(p));
         }
-        for (account, item, date, key) in rows.into_iter().take(s.timeline_limit) {
-            list = list.child(entry(s, p, key, item, date, Some(&account.email)));
+        for row in rows {
+            list = list.child(entry(s, p, row.key, row.mail, row.date, row.address));
         }
         for account in &s.accounts {
             let id = account.id;
@@ -659,31 +716,13 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
                 State::more_inboxes,
             )));
         }
-    } else if let Some(id) = s.active {
-        let mut seen = std::collections::HashSet::new();
-        let mut rows: Vec<_> = s.page.messages.iter().collect();
-        rows.sort_by_cached_key(|m| (std::cmp::Reverse(m.timestamp_ms()), &m.id));
-        let mut has_rows = false;
-        for item in rows {
-            let key = MessageKey {
-                account: id,
-                folder: s.folder.clone(),
-                id: item.id.clone(),
-            };
-            let thread = s.thread_for(&key);
-            if !s
-                .filters
-                .applied
-                .matches_headers(item, thread.map_or("", |t| t.title()))
-                || (s.preferences.group_by_conversation
-                    && thread.is_some_and(|t| !seen.insert(t.id)))
-            {
-                continue;
-            }
-            has_rows = true;
-            list = list.child(entry(s, p, key, item, item.timestamp_ms(), None));
+    } else if s.active.is_some() {
+        let rows = s.list_rows();
+        let has_rows = !rows.is_empty();
+        for row in rows {
+            list = list.child(entry(s, p, row.key, row.mail, row.date, row.address));
         }
-        if !has_rows && s.busy.is_none() {
+        if !has_rows && s.busy.is_none() && s.page_loading.is_none() {
             list = list.child(empty(p));
         }
         if s.page.next.is_some() {
@@ -698,6 +737,7 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
         .fill(p.card)
         .border_sides([0., 1., 0., 0.], p.rule)
         .child(title)
+        .children(selecting.then(|| super::selection::actions(s, p)))
         .child(col().px(12.).pb(10.).child(search))
         .child(scroll(list).grow(1.))
         .children((!compact).then(|| super::sync_status::bar(s, p)));
@@ -766,19 +806,10 @@ fn collection_rows(s: &State, p: Palette, role: SpecialFolder, mut list: El) -> 
             ));
         }
     }
-    let rows = mail_core::inbox_timeline(
-        s.accounts
-            .iter()
-            .filter_map(|a| Some((a, &accounts.get(&a.id)?.page))),
-    );
+    let rows = s.list_rows();
     count += rows.len();
-    for (a, m, date) in rows {
-        let key = MessageKey {
-            account: a.id,
-            folder: accounts[&a.id].folder.clone(),
-            id: m.id.clone(),
-        };
-        list = list.child(entry(s, p, key, m, date, Some(&a.email)));
+    for row in rows {
+        list = list.child(entry(s, p, row.key, row.mail, row.date, row.address));
     }
     if accounts.values().any(|g| g.loading.is_some()) {
         list = list.child(label(L::Working.get(), META, p.muted).padding(10.));
@@ -809,14 +840,19 @@ fn entry(
     let thread = s
         .thread_for(&key)
         .filter(|_| s.preferences.group_by_conversation);
-    let selected = s.selected.is_some()
-        && (s.selected_key.as_ref() == Some(&key)
-            || thread
-                .zip(s.current_thread())
-                .is_some_and(|(a, b)| a.id == b.id));
+    let selecting = s.selecting() && s.rows_selectable();
+    let chosen = s.selection.contains(&key);
+    // In selection mode only the chosen rows are highlighted.
+    let selected = chosen
+        || (!selecting
+            && (s.reader.pending.is_some() || s.selected.is_some())
+            && (s.selected_key.as_ref() == Some(&key)
+                || thread
+                    .zip(s.current_thread())
+                    .is_some_and(|(a, b)| a.id == b.id)));
     let subject = thread
-        .filter(|t| !t.name.is_empty())
-        .map(|t| t.name.as_str())
+        .filter(|t| !s.shown_name(t).is_empty())
+        .map(|t| s.shown_name(t))
         .unwrap_or(&item.subject);
     let subject = if subject.is_empty() {
         L::NoSubject.get()
@@ -875,11 +911,7 @@ fn entry(
     }
     let tags = s
         .thread_for(&key)
-        .map(|t| {
-            s.tags
-                .book
-                .on(&mail_engine::tags::TagTarget::Conversation(t.id))
-        })
+        .map(|t| s.shown_tags(&mail_engine::tags::TagTarget::Conversation(t.id)))
         .unwrap_or_default();
     let mut text = col()
         .grow(1.)
@@ -907,12 +939,43 @@ fn entry(
                 .child(label(address, META, p.faint).truncate().shrink()),
         );
     }
-    let gutter = col().w(8.).child(
-        row()
-            .h(NAV.line_px())
-            .center()
-            .child(dot(if unread { p.accent } else { Color::TRANSPARENT }, 7.)),
-    );
+    let unread_dot = dot(if unread { p.accent } else { Color::TRANSPARENT }, 7.);
+    let trigger_key = if s.unified
+        && s.sections
+            .get(&account)
+            .is_none_or(|section| section.inbox != key.folder)
+    {
+        format!(
+            "filed-message-{account}-{}-{}-{}",
+            key.folder.len(),
+            key.folder,
+            key.id
+        )
+    } else {
+        format!("message-{account}-{}", item.id)
+    };
+    // The check box takes the unread dot's place in selection mode, and fades in over it when
+    // the row is hovered otherwise; unread rows keep their bold text either way.
+    let check = || super::selection::row_check(s, p, &key, format!("select-{trigger_key}"));
+    let marker = if !s.rows_selectable() || s.edits.is_arrival(&key) {
+        unread_dot
+    } else if selecting {
+        check()
+    } else {
+        el().size(18., 18.)
+            .child(
+                row()
+                    .absolute(0., 0.)
+                    .size(18., 18.)
+                    .center()
+                    .group_opacity(1., 0.)
+                    .child(unread_dot),
+            )
+            .child(check().absolute(0., 0.))
+    };
+    let gutter = col()
+        .w(if s.rows_selectable() { 18. } else { 8. })
+        .child(row().h(NAV.line_px()).center().child(marker));
     let entry = row()
         .w_full()
         .pl(6.)
@@ -928,34 +991,32 @@ fn entry(
         .hover(if selected { p.selected } else { p.hover })
         .child(gutter)
         .child(text);
-    let trigger_key = if s.unified
-        && s.sections
-            .get(&account)
-            .is_none_or(|section| section.inbox != key.folder)
-    {
-        format!(
-            "filed-message-{account}-{}-{}-{}",
-            key.folder.len(),
-            key.folder,
-            key.id
-        )
-    } else {
-        format!("message-{account}-{}", item.id)
-    };
+    if s.edits.is_arrival(&key) {
+        return entry.key(trigger_key).label(subject);
+    }
     if s.collection.role == Some(SpecialFolder::Drafts) {
         return press(entry, &trigger_key, subject, move |s| {
             s.resume_server_draft(key.clone())
         });
     }
     let menu_key = key.clone();
-    let entry = press(entry, &trigger_key, subject, move |s| {
-        s.open_mail_at(key.clone(), record.clone())
-    });
+    let open = key.clone();
+    let entry = super::selection::row_behaviour(
+        entry
+            .key(trigger_key.clone())
+            .label(subject)
+            .role("button")
+            .focusable(true)
+            .cursor(rune::Cursor::Pointer),
+        s,
+        key,
+        move |s| s.open_mail_at(open.clone(), record.clone()),
+    );
     super::context_menu::trigger(entry, menu_key, item, trigger_key)
 }
 mod reader;
 use reader::reader;
 pub(super) use reader::reply_action;
 
-mod body;
+pub(super) mod body;
 use body::message_body;

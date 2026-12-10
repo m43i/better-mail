@@ -19,13 +19,6 @@ pub enum DeleteBehavior {
     Archive,
     Permanent,
 }
-#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MailboxOptions {
-    pub drafts: DraftDestination,
-    pub delete: DeleteBehavior,
-}
-
 impl Engine {
     pub fn open_server_draft(
         &mut self,

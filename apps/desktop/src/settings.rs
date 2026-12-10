@@ -181,8 +181,18 @@ impl State {
         let done = move |s: &mut Self, saved: MailPreferences| {
             if s.preferences.notify_new_mail != saved.notify_new_mail {
                 s.notifications.reset();
+                if saved.notify_new_mail && s.handle.is_some() {
+                    crate::notifications::request_permission();
+                }
             }
+            let previously_allowed = s.sender_images_allowed();
             s.preferences = saved;
+            s.refresh_unread_indicator();
+            match (previously_allowed, s.sender_images_allowed()) {
+                (false, true) => s.load_mail_images(),
+                (true, false) => s.cancel_image_load(),
+                _ => {}
+            }
             if close {
                 s.cancel_settings_setup();
                 s.settings = Settings::default();

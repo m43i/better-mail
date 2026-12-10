@@ -134,19 +134,26 @@ glyph!(CLIP, "M8 16l8-8a2 2 0 0 0-3-3l-9 9a5 5 0 0 0 7 7l9-9");
 pub fn label(value: impl Into<String>, style: TextStyle, c: Color) -> El {
     text(value).font(style).color(c)
 }
+pub fn brand_icon(size: f32) -> El {
+    static MARK: std::sync::LazyLock<rune::Pixels> = std::sync::LazyLock::new(|| {
+        let rgba = image::load_from_memory(include_bytes!("../../assets/tray.png"))
+            .expect("bundled application icon")
+            .into_rgba8();
+        let pixels = rune::Pixels::new();
+        pixels.set(rgba.width(), rgba.height(), rgba.into_raw());
+        pixels
+    });
+    rune::el()
+        .size(size, size)
+        .pixels_fit(&MARK, rune::SurfaceFit::Fit)
+}
+
 pub fn brand(p: Palette) -> El {
-    row()
-        .gap(9.)
-        .center_y()
-        .child(
-            row()
-                .size(26., 26.)
-                .center()
-                .radius(7.)
-                .fill(p.selected)
-                .child(icon(&MAIL, 16.).color(p.accent)),
-        )
-        .child(label("Better Mail", TextStyle::new(15., 650.), p.ink))
+    row().gap(9.).center_y().child(brand_icon(26.)).child(label(
+        "Better Mail",
+        TextStyle::new(15., 650.),
+        p.ink,
+    ))
 }
 pub fn press(
     element: El,

@@ -1,0 +1,18 @@
+pkgname=better-mail-bin
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc='Native mail and calendar client'
+arch=('x86_64' 'aarch64')
+url='https://github.com/m43i/better-mail'
+depends=('glibc' 'curl' 'openssl' 'dbus' 'libxkbcommon' 'wayland')
+provides=('better-mail')
+conflicts=('better-mail')
+source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/@TAG@/better-mail-linux-x86_64.tar.gz")
+source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/@TAG@/better-mail-linux-aarch64.tar.gz")
+sha256sums_x86_64=('@X86@')
+sha256sums_aarch64=('@ARM@')
+
+package() {
+  install -d "$pkgdir/usr"
+  cp -r "$srcdir/bin" "$srcdir/share" "$pkgdir/usr/"
+}

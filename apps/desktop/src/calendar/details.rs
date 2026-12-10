@@ -11,8 +11,6 @@ use mail_core::{
 use mail_engine::LocalAppointment;
 use rune::{El, col, el, row};
 
-glyph!(PREV, "M14.5 6l-6 6 6 6");
-
 pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointment) -> El {
     let source_name = s
         .accounts
@@ -123,6 +121,7 @@ pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointm
                                 move |e| e.remove_appointment(&master),
                                 |s, ()| {
                                     s.calendar.detail = None;
+                                    s.mirror_calendar_edit();
                                     s.reload_calendar();
                                 },
                             );
@@ -133,7 +132,7 @@ pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointm
         let mut buttons = row()
             .gap(6.)
             .center_y()
-            .child(icon_button(p, "back-calendar", L::Back, &PREV, |s| {
+            .child(icon_button(p, "back-calendar", L::Back, &CLOSE, |s| {
                 s.calendar.detail = None;
                 s.calendar.delete_prompt = None;
                 s.notice.clear();

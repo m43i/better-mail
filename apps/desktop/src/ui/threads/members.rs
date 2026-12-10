@@ -15,10 +15,18 @@ pub fn thread_header(s: &State, p: Palette) -> El {
     let Some(t) = s.current_thread().filter(|t| t.members.len() > 1) else {
         return el();
     };
+    let visible: Vec<_> = t
+        .members
+        .iter()
+        .filter(|m| !s.edits.removing(&m.key))
+        .collect();
+    if visible.len() < 2 {
+        return el();
+    }
     let id = t.id;
     let open = s.expanded_thread == Some(id);
     let mut people = Vec::new();
-    for member in &t.members {
+    for member in &visible {
         let name = sender(&member.mail.from);
         if !name.is_empty() && !people.contains(&name) {
             people.push(name);
@@ -27,7 +35,7 @@ pub fn thread_header(s: &State, p: Palette) -> El {
             }
         }
     }
-    let count = format!("{} {}", t.members.len(), L::Messages.get());
+    let count = format!("{} {}", visible.len(), L::Messages.get());
     let summary = people.join(", ");
     let disclosure_label = format!("{} · {count} · {summary}", L::Conversation.get());
     let mut header = col().w_full().gap(2.);
@@ -60,7 +68,7 @@ pub fn thread_header(s: &State, p: Palette) -> El {
             .role("listbox")
             .label(L::Conversation.get())
             .focus_group();
-        for member in &t.members {
+        for member in &visible {
             members = members.child(member_row(s, p, t, member, cross_account));
         }
         header = header.child(scroll(members).max_h(224.));
@@ -76,7 +84,7 @@ fn member_row(
     cross_account: bool,
 ) -> El {
     let key = member.key.clone();
-    let mail = &member.mail;
+    let mail = s.edits.visible(&key, &member.mail).unwrap_or(&member.mail);
     let active = s.selected_key.as_ref().is_some_and(|selected| {
         selected == &key
             || (selected.account == key.account
@@ -87,7 +95,7 @@ fn member_row(
     });
     let date = message_date(s, member);
     let mut detail = Vec::new();
-    if mail.subject != thread.title() {
+    if mail.subject != s.shown_title(thread) {
         detail.push(subject(&mail.subject));
     }
     if cross_account && let Some(account) = account_name(s, key.account) {

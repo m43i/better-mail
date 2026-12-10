@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+icalendar = { version = "0.17", features = ["chrono-tz"] }
+sha2 = "0.10"
+iso8601 = "0.6"
+windows-timezones = "0.5"
+chrono-tz = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["std","clock","serde"] }
 serde.workspace = true
 thiserror.workspace = true

@@ -3,6 +3,17 @@ use crate::{MailError, Result};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
+/// Calendar invitations may use either IANA identifiers or Windows time-zone names.
+pub fn provider_timezone(id: &str) -> Option<chrono_tz::Tz> {
+    id.parse().ok().or_else(|| {
+        id.parse::<windows_timezones::WindowsTimezone>()
+            .ok()?
+            .tzdb_id()
+            .parse()
+            .ok()
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum When {
     Timed {
@@ -106,3 +117,6 @@ pub trait CalendarWriter {
     fn update(&self, original: &Appointment, edited: &Appointment) -> Result<()>;
     fn delete(&self, id: &str) -> Result<()>;
 }
+
+mod subscription;
+pub use subscription::{CalendarEventsBySource, subscription_calendar};

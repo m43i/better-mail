@@ -1,0 +1,18 @@
+# litehtml-sys
+
+Better Mail builds the sources from litehtml-sys 0.2.5. The local changes apply the computed table maximum width during column sizing, use the bundled Gumbo compatibility headers and the target C++ runtime on Windows, and pass an instantiated string type to the C stylesheet binding. The renderer and Rust API come from litehtml 0.2.6 in `packages/litehtml`.
+
+[![crates.io](https://img.shields.io/crates/v/litehtml-sys.svg)](https://crates.io/crates/litehtml-sys)
+
+Raw FFI bindings for [litehtml](https://github.com/litehtml/litehtml) — a lightweight C++ HTML/CSS rendering engine.
+
+This crate provides auto-generated bindings via `bindgen` through a C wrapper (litehtml is C++). For a safe Rust API, use the [`litehtml`](https://crates.io/crates/litehtml) crate instead.
+
+## Features
+
+- **`vendored`** (default) — compile litehtml from bundled source
+- Disable to link against a system-installed litehtml (set `LITEHTML_DIR` or ensure headers/lib are on the search path)
+
+## Requirements
+
+C++17 compiler and `clang` (for bindgen).

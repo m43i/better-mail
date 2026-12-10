@@ -24,6 +24,34 @@ fn item(id: &str, mid: &str, parent: Option<&str>) -> Summary {
     }
 }
 #[test]
+fn a_mailbox_snapshot_loads_the_whole_visible_thread_and_filed_mail_without_unrelated_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = account(&e, "demo@example.org").id;
+    let key = |id: &str| MessageKey {
+        account,
+        folder: "Archive".into(),
+        id: id.into(),
+    };
+    let items = [
+        item("1", "root", None),
+        item("2", "follow-up", Some("root")),
+        item("3", "unrelated", None),
+        item("4", "saved", None),
+    ];
+    e.index_messages(account, "Archive", &items, false).unwrap();
+    let filed = e.conversations().unwrap().containing(&key("4")).unwrap().id;
+    e.edit_conversation(filed, ThreadEdit::File(Pile::SetAside))
+        .unwrap();
+    let book = e
+        .conversation_snapshot(&ConversationScope::Mailbox(vec![key("2")]))
+        .unwrap();
+    assert_eq!(book.conversations().count(), 2);
+    assert_eq!(book.containing(&key("2")).unwrap().members.len(), 2);
+    assert!(book.contains_thread(&filed));
+    assert!(book.containing(&key("3")).is_none());
+}
+#[test]
 fn unrelated_mail_can_join_a_private_conversation_and_split_again_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::open_at(dir.path()).unwrap();
@@ -202,4 +230,143 @@ fn adding_a_newer_message_preserves_the_destination_title_and_future_replies() {
     assert_eq!(thread.id, target);
     assert_eq!(thread.title(), "Coastal trip");
     assert_eq!(thread.members.len(), 3);
+}
+
+#[test]
+fn unread_badge_counts_indexed_mail_in_provider_inboxes_and_excludes_filed_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let a = account(&e, "foo@example.org");
+    let b = account(&e, "bar@example.org");
+    for (account, folder) in [(a.id, "inbox-provider-id"), (b.id, "INBOX")] {
+        let folders = serde_json::json!([{"id":folder,"name":"Inbox","inbox":true},{"id":"Other","name":"Other","inbox":false}]);
+        e.db.execute(
+            "INSERT INTO cache(account,kind,folder,resource,data) VALUES(?,'folders','','',?)",
+            params![account.to_string(), serde_json::to_vec(&folders).unwrap()],
+        )
+        .unwrap();
+        e.index_messages(
+            account,
+            folder,
+            &[
+                item("1", "unread", None),
+                Summary {
+                    read: true,
+                    ..item("2", "read", None)
+                },
+            ],
+            false,
+        )
+        .unwrap();
+        e.index_messages(account, "Other", &[item("3", "not inbox", None)], false)
+            .unwrap();
+    }
+    assert_eq!(e.unread_inbox_count().unwrap(), 2);
+    let key = MessageKey {
+        account: b.id,
+        folder: "INBOX".into(),
+        id: "1".into(),
+    };
+    assert_eq!(e.indexed_summary(&key).unwrap().unwrap().subject, "unread");
+    let thread = e.conversations().unwrap().containing(&key).unwrap().id;
+    e.edit_conversation(thread, ThreadEdit::File(Pile::SetAside))
+        .unwrap();
+    assert_eq!(e.unread_inbox_count().unwrap(), 1);
+    e.db.execute_batch("DROP INDEX unread_by_mailbox; PRAGMA user_version=2;")
+        .unwrap();
+    drop(e);
+    assert_eq!(
+        Engine::open_at(dir.path())
+            .unwrap()
+            .unread_inbox_count()
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn discovery_counts_upgrade_an_active_queue_without_recounting_duplicate_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = Engine::open_at(dir.path()).unwrap();
+    let owner = account(&engine, "sync@example.org").id;
+    let folder = mail_core::Folder {
+        id: "INBOX".into(),
+        name: "Inbox".into(),
+        inbox: true,
+        role: mail_core::FolderRole::Inbox,
+    };
+    engine
+        .discover_history(owner, std::slice::from_ref(&folder))
+        .unwrap();
+    let messages = [
+        item("1", "a@example.org", None),
+        item("2", "b@example.org", None),
+    ];
+    engine
+        .index_messages(owner, &folder.id, &messages, true)
+        .unwrap();
+    engine
+        .catch_up_folder(owner, &folder.id, &messages)
+        .unwrap();
+    engine
+        .db
+        .execute_batch(
+            "DROP TRIGGER history_body_queued; DROP TRIGGER history_body_removed;
+        DROP TABLE history_progress; PRAGMA user_version=3;",
+        )
+        .unwrap();
+    drop(engine);
+
+    let mut engine = Engine::open_at(dir.path()).unwrap();
+    let progress = engine.history_progress().unwrap();
+    assert_eq!(
+        (
+            progress.saved,
+            progress.pending,
+            progress.folders_checked,
+            progress.folders
+        ),
+        (0, 2, 0, 1)
+    );
+    assert!(
+        !engine
+            .catch_up_folder(owner, &folder.id, &messages)
+            .unwrap()
+    );
+    assert!(engine.next_history_job().unwrap().unwrap().is_discovery());
+    engine.discover_history(owner, &[]).unwrap();
+    assert_eq!(engine.history_progress().unwrap().total(), 0);
+}
+#[test]
+fn a_folder_shows_its_saved_messages_newest_first_before_the_provider_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = account(&e, "demo@example.org").id;
+    assert!(e.saved_page(account, "Archive", "").unwrap().is_none());
+    // History downloads index folders the user never opened, without a saved provider listing.
+    let dated = |id: &str, at: i64| Summary {
+        received_at_ms: Some(at),
+        ..item(id, id, None)
+    };
+    e.index_messages(
+        account,
+        "Archive",
+        &[dated("old", 1), dated("new", 2)],
+        false,
+    )
+    .unwrap();
+    let page = e.saved_page(account, "Archive", "").unwrap().unwrap();
+    let ids: Vec<_> = page.messages.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["new", "old"]);
+    assert!(e.saved_page(account, "INBOX", "").unwrap().is_none());
+}
+#[test]
+fn the_store_uses_write_ahead_logging_so_history_downloads_never_block_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    Engine::open_at(dir.path()).unwrap();
+    let e = Engine::open_at(dir.path()).unwrap();
+    let mode: String =
+        e.db.pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .unwrap();
+    assert_eq!(mode, "wal");
 }

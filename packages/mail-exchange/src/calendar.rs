@@ -25,6 +25,33 @@ struct Location {
 struct Moment {
     date_time: String,
 }
+impl Event {
+    fn appointment(self) -> Result<Appointment> {
+        let mut when = When::from_provider(&self.start.date_time, &self.end.date_time, false)?;
+        if self.is_all_day
+            && let When::Timed { start, end } = when
+        {
+            let zone = self
+                .original_start_time_zone
+                .as_deref()
+                .and_then(provider_timezone)
+                .unwrap_or(chrono_tz::UTC);
+            when = When::AllDay {
+                start: start.with_timezone(&zone).date_naive(),
+                end: end.with_timezone(&zone).date_naive(),
+            };
+        }
+        Ok(Appointment {
+            id: self.id,
+            title: self.subject.unwrap_or_default(),
+            location: self
+                .location
+                .and_then(|l| l.display_name)
+                .unwrap_or_default(),
+            when,
+        })
+    }
+}
 impl CalendarSource for Exchange {
     fn appointments(&self, range: DateRange) -> Result<Vec<Appointment>> {
         let (start, end) = range.bounds()?;
@@ -44,34 +71,7 @@ impl CalendarSource for Exchange {
                     .json()
                     .map_err(service("Exchange calendar"))?;
             for e in page.value.into_iter().filter(|e| !e.is_cancelled) {
-                let mut when = When::from_provider(&e.start.date_time, &e.end.date_time, false)?;
-                if e.is_all_day
-                    && let When::Timed { start, end } = when
-                {
-                    let zone = e
-                        .original_start_time_zone
-                        .as_deref()
-                        .and_then(|name| {
-                            name.parse::<chrono_tz::Tz>().ok().or_else(|| {
-                                name.parse::<windows_timezones::WindowsTimezone>()
-                                    .ok()?
-                                    .tzdb_id()
-                                    .parse()
-                                    .ok()
-                            })
-                        })
-                        .unwrap_or(chrono_tz::UTC);
-                    when = When::AllDay {
-                        start: start.with_timezone(&zone).date_naive(),
-                        end: end.with_timezone(&zone).date_naive(),
-                    };
-                }
-                result.push(Appointment {
-                    id: e.id,
-                    title: e.subject.unwrap_or_default(),
-                    location: e.location.and_then(|l| l.display_name).unwrap_or_default(),
-                    when,
-                });
+                result.push(e.appointment()?);
             }
             if let Some(next) = page.next {
                 req = self.0.next(&next)?;
@@ -113,3 +113,5 @@ mod tests {
 }
 
 mod write;
+
+mod invitations;

@@ -26,8 +26,13 @@ base64 = "0.22"
 lettre = { version = "0.11", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
 rune = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
 
 [patch.crates-io]
+# Upstream 0.2.5 ignores computed max-width when sizing table columns.
+litehtml-sys = { path = "packages/litehtml-sys" }
+# Upstream 0.2.6 reloads system fonts and reshapes every word for each document.
+litehtml = { path = "packages/litehtml" }
 accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
 accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
@@ -40,3 +45,14 @@ accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "8db1e02f
 
 [profile.dev]
 debug = 0
+
+# `bun run dev` is how the desktop app is used day to day. Dependencies (Rune's text and GPU
+# stack, litehtml's C++ engine, SQLite, TLS) run optimized; only workspace crates stay at
+# opt-level 0 so edits still rebuild quickly.
+[profile.dev.package."*"]
+opt-level = 2
+# The vendored renderer packages are workspace members, which `"*"` does not cover.
+[profile.dev.package.litehtml]
+opt-level = 2
+[profile.dev.package.litehtml-sys]
+opt-level = 2

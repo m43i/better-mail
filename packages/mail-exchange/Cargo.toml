@@ -15,7 +15,6 @@ roxmltree = "0.21"
 url.workspace = true
 quick-xml = "0.42"
 
-windows-timezones = "0.5"
 chrono-tz = "0.10"
 
 [dev-dependencies]

@@ -1,7 +1,10 @@
 //! One desktop alert per sync cycle. Each account keeps its own last successful inbox boundary.
+mod native;
 use crate::{i18n::Label, state::State};
 use mail_core::{Page, Summary, Uuid};
+use mail_engine::threads::MessageKey;
 use mail_engine::{Engine, Snapshot};
+pub(crate) use native::{install, request_permission};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 
@@ -41,18 +44,23 @@ struct Boundary {
 
 #[derive(Default)]
 pub struct Notifications {
+    pub(crate) window: Option<rune::WindowHandle>,
+    unread: u32,
+    shown: Option<u32>,
+    pending: std::collections::VecDeque<(native::Click, bool)>,
     active: Option<Uuid>,
     boundaries: HashMap<Uuid, Boundary>,
 }
 
 #[derive(Default)]
 struct Arrivals {
-    previews: Vec<(i64, String, String)>,
+    previews: Vec<(i64, String, String, MessageKey)>,
 }
 
 struct Alert {
     title: String,
     body: String,
+    target: Option<MessageKey>,
 }
 
 impl Notifications {
@@ -104,6 +112,11 @@ impl Notifications {
                     received,
                     single_line(&mail.from),
                     single_line(&mail.subject),
+                    MessageKey {
+                        account: id,
+                        folder: inbox.into(),
+                        id: mail.id.clone(),
+                    },
                 ));
             }
         }
@@ -141,13 +154,16 @@ impl Arrivals {
         } else {
             format!("{count} {}", Label::NewMessages.get())
         };
+        let target = (count == 1).then(|| rows[0].3.clone());
         let alert = if !preview {
             Alert {
                 title: Label::NewMail.get().into(),
                 body: count_text,
+                target,
             }
-        } else if let [(.., sender, subject)] = rows.as_slice() {
+        } else if let [(_, sender, subject, _)] = rows.as_slice() {
             Alert {
+                target,
                 title: if sender.is_empty() {
                     Label::NewMail.get().into()
                 } else {
@@ -160,11 +176,11 @@ impl Arrivals {
                 },
             }
         } else {
-            rows.sort_unstable_by(|a, b| b.cmp(a));
+            rows.sort_unstable_by_key(|row| std::cmp::Reverse(row.0));
             let body = rows
                 .into_iter()
                 .take(3)
-                .map(|(_, sender, subject)| {
+                .map(|(_, sender, subject, _)| {
                     [sender, subject]
                         .into_iter()
                         .filter(|v| !v.is_empty())
@@ -174,6 +190,7 @@ impl Arrivals {
                 .collect::<Vec<_>>()
                 .join("\n");
             Alert {
+                target: None,
                 title: count_text,
                 body,
             }
@@ -225,6 +242,7 @@ impl State {
             {
                 continue;
             }
+            let downloads = self.downloads.clone();
             let deliver = handle.clone();
             let check_inbox = all_inboxes || self.preferences.notify_new_mail;
             std::thread::spawn(move || {
@@ -237,21 +255,25 @@ impl State {
                     return;
                 };
                 if folders.warning.is_none() {
+                    let _ = downloads.discover(&mut e, account, &folders.value, deliver.clone());
                     deliver.update(move |s, _| s.apply_folder_list(account, folders.value));
                 }
-                if check_inbox && let Ok(page) = e.messages(account, &inbox, "", None) {
+                if check_inbox && let Ok(page) = downloads.page(&mut e, account, &inbox, "", None) {
                     check.observe(&inbox, &page);
                 }
             });
         }
         let notify = self.preferences.notify_new_mail;
+        let book_request = self.book_request;
         std::thread::spawn(move || {
             // Dropping a check also completes failed account requests. Slow accounts coalesce
             // with their peers without blocking the native UI or spawning overlapping batches.
             let mut pages = receiver.into_iter().collect::<Vec<_>>();
             let fetched = !pages.is_empty();
-            if notify && fetched {
-                if let Ok(engine) = Engine::open() {
+            let engine = fetched.then(Engine::open).and_then(Result::ok);
+            let unread = engine.as_ref().and_then(|db| db.unread_inbox_count().ok());
+            if notify {
+                if let Some(engine) = engine {
                     // A routing lookup must succeed before sender or subject reaches the desktop.
                     pages.retain_mut(|page| {
                         let Ok(routed) = engine.routed_messages(page.account, &page.inbox) else {
@@ -271,6 +293,12 @@ impl State {
                 s.notifications.active = None;
                 if fetched {
                     s.last_synced = Some(chrono::Local::now());
+                }
+                // Visible inbox loads already refresh their conversation snapshot and badge.
+                if s.book_request == book_request
+                    && let Some(count) = unread
+                {
+                    s.set_unread_count(count);
                 }
                 if !s.preferences.notify_new_mail {
                     s.notifications.reset();
@@ -292,31 +320,15 @@ impl State {
                     }
                 }
                 arrived.post(s.preferences.notify_preview, |alert| {
-                    std::thread::spawn(move || native(alert));
+                    native::post(alert);
+                    if s.preferences.notify_attention
+                        && let Some(window) = &s.notifications.window
+                    {
+                        window.flash(true);
+                    }
                 });
             });
         });
-    }
-}
-
-fn native(alert: Alert) {
-    // Freedesktop servers may interpret Pango markup in the body. Treat email text literally.
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let body = alert
-        .body
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
-    let body = alert.body;
-    if let Err(e) = notify_rust::Notification::new()
-        .appname("Better Mail")
-        .summary(&alert.title)
-        .body(&body)
-        .icon("mail-unread")
-        .show()
-    {
-        eprintln!("Desktop notification: {e}");
     }
 }
 
@@ -373,6 +385,7 @@ mod tests {
         );
         arrived.post(false, |v| alerts.push(v));
         assert_eq!(alerts.len(), 1);
+        assert!(alerts[0].target.is_none());
         assert!(alerts[0].body.starts_with('2'));
         assert!(!alerts[0].body.contains("Avery"));
         assert!(!alerts[0].title.contains("Private"));
@@ -418,6 +431,14 @@ mod tests {
         preview.post(true, |v| alerts.push(v));
         assert_eq!(alerts[1].title, "Avery <avery@example.org>");
         assert_eq!(alerts[1].body, "Private proof");
+        assert_eq!(
+            alerts[1].target,
+            Some(MessageKey {
+                account: id,
+                folder: "INBOX".into(),
+                id: "third".into()
+            })
+        );
     }
 
     #[test]

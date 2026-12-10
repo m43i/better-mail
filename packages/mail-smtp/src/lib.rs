@@ -47,7 +47,10 @@ impl Smtp {
     }
     pub fn submit(&self, from: &str, draft: &Draft) -> Result<Vec<u8>> {
         let message = draft.mime(from, false)?;
-        self.0.send(&message).map_err(service("SMTP submission"))?;
+        self.submit_message(&message)
+    }
+    pub fn submit_message(&self, message: &lettre::Message) -> Result<Vec<u8>> {
+        self.0.send(message).map_err(service("SMTP submission"))?;
         Ok(message.formatted())
     }
 }

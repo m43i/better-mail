@@ -53,15 +53,32 @@ fn segment(edit: &TextEdit) -> Option<(Range<usize>, &str)> {
 }
 
 fn matches<'a>(s: &'a State, field: &str) -> Vec<&'a Contact> {
-    let Some((_, query)) = input(&s.composer, field).and_then(segment) else {
+    let Some((active, query)) = input(&s.composer, field).and_then(segment) else {
         return vec![];
     };
-    s.contacts
-        .people
-        .iter()
-        .filter(|c| c.matches(query) && !c.email.eq_ignore_ascii_case(query))
-        .take(4)
-        .collect()
+    let mut excluded = std::collections::HashSet::new();
+    for key in ["to", "cc", "bcc"] {
+        let Some(edit) = input(&s.composer, key) else {
+            continue;
+        };
+        let text = &edit.text;
+        let parts = if key == field {
+            [&text[..active.start], &text[active.end..]]
+        } else {
+            [text.as_str(), ""]
+        };
+        for part in parts {
+            excluded.extend(mail_engine::contacts::addresses(
+                part.trim().trim_matches(',').trim(),
+            ));
+        }
+    }
+    s.contacts.people.suggest(
+        query,
+        s.draft_window.map(|w| w.account),
+        &excluded,
+        chrono::Utc::now().timestamp_millis(),
+    )
 }
 
 fn select(s: &mut State, field: &'static str, address: &str, tx: &mut Tx) {

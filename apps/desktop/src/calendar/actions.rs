@@ -71,6 +71,7 @@ impl State {
                     apply(s, snapshot.value);
                     s.calendar.reconnect_calendar = None;
                     s.notice = snapshot.warning.unwrap_or_default();
+                    s.mirror_calendar_edit();
                     s.reload_calendar();
                 }
                 Err(err) => {

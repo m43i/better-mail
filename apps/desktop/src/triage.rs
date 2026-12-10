@@ -1,10 +1,7 @@
 //! Power through new: open each unread All inboxes conversation in turn and decide on it.
-use crate::{
-    i18n::Label,
-    state::{Action, Screen, State},
-};
-use mail_core::{Change, Summary};
-use mail_engine::threads::{MessageKey, Pile, ThreadEdit};
+use crate::state::{Action, Screen, State};
+use mail_core::Summary;
+use mail_engine::threads::{MessageKey, Pile};
 
 /// The unread rows captured when the session started, so arriving mail cannot reorder it.
 pub struct Triage {
@@ -78,8 +75,7 @@ impl State {
         match triage.current().cloned() {
             Some((key, mail)) => self.open_mail_at(key, mail),
             None => {
-                self.selected = None;
-                self.selected_key = None;
+                self.clear_reader();
             }
         }
     }
@@ -131,32 +127,13 @@ impl State {
             self.advance_triage();
             return;
         }
-        let target = key.clone();
-        self.run(
-            Label::Working,
-            move |e| {
-                if let Some(read) = read {
-                    e.change(
-                        target.account,
-                        &target.folder,
-                        &target.id,
-                        Change::Read(read),
-                    )?;
-                }
-                if let Some((id, pile)) = thread {
-                    e.edit_conversation(id, ThreadEdit::File(pile))?;
-                }
-                e.conversations()
-            },
-            move |s, book| {
-                if let Some(read) = read {
-                    s.apply_message_change(&key, &Action::Read(read));
-                }
-                s.book_request = s.book_request.wrapping_add(1);
-                s.book = book;
-                s.advance_triage();
-            },
-        );
+        if let Some(read) = read {
+            self.change_at(key, Action::Read(read));
+        }
+        if let Some((id, pile)) = thread {
+            self.save_choice(crate::mail_edits::Choice::Pile(id, pile));
+        }
+        self.advance_triage();
     }
 
     /// Single-key triage while the reader or its controls have focus.

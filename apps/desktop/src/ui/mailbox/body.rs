@@ -7,6 +7,12 @@ use rune::{El, Link, Span, TextStyle, col, el, row};
 use std::ops::Range;
 
 pub(super) fn message_body(state: &State, letter: &Letter, p: Palette) -> El {
+    if let Some(document) = &state.reader.document {
+        return document.view(state, p);
+    }
+    structured_body(state, letter, p)
+}
+pub(crate) fn structured_body(state: &State, letter: &Letter, p: Palette) -> El {
     let prose = TextStyle::new(15., 400.).lh(24.);
     if letter.blocks.is_empty()
         || letter
@@ -33,7 +39,7 @@ pub(super) fn message_body(state: &State, letter: &Letter, p: Palette) -> El {
                             .get(first)
                             .filter(|s| s.range == block.range)
                             .and_then(|s| s.url.as_deref())
-                            .and_then(mail_core::web_address)
+                            .and_then(mail_core::message_link)
                         {
                             let menu_url = url.clone();
                             image
@@ -179,7 +185,7 @@ fn rich_text(
                 style = style.size(14.).bg(p.message_surface, 2.);
             }
         }
-        if let Some(url) = span.url.as_deref().and_then(mail_core::web_address) {
+        if let Some(url) = span.url.as_deref().and_then(mail_core::message_link) {
             style = style.color(p.accent).underline(p.accent);
             body = body.link(Link::new(start..end, &url).help(url));
         }

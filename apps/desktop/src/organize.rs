@@ -34,7 +34,7 @@ pub struct Organize {
 impl State {
     /// Rows of the open pile view, newest first, after search filters and conversation grouping.
     pub fn pile_rows(&self) -> Vec<&Member> {
-        self.conversation_rows(|t| t.pile == self.pile)
+        self.conversation_rows(|t| self.shown_pile(t) == self.pile)
     }
     /// Newest-first rows of the matching conversations after search filters and grouping.
     pub fn conversation_rows(&self, include: impl Fn(&Conversation) -> bool) -> Vec<&Member> {
@@ -52,7 +52,9 @@ impl State {
                             .find(|a| a.id == m.key.account)
                             .is_some_and(|account| {
                                 q.accepts_account(&account.email)
-                                    && q.matches_saved(&m.mail, t.title(), "")
+                                    && self.edits.visible(&m.key, &m.mail).is_some_and(|mail| {
+                                        q.matches_saved(mail, self.shown_title(t), "")
+                                    })
                             })
                     })
                     .take(if self.preferences.group_by_conversation {
@@ -93,13 +95,41 @@ impl State {
                 folder: self.sections[&a.id].inbox.clone(),
                 id: m.id.clone(),
             };
+            let m = self.edits.visible(&key, m)?;
             let thread = self.thread_for(&key);
-            let title = thread.map_or("", |t| t.title());
+            let title = thread.map_or("", |t| self.shown_title(t));
             (self.filters.applied.accepts_account(&a.email)
                 && self.filters.applied.matches_headers(m, title)
-                && thread.is_none_or(|t| t.pile == Pile::Inbox && (!grouped || seen.insert(t.id))))
+                && thread.is_none_or(|t| {
+                    self.shown_pile(t) == Pile::Inbox && (!grouped || seen.insert(t.id))
+                }))
             .then_some((a, m, date, key))
         })
+    }
+    pub(crate) fn conversation_scope(&self) -> mail_engine::threads::ConversationScope {
+        use mail_engine::threads::ConversationScope;
+        if matches!(self.screen, Screen::Contacts | Screen::Organize) {
+            return ConversationScope::All;
+        }
+        let mut keys = vec![];
+        let mut append = |account, folder: &str, page: &mail_core::Page| {
+            keys.extend(page.messages.iter().map(|item| MessageKey {
+                account,
+                folder: folder.into(),
+                id: item.id.clone(),
+            }));
+        };
+        for (&account, section) in &self.sections {
+            append(account, &section.inbox, &section.page);
+        }
+        for (&account, group) in &self.collection.accounts {
+            append(account, &group.folder, &group.page);
+        }
+        if let Some(account) = self.active {
+            append(account, &self.folder, &self.page);
+        }
+        keys.extend(self.selected_key.clone());
+        ConversationScope::Mailbox(keys)
     }
     pub fn reload_book(&mut self) {
         let Some(handle) = self.handle.clone() else {
@@ -111,13 +141,16 @@ impl State {
         }
         self.book_loading = true;
         let request = self.book_request;
+        let scope = self.conversation_scope();
         std::thread::spawn(move || {
-            let result = Engine::open().and_then(|e| e.conversations());
+            let result = Engine::open()
+                .and_then(|e| Ok((e.conversation_snapshot(&scope)?, e.unread_inbox_count()?)));
             handle.update(move |s, _| {
                 s.book_loading = false;
                 if s.book_request == request {
                     match result {
-                        Ok(book) => {
+                        Ok((book, unread)) => {
+                            s.set_unread_count(unread);
                             s.book = book;
                             s.reload_tags();
                             if s.screen == Screen::Contacts {
@@ -140,14 +173,14 @@ impl State {
         self.thread_for(self.selected_key.as_ref()?)
     }
     pub fn show_pile(&mut self, pile: Pile) {
+        self.selection.clear();
         self.collection = Default::default();
         self.stop_triage();
         self.screen = Screen::Mail;
         self.unified = true;
         self.pile = pile;
         self.tags.mail = None;
-        self.selected = None;
-        self.selected_key = None;
+        self.clear_reader();
         self.search = Default::default();
         self.query.clear();
         self.filters = Default::default();
@@ -168,11 +201,12 @@ impl State {
             return;
         };
         self.organize = Organize {
-            title: TextEdit::new(thread.title()),
+            title: TextEdit::new(self.shown_title(thread)),
             message: Some(key),
             ..Default::default()
         };
         self.screen = Screen::Organize;
+        self.reload_book();
     }
     pub fn organizer_thread(&self) -> Option<&Conversation> {
         self.thread_for(self.organize.message.as_ref()?)
@@ -189,6 +223,7 @@ impl State {
         }
         if self.organize.target.take().is_none() {
             self.screen = Screen::Mail;
+            self.reload_book();
         }
     }
     pub fn confirm_destination(&mut self) {
@@ -220,22 +255,32 @@ impl State {
             return;
         };
         let id = thread.id;
-        let filed = matches!(edit, ThreadEdit::File(_))
-            && self.current_thread().is_some_and(|t| t.id == id);
+        let choice = match &edit {
+            ThreadEdit::File(pile) => Some(crate::mail_edits::Choice::Pile(id, *pile)),
+            ThreadEdit::Rename(name) => {
+                Some(crate::mail_edits::Choice::Rename(id, name.trim().into()))
+            }
+            _ => None,
+        };
+        if let Some(choice) = choice {
+            if self.screen == Screen::Organize {
+                self.screen = Screen::Mail;
+            }
+            self.save_choice(choice);
+            return;
+        }
+        let scope = self.conversation_scope();
         self.run(
             Label::Working,
             move |e| {
                 e.edit_conversation(id, edit)?;
-                e.conversations()
+                Ok((e.conversation_snapshot(&scope)?, e.unread_inbox_count()?))
             },
-            move |s, book| {
+            move |s, (book, unread)| {
+                s.set_unread_count(unread);
                 s.book_request = s.book_request.wrapping_add(1);
                 s.book = book;
                 s.screen = Screen::Mail;
-                if filed {
-                    s.selected = None;
-                    s.selected_key = None;
-                }
             },
         );
     }

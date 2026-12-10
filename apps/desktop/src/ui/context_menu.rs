@@ -71,7 +71,7 @@ pub(super) fn link_menu(s: &mut State, url: &str, point: PointerPress, tx: &mut 
     let (Some(key), Some((item, letter)), Some(url)) = (
         s.selected_key.as_ref(),
         s.selected.as_ref(),
-        mail_core::web_address(url),
+        mail_core::message_link(url),
     ) else {
         return;
     };
@@ -145,7 +145,65 @@ fn apply(s: &mut State, action: Action) {
     }
 }
 
+fn selection_actions(s: &State, p: Palette, count: usize) -> El {
+    use crate::selection::{BulkMenu, Filing};
+    let (read, star) = super::selection::flag_actions(s);
+    let mut list = col()
+        .items_stretch()
+        .child(label(format!("{count} {}", L::Selected.get()), CAPTION, p.muted).padding(8.));
+    for (key, name, glyph, action) in [
+        (
+            "context-read",
+            if read { L::MarkRead } else { L::MarkUnread },
+            &MAIL,
+            Filing::Read(read),
+        ),
+        (
+            "context-star",
+            if star { L::Star } else { L::Unstar },
+            &STAR,
+            Filing::Star(star),
+        ),
+        (
+            "context-later",
+            L::ReplyLater,
+            &CLOCK,
+            Filing::Pile(Pile::ReplyLater),
+        ),
+        (
+            "context-aside",
+            L::SetAside,
+            &BOOKMARK,
+            Filing::Pile(Pile::SetAside),
+        ),
+        ("context-archive", L::Archive, &INBOX, Filing::Archive),
+        ("context-trash", L::Trash, &TRASH, Filing::Trash),
+    ] {
+        list = list.child(item(p, key, name.get(), glyph, move |s| {
+            s.message_menu = None;
+            s.file_selection(action.clone());
+        }));
+    }
+    list = list.child(separator(p));
+    for (key, name, glyph, kind) in [
+        ("context-tags", L::AddTag, &super::tags::TAG, BulkMenu::Tag),
+        ("context-move", L::Move, &FOLDER, BulkMenu::Move),
+    ] {
+        list = list.child(item(p, key, name.get(), glyph, move |s| {
+            s.message_menu = None;
+            s.selection.menu = Some(kind);
+        }));
+    }
+    list
+}
+
 fn actions(s: &State, p: Palette, menu: &MessageMenu) -> El {
+    if menu.return_to != "reader" && s.selection.contains(&menu.key) {
+        let count = s.selected_rows().len();
+        if count > 1 {
+            return selection_actions(s, p, count);
+        }
+    }
     let (read, starred) = (menu.read, menu.starred);
     let mut list = col().items_stretch();
     if let Some(selected) = &menu.selection {
@@ -203,6 +261,18 @@ fn actions(s: &State, p: Palette, menu: &MessageMenu) -> El {
         ));
     }
     list = list.child(separator(p));
+    if menu.return_to != "reader" && s.rows_selectable() {
+        let chosen = s.selection.contains(&menu.key);
+        list = list.child(
+            item(p, "context-select", L::SelectMessage.get(), &CHECKED, |s| {
+                if let Some(menu) = s.message_menu.take() {
+                    s.toggle_row(&menu.key);
+                }
+            })
+            .role("menuitemcheckbox")
+            .checked(chosen),
+        );
+    }
     list = list
         .child(item(
             p,
@@ -224,7 +294,7 @@ fn actions(s: &State, p: Palette, menu: &MessageMenu) -> El {
             (Pile::ReplyLater, "context-later", L::ReplyLater, &CLOCK),
             (Pile::SetAside, "context-aside", L::SetAside, &BOOKMARK),
         ] {
-            let (destination, name) = if thread.pile == pile {
+            let (destination, name) = if s.shown_pile(thread) == pile {
                 (Pile::Inbox, L::ToInbox)
             } else {
                 (pile, name)
@@ -367,7 +437,7 @@ fn tag_choices(s: &State, p: Palette, menu: &MessageMenu) -> El {
         return list;
     };
     for tag in s.tags.book.tags() {
-        let on = s.tags.book.has(&target, tag.id);
+        let on = s.has_tag(&target, tag.id);
         let (target, id) = (target.clone(), tag.id);
         list = list.child(
             row()
@@ -429,12 +499,13 @@ fn destinations(s: &State, p: Palette, menu: &MessageMenu) -> El {
         .iter()
         .filter(|f| f.id != menu.key.folder)
     {
+        let (name, glyph) = super::folders::presentation(folder);
         let id = folder.id.clone();
         list = list.child(item(
             p,
             format!("context-folder-{id}"),
-            &folder.name,
-            &FOLDER,
+            name,
+            glyph,
             move |s| apply(s, Action::Move(id.clone())),
         ));
     }

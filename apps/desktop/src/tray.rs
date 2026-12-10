@@ -14,10 +14,48 @@ pub(crate) fn menu() -> Vec<TrayItem> {
     ]
 }
 
+fn marked_representation(size: u32) -> Result<TrayIcon, rune::TrayError> {
+    let source = image::load_from_memory_with_format(ICON, image::ImageFormat::Png)
+        .map_err(|error| rune::TrayError::Backend(error.to_string()))?;
+    let mut image = source
+        .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
+        .into_rgba8();
+    let radius = size as f32 * 0.16;
+    let ring = radius + size as f32 * 0.06;
+    let center = size as f32 - ring;
+    for (x, y, pixel) in image.enumerate_pixels_mut() {
+        let distance = (x as f32 + 0.5 - center).hypot(y as f32 + 0.5 - center);
+        if distance <= ring {
+            let alpha = ((radius + 0.5 - distance).clamp(0.0, 1.0) * 255.0) as u8;
+            *pixel = image::Rgba([230, 76, 80, alpha]);
+        }
+    }
+    Ok(TrayIcon::rgba(size, size, image.into_raw()))
+}
+
+fn picture(marked: bool) -> Result<TrayIcon, rune::TrayError> {
+    let representation = |size| {
+        if marked {
+            marked_representation(size)
+        } else {
+            TrayIcon::from_png_resized(ICON, size)
+        }
+    };
+    Ok(representation(22)?
+        .with_representation(representation(44)?)
+        .point_size(22., 22.))
+}
+
+pub(crate) fn set_mark(tray: &Tray, marked: bool) {
+    if let Ok(icon) = picture(marked)
+        && let Err(error) = tray.set_icon(icon)
+    {
+        eprintln!("Better Mail tray icon: {error}");
+    }
+}
+
 fn create(app: AppHandle<State>) -> Result<Tray, rune::TrayError> {
-    let icon = TrayIcon::from_png_resized(ICON, 22)?
-        .with_representation(TrayIcon::from_png_resized(ICON, 44)?)
-        .point_size(22., 22.);
+    let icon = picture(false)?;
     let spec = TraySpec::new(APP_ID, "Better Mail", icon)
         .tooltip("Better Mail")
         .menu(menu())

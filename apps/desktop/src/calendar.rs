@@ -1,5 +1,9 @@
 mod actions;
+mod agenda;
 mod details;
+pub(crate) mod gesture;
+pub(crate) mod invites;
+mod native;
 mod options;
 pub(crate) mod picker;
 mod sidebar;
@@ -29,6 +33,8 @@ pub enum Period {
     Year,
 }
 pub struct Calendar {
+    pub(crate) native: native::Mirror,
+    invites: invites::Inbox,
     pub date: NaiveDate,
     pub period: Period,
     pub preferences: CalendarPreferences,
@@ -38,6 +44,12 @@ pub struct Calendar {
     pub delete_prompt: Option<(Option<Uuid>, String)>,
     pub editor: Option<EventForm>,
     pub detail: Option<(Option<Uuid>, Appointment)>,
+    /// A drag on the day or week grid, while the pointer is down.
+    pub gesture: Option<gesture::Gesture>,
+    /// Narrows every view to appointments whose title or place contains the text.
+    pub filter: rune::TextEdit,
+    /// The month view's selected-day panel; on unless the person closed it.
+    pub show_agenda: bool,
     choosing_destination: Option<String>,
     reconnect_calendar: Option<Uuid>,
     /// Narrow windows show the date navigator in place of the grid.
@@ -53,6 +65,8 @@ impl Default for Calendar {
         Self {
             date: Local::now().date_naive(),
             period: Period::Month,
+            native: Default::default(),
+            invites: Default::default(),
             preferences: CalendarPreferences::default(),
             options: None,
             events: vec![],
@@ -60,6 +74,9 @@ impl Default for Calendar {
             delete_prompt: None,
             editor: None,
             detail: None,
+            gesture: None,
+            filter: Default::default(),
+            show_agenda: true,
             choosing_destination: None,
             reconnect_calendar: None,
             show_sidebar: false,
@@ -71,6 +88,17 @@ impl Default for Calendar {
     }
 }
 impl Calendar {
+    fn replace_events(&mut self, account: Option<Uuid>, rows: Vec<Appointment>) {
+        self.events.retain(|(source, _)| *source != account);
+        self.events.extend(rows.into_iter().map(|r| (account, r)));
+        self.events.sort_by_cached_key(|(_, e)| match e.when {
+            mail_core::calendar::When::AllDay { start, .. } => (start, None),
+            mail_core::calendar::When::Timed { start, .. } => {
+                (start.with_timezone(&Local).date_naive(), Some(start))
+            }
+        });
+    }
+
     pub fn message_date(&self, date: chrono::DateTime<chrono::Utc>) -> String {
         let date = date.with_timezone(&Local);
         let today = Local::now().date_naive();
@@ -121,7 +149,7 @@ impl Calendar {
     }
     /// Hidden calendars stay out of view, as do appointments whose tags are all hidden.
     pub fn visible(&self, tags: &TagBook, source: Option<Uuid>, event: &Appointment) -> bool {
-        if self.preferences.hidden_sources.contains(&source) {
+        if self.preferences.hidden_sources.contains(&source) || !self.matches(event) {
             return false;
         }
         let on = tags.on(&TagTarget::appointment(source, &event.id));
@@ -129,6 +157,23 @@ impl Calendar {
             || on
                 .iter()
                 .any(|t| !self.preferences.hidden_tags.contains(&t.id))
+    }
+    /// Whether the filter text appears in the appointment's title or place, ignoring case.
+    pub fn matches(&self, event: &Appointment) -> bool {
+        let needle = self.filter.text.trim();
+        needle.is_empty() || {
+            let needle = needle.to_lowercase();
+            event.title.to_lowercase().contains(&needle)
+                || event.location.to_lowercase().contains(&needle)
+        }
+    }
+    /// Visible appointments in the current range.
+    pub fn shown(&self, tags: &TagBook) -> usize {
+        let Some(range) = self.range() else { return 0 };
+        self.events
+            .iter()
+            .filter(|(source, e)| range.contains(e) && self.visible(tags, *source, e))
+            .count()
     }
     fn day_events<'a>(
         &'a self,
@@ -151,6 +196,9 @@ impl State {
         self.calendar.navigator = None;
         self.calendar.detail = None;
         self.calendar.delete_prompt = None;
+        if entering {
+            self.check_invitations(false);
+        }
         if entering || before != self.calendar.range() {
             self.reload_calendar();
         }
@@ -186,12 +234,7 @@ impl State {
         self.calendar.request = self.calendar.request.wrapping_add(1);
         let request = self.calendar.request;
         let sources = std::iter::once((None, L::LocalCalendar.get().to_owned()))
-            .chain(
-                self.accounts
-                    .iter()
-                    .filter(|a| mail_engine::has_calendar(&a.provider))
-                    .map(|a| (Some(a.id), a.email.clone())),
-            )
+            .chain(self.accounts.iter().map(|a| (Some(a.id), a.email.clone())))
             .filter(|(source, _)| !self.calendar.preferences.hidden_sources.contains(source))
             .collect::<Vec<_>>();
         self.calendar.pending = sources.len();
@@ -204,7 +247,16 @@ impl State {
             std::thread::spawn(move || {
                 let result = Engine::open().and_then(|mut e| match account {
                     Some(id) => e
-                        .appointments(id, range)
+                        .appointments_with_saved(id, range, |events| {
+                            let events = events.to_vec();
+                            handle.update_if(move |s, _| {
+                                if s.calendar.request != request {
+                                    return false;
+                                }
+                                s.calendar.replace_events(Some(id), events);
+                                true
+                            });
+                        })
                         .map(|s| (s.value, s.warning, None)),
                     None => e
                         .local_agenda(range)
@@ -221,14 +273,7 @@ impl State {
                             if let Some(records) = local {
                                 c.local_records = records;
                             }
-                            c.events.retain(|(source, _)| *source != account);
-                            c.events.extend(rows.into_iter().map(|r| (account, r)));
-                            c.events.sort_by_cached_key(|(_, e)| match e.when {
-                                mail_core::calendar::When::AllDay { start, .. } => (start, None),
-                                mail_core::calendar::When::Timed { start, .. } => {
-                                    (start.with_timezone(&Local).date_naive(), Some(start))
-                                }
-                            });
+                            c.replace_events(account, rows);
                             if let Some(w) = warning {
                                 c.warnings.push(format!("{name} · {w}"));
                             }
@@ -249,6 +294,9 @@ impl State {
             let reload = s.calendar.preferences.hidden_sources != prefs.hidden_sources;
             s.calendar.preferences = prefs;
             if reload {
+                if s.calendar.preferences.publish_to_desktop {
+                    s.sync_native_calendar(true);
+                }
                 s.reload_calendar();
             }
         };
@@ -272,6 +320,13 @@ impl State {
     pub fn calendar_key(&mut self, event: &rune::KeyEvent) -> bool {
         use rune::Key;
         let c = &self.calendar;
+        if c.invites.open {
+            if event.key == Key::Escape {
+                self.calendar.invites.open = false;
+                return true;
+            }
+            return false;
+        }
         if c.editor.is_some()
             || c.detail.is_some()
             || c.options.is_some()

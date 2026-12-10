@@ -36,15 +36,46 @@ pub fn mime_snippet(header: &[u8], prefix: &[u8]) -> String {
         raw.extend_from_slice(b"\r\n");
     }
     raw.extend_from_slice(prefix);
-    mail_parser::MessageParser::default()
-        .parse(raw.as_slice())
-        .and_then(|message| message.body_text(0).map(|body| message_snippet(&body)))
+    let parser = mail_parser::MessageParser::default();
+    let Some(message) = parser.parse(raw.as_slice()) else {
+        return String::new();
+    };
+    let Some(part) = message.text_part(0) else {
+        return String::new();
+    };
+    // A PEEK prefix can end inside a multipart body. Without the closing boundary
+    // the parser recovers the part as raw text. Decode that leaf with its own MIME headers.
+    if part.is_encoding_problem && part.offset_header > 0 {
+        return raw
+            .get(part.offset_header as usize..part.offset_end as usize)
+            .and_then(|leaf| parser.parse(leaf))
+            .filter(|leaf| leaf.text_part(0).is_some_and(|p| !p.is_encoding_problem))
+            .and_then(|leaf| leaf.body_text(0).map(|body| message_snippet(&body)))
+            .unwrap_or_default();
+    }
+    message
+        .body_text(0)
+        .map(|body| message_snippet(&body))
         .unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn truncated_multipart_previews_decode_the_selected_part() {
+        let header = b"Content-Type: multipart/alternative; boundary=example\r\n\r\n";
+        let prefix = b"--example\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nHinweis f=C3=BCr deinen Apple-Account";
+        assert_eq!(
+            mime_snippet(header, prefix),
+            "Hinweis für deinen Apple-Account"
+        );
+        assert_eq!(
+            mime_snippet(b"Content-Type: text/plain\r\n\r\n", b"Literal =C3=BC"),
+            "Literal =C3=BC"
+        );
+    }
+
     #[test]
     fn previews_are_decoded_bounded_and_stay_on_one_line() {
         assert_eq!(message_snippet("  Hi\n\t Denise   📬\0  "), "Hi Denise 📬");

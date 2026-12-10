@@ -79,6 +79,37 @@ impl ThreadBook {
     pub fn conversations(&self) -> impl Iterator<Item = &Conversation> {
         self.threads.values()
     }
+    pub fn set_name(&mut self, id: Uuid, name: String) {
+        if let Some(thread) = self.threads.get_mut(&id) {
+            thread.name = name;
+        }
+    }
+    pub fn set_pile(&mut self, id: Uuid, pile: Pile) {
+        if let Some(thread) = self.threads.get_mut(&id) {
+            thread.pile = pile;
+        }
+    }
+
+    /// Apply a confirmed message change to the in-memory snapshot; false removes the member.
+    pub fn update_member(&mut self, key: &MessageKey, mut keep: impl FnMut(&mut Summary) -> bool) {
+        let Some(id) = self.lookup.get(key).copied() else {
+            return;
+        };
+        if let Some(t) = self.threads.get_mut(&id) {
+            let count = t.members.len();
+            t.members.retain_mut(|m| m.key != *key || keep(&mut m.mail));
+            if count != t.members.len() {
+                self.lookup.remove(key);
+            }
+            if t.members.is_empty() {
+                self.threads.remove(&id);
+            }
+        }
+    }
+
+    pub fn contains_thread(&self, id: &Uuid) -> bool {
+        self.threads.contains_key(id)
+    }
     pub fn containing(&self, key: &MessageKey) -> Option<&Conversation> {
         self.threads.get(self.lookup.get(key)?)
     }
@@ -94,6 +125,11 @@ impl FromIterator<Conversation> for ThreadBook {
         }
         book
     }
+}
+/// A mailbox snapshot includes complete conversations for loaded rows and filed or tagged mail.
+pub enum ConversationScope {
+    All,
+    Mailbox(Vec<MessageKey>),
 }
 pub enum ThreadEdit {
     Rename(String),
@@ -142,6 +178,12 @@ impl Engine {
             )
             .map_err(db)?;
         }
+        let own_email: String = tx
+            .query_row("SELECT email FROM accounts WHERE id=?", [&account], |r| {
+                r.get(0)
+            })
+            .map_err(db)?;
+        let track_recipients = crate::contacts::recipients::tracks_folder(&tx, &account, folder)?;
         for item in items {
             let own = item.internet_id.as_ref().map(|m| format!("mid:{m}"));
             let keys = own.iter().chain(&item.thread_keys);
@@ -155,6 +197,9 @@ impl Engine {
                 .map_err(db)?;
             let new_in_folder = thread.is_none();
             if new_in_folder {
+                if track_recipients {
+                    crate::contacts::recipients::index(&tx, &account, &own_email, folder, item)?;
+                }
                 for key in keys.clone() {
                     thread = tx
                         .query_row(
@@ -207,7 +252,13 @@ impl Engine {
                 )
                 .map_err(db)?;
             }
-            tx.execute("INSERT INTO thread_messages(account,folder,remote,thread,data) VALUES(?,?,?,?,?) ON CONFLICT(account,folder,remote) DO UPDATE SET data=excluded.data",params![account,folder,item.id,thread,serde_json::to_vec(item).map_err(service("Conversation message"))?]).map_err(db)?;
+            let mut stored = std::borrow::Cow::Borrowed(item);
+            if item.received_at_ms.is_none()
+                && let Some(time) = item.timestamp_ms()
+            {
+                stored.to_mut().received_at_ms = Some(time);
+            }
+            tx.execute("INSERT INTO thread_messages(account,folder,remote,thread,data) VALUES(?,?,?,?,?) ON CONFLICT(account,folder,remote) DO UPDATE SET data=excluded.data",params![account,folder,item.id,thread,serde_json::to_vec(&stored).map_err(service("Conversation message"))?]).map_err(db)?;
             if !complete && pending.is_none() {
                 tx.execute(
                     "INSERT OR IGNORE INTO pending_filing(account,folder,remote,initial_pile)
@@ -226,9 +277,58 @@ impl Engine {
         tx.commit().map_err(db)
     }
     pub fn conversations(&self) -> Result<ThreadBook> {
+        self.conversation_snapshot(&ConversationScope::All)
+    }
+    /// Count all indexed unread inbox messages, respecting the local filing and screening rules.
+    pub fn unread_inbox_count(&self) -> Result<u32> {
+        self.db.query_row(
+            "SELECT count(*) FROM accounts a
+             CROSS JOIN cache c ON c.account=a.id AND c.kind='folders' AND c.folder='' AND c.resource=''
+             CROSS JOIN json_each(CAST(c.data AS TEXT)) f
+             CROSS JOIN thread_messages m INDEXED BY unread_by_mailbox ON m.account=c.account AND m.folder=json_extract(f.value,'$.id')
+             JOIN threads t ON t.id=m.thread
+             WHERE json_extract(f.value,'$.inbox')=1
+               AND json_extract(CAST(m.data AS TEXT),'$.read')=0 AND t.pile='inbox'",
+            [], |r| r.get::<_,i64>(0),
+        ).map(|n| u32::try_from(n).unwrap_or(u32::MAX)).map_err(service("Unread inbox count"))
+    }
+    /// Resolve native notification actions against the current local message index.
+    pub fn indexed_summary(&self, key: &MessageKey) -> Result<Option<Summary>> {
+        let data = self
+            .db
+            .query_row(
+                "SELECT data FROM thread_messages WHERE account=? AND folder=? AND remote=?",
+                params![key.account.to_string(), key.folder, key.id],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+            .map_err(service("Indexed message"))?;
+        data.map(|bytes| serde_json::from_slice(&bytes).map_err(service("Indexed message")))
+            .transpose()
+    }
+    pub fn conversation_snapshot(&self, scope: &ConversationScope) -> Result<ThreadBook> {
+        const SELECT: &str = "SELECT t.id,t.title,t.pile,m.account,m.folder,m.remote,m.data FROM thread_messages m JOIN threads t ON t.id=m.thread";
         let mut book = ThreadBook::default();
-        let mut stmt=self.db.prepare("SELECT t.id,t.title,t.pile,m.account,m.folder,m.remote,m.data FROM thread_messages m JOIN threads t ON t.id=m.thread ORDER BY m.rowid DESC").map_err(db)?;
-        let mut rows = stmt.query([]).map_err(db)?;
+        let mut stmt;
+        let mut rows = match scope {
+            ConversationScope::All => {
+                stmt = self
+                    .db
+                    .prepare(&format!("{SELECT} ORDER BY m.rowid DESC"))
+                    .map_err(db)?;
+                stmt.query([]).map_err(db)?
+            }
+            ConversationScope::Mailbox(keys) => {
+                let ids: Vec<_> = keys.iter().map(|k| (k.account, &k.folder, &k.id)).collect();
+                let ids = serde_json::to_string(&ids).map_err(service("Visible conversations"))?;
+                stmt=self.db.prepare(&format!("{SELECT} WHERE m.thread IN (
+                    SELECT v.thread FROM json_each(?1) j JOIN thread_messages v ON v.account=json_extract(j.value,'$[0]') AND v.folder=json_extract(j.value,'$[1]') AND v.remote=json_extract(j.value,'$[2]')
+                    UNION SELECT id FROM threads WHERE pile!='inbox'
+                    UNION SELECT thread FROM conversation_tags
+                ) ORDER BY m.rowid DESC")).map_err(db)?;
+                stmt.query([ids]).map_err(db)?
+            }
+        };
         let mut copies = HashSet::new();
         while let Some(row) = rows.next().map_err(db)? {
             let uuid = |n| -> Result<Uuid> {

@@ -250,6 +250,7 @@ impl Mailbox for Gmail {
         Ok(())
     }
     fn folders(&mut self) -> Result<Vec<Folder>> {
+        use mail_core::FolderRole::*;
         let labels: Labels = execute(self.0.request(Method::GET, &["labels"])?)?
             .json()
             .map_err(service("Gmail labels"))?;
@@ -257,12 +258,24 @@ impl Mailbox for Gmail {
             .labels
             .into_iter()
             .map(|l| Folder {
+                role: match l.id.as_str() {
+                    "INBOX" => Inbox,
+                    "SENT" => Sent,
+                    "DRAFT" => Drafts,
+                    "TRASH" => Trash,
+                    "SPAM" => Spam,
+                    "STARRED" => Starred,
+                    "IMPORTANT" => Important,
+                    "UNREAD" => Unread,
+                    _ => Custom,
+                },
                 inbox: l.id == "INBOX",
                 id: l.id,
                 name: l.name,
             })
             .collect();
         folders.push(Folder {
+            role: AllMail,
             id: ALL_MAIL.into(),
             name: "All mail".into(),
             inbox: false,

@@ -36,6 +36,10 @@ pub struct DraftWindow {
 }
 #[derive(Default)]
 pub struct State {
+    pub(crate) edits: crate::mail_edits::MailEdits,
+    pub(crate) reader: crate::mail_reader::Reader,
+    pub(crate) history_status: crate::mail_reader::HistoryStatus,
+    pub(crate) downloads: crate::mail_reader::Downloads,
     pub preferences: mail_engine::MailPreferences,
     pub last_auto_sync: Option<std::time::Instant>,
     pub delete_prompt: Option<mail_engine::threads::MessageKey>,
@@ -52,6 +56,8 @@ pub struct State {
     pub more_mail_actions: bool,
     pub expanded_thread: Option<Uuid>,
     pub message_menu: Option<crate::ui::context_menu::MessageMenu>,
+    pub selection: crate::selection::Selection,
+    pub drag: Option<crate::selection::DragSession>,
     pub book_loading: bool,
     pub book_request: u64,
     pub pile: mail_engine::threads::Pile,
@@ -75,6 +81,8 @@ pub struct State {
     pub revision: u64,
     pub expanded: bool,
     pub refreshing: bool,
+    /// A folder page requested by the user is loading; newer requests supersede it.
+    pub page_loading: Option<u64>,
     /// Inbox loads in the current refresh batch; the status bar counts finished ones against it.
     pub sync_batch: usize,
     pub last_synced: Option<chrono::DateTime<chrono::Local>>,
@@ -87,6 +95,7 @@ pub struct State {
     pub login: LoginForm,
     pub composer: Composer,
     pub draft_window: Option<DraftWindow>,
+    pub mail_links: std::collections::VecDeque<crate::mail_links::PendingLink>,
     pub parked_drafts: Vec<(DraftWindow, Composer)>,
     pub draft_write: crate::drafts::DraftWriter,
     pub pending_send: Option<crate::drafts::PendingSend>,
@@ -136,6 +145,8 @@ impl State {
                     s.dirty = true;
                 }
                 done(s, result);
+                s.drain_notification_clicks();
+                s.open_pending_mail_link();
             });
         });
     }
@@ -147,20 +158,31 @@ impl State {
                     e.accounts()?,
                     e.calendar_preferences(),
                     e.mail_preferences(),
+                    e.unread_inbox_count(),
                 ))
             },
-            |s, (accounts, preferences, mail)| {
+            |s, (accounts, preferences, mail, unread)| {
                 match mail {
                     Ok(prefs) => s.preferences = prefs,
                     Err(err) => s.notice = err.to_string(),
                 }
+                if let Ok(count) = unread {
+                    s.set_unread_count(count);
+                }
                 s.accounts = accounts;
+                if s.preferences.notify_new_mail {
+                    crate::notifications::request_permission();
+                }
                 match preferences {
                     Ok(preferences) => s.calendar.preferences = preferences,
                     Err(err) => s.notice = err.to_string(),
                 }
+                s.sync_native_calendar(true);
                 s.reload_tags();
                 if !s.accounts.is_empty() {
+                    if let Some(handle) = s.handle.clone() {
+                        s.downloads.catch_up(handle);
+                    }
                     s.reload_screening();
                     s.all_inboxes();
                 }
@@ -184,14 +206,57 @@ impl State {
         if self.folder.is_empty() {
             return;
         }
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
         let cursor = if more { self.page.next.clone() } else { None };
+        let downloads = self.downloads.clone();
         let (folder, query) = (self.folder.clone(), self.query.clone());
-        self.run(
-            Label::Working,
-            move |e| e.messages(id, &folder, &query, cursor.as_deref()),
-            move |s, snapshot| {
-                s.reload_book();
+        // Browsing never takes the global busy state: the list, reader and search stay usable
+        // while the provider answers, and a newer request (or idle refresh) replaces this one.
+        self.revision = self.revision.wrapping_add(1);
+        let request = self.revision;
+        self.page_loading = Some(request);
+        self.notice.clear();
+        let show_saved = !more && self.page.messages.is_empty();
+        std::thread::spawn(move || {
+            let current = move |s: &State, folder: &str, query: &str| {
+                s.page_loading == Some(request)
+                    && s.active == Some(id)
+                    && s.folder == folder
+                    && s.query == query
+            };
+            let result = Engine::open().and_then(|mut e| {
+                if show_saved && let Ok(Some(page)) = e.saved_page(id, &folder, &query) {
+                    let (folder, query) = (folder.clone(), query.clone());
+                    handle.update(move |s, _| {
+                        if current(s, &folder, &query) && s.page.messages.is_empty() {
+                            s.page = page;
+                            s.reload_book();
+                        }
+                    });
+                }
+                downloads.page(&mut e, id, &folder, &query, cursor.as_deref())
+            });
+            handle.update(move |s, _| {
+                let current = current(s, &folder, &query);
+                if s.page_loading == Some(request) {
+                    s.page_loading = None;
+                }
+                if !current {
+                    return;
+                }
+                let snapshot = match result {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        s.notice = error.to_string();
+                        return;
+                    }
+                };
                 if snapshot.warning.is_none() {
+                    if !more && query.is_empty() {
+                        s.edits.refreshed(id, &folder);
+                    }
                     s.last_synced = Some(chrono::Local::now());
                 }
                 s.notice = snapshot.warning.unwrap_or_default();
@@ -207,11 +272,20 @@ impl State {
                     );
                     s.page.next = page.next;
                 } else {
+                    // Keep a message opened from the saved page while it is still listed.
+                    let listed = s.selected_key.as_ref().is_some_and(|k| {
+                        k.account == id
+                            && k.folder == folder
+                            && page.messages.iter().any(|m| m.id == k.id)
+                    });
                     s.page = page;
-                    s.selected = None;
+                    if !listed {
+                        s.clear_reader();
+                    }
                 }
-            },
-        );
+                s.reload_book();
+            });
+        });
     }
     pub fn refresh_idle(&mut self, checks: &mut crate::notifications::InboxChecks) {
         if self.collection.role.is_some() && self.screen == Screen::Mail {
@@ -228,6 +302,7 @@ impl State {
         }
         if self.busy.is_some()
             || self.refreshing
+            || self.page_loading.is_some()
             || self.screen != Screen::Mail
             || self.expanded
             || !self.query.is_empty()
@@ -238,6 +313,7 @@ impl State {
         let (Some(id), Some(handle)) = (self.active, self.handle.clone()) else {
             return;
         };
+        let downloads = self.downloads.clone();
         let revision = self.revision;
         let folder = self.folder.clone();
         let check = if self.folders.iter().any(|f| f.id == folder && f.inbox) {
@@ -254,7 +330,7 @@ impl State {
                 {
                     handle.update(move |s, _| s.apply_folder_list(id, fresh.value));
                 }
-                e.messages(id, &folder, "", None)
+                downloads.page(&mut e, id, &folder, "", None)
             });
             if let Some(check) = check
                 && let Ok(snapshot) = &page
@@ -289,77 +365,14 @@ impl State {
         });
     }
     pub fn pick_folder(&mut self, folder: String) {
+        self.selection.clear();
         self.folder = folder;
         self.search = TextEdit::default();
         self.query.clear();
         self.filters = Default::default();
         self.page = Page::default();
-        self.selected = None;
+        self.clear_reader();
         self.load_page(false);
-    }
-    pub fn open_mail_at(&mut self, key: mail_engine::threads::MessageKey, item: Summary) {
-        if self.busy.is_some() {
-            return;
-        }
-        if self
-            .triage
-            .as_ref()
-            .is_some_and(|t| t.current().is_none_or(|(current, _)| current != &key))
-        {
-            self.stop_triage();
-        }
-        let id = key.account;
-        if self.unified || self.collection.role.is_some() {
-            self.focus_account(id);
-        }
-        self.more_mail_actions = false;
-        self.message_details = false;
-        self.show_folders = false;
-        let folder = key.folder.clone();
-        let mark_as_read = self.preferences.mark_read_on_open;
-        self.run(
-            Label::Working,
-            move |e| {
-                let snapshot = e.letter(id, &folder, &item.id)?;
-                let letter = snapshot.value;
-                let mut item = item;
-                if item.snippet.is_empty() {
-                    item.snippet = mail_core::message_snippet(&letter.body);
-                }
-                let mut warning = snapshot.warning;
-                if mark_as_read && !item.read && warning.is_none() {
-                    match e.change(id, &folder, &item.id, Change::Read(true)) {
-                        Ok(()) => item.read = true,
-                        Err(e) => warning = Some(e.to_string()),
-                    }
-                }
-                let images = crate::ui::inline_media::ReaderImages::from_letter(&letter);
-                Ok((item, letter, warning, images))
-            },
-            move |s, (item, letter, warning, images)| {
-                if let Some(section) = s.sections.get_mut(&id)
-                    && section.inbox == key.folder
-                    && let Some(row) = section.page.messages.iter_mut().find(|r| r.id == item.id)
-                {
-                    section.loading = None;
-                    row.snippet.clone_from(&item.snippet);
-                    row.read = item.read;
-                }
-                if !s.unified
-                    && s.active == Some(id)
-                    && s.folder == key.folder
-                    && let Some(row) = s.page.messages.iter_mut().find(|m| m.id == item.id)
-                {
-                    row.snippet.clone_from(&item.snippet);
-                    row.read = item.read;
-                }
-                s.selected_key = Some(key);
-                s.reader_images = images;
-                s.selected = Some((item, letter));
-                s.reload_book();
-                s.notice = warning.unwrap_or_default();
-            },
-        );
     }
     pub fn reader_folders(&self) -> impl Iterator<Item = &Folder> {
         let folders = self.selected_key.as_ref().and_then(|key| {
@@ -397,6 +410,9 @@ impl State {
         }
     }
     pub fn change_at(&mut self, key: mail_engine::threads::MessageKey, action: Action) {
+        if self.edits.is_arrival(&key) || self.edits.removing(&key) {
+            return;
+        }
         let action = if matches!(action, Action::Trash) {
             match self.delete_behavior(key.account) {
                 mail_engine::DeleteBehavior::Permanent => {
@@ -409,25 +425,44 @@ impl State {
         } else {
             action
         };
+        if matches!(&action, Action::Move(folder) if *folder == key.folder) {
+            return;
+        }
+        if self.account_folders(key.account).iter().any(|f| {
+            f.id == key.folder
+                && matches!(
+                    (&action, f.effective_role()),
+                    (Action::Trash, mail_core::FolderRole::Trash)
+                        | (Action::Archive, mail_core::FolderRole::Archive)
+                )
+        }) {
+            return;
+        }
+        if self.screen == Screen::Move {
+            self.screen = Screen::Mail;
+        }
+        let ticket = self.stage_message(&key, &action);
+        if self.handle.is_none() {
+            self.finish_message(ticket, &key, &action, true);
+            return;
+        }
         let request = key.clone();
-        self.run(
-            Label::Working,
+        let change = action.clone();
+        self.write_mail(
             move |e| {
-                let change = match &action {
-                    Action::Read(v) => Change::Read(*v),
-                    Action::Star(v) => Change::Star(*v),
-                    Action::Move(f) => Change::Move(f),
-                    Action::Trash => Change::Trash,
-                    Action::Archive => Change::Archive,
-                    Action::Permanent => Change::Permanent,
-                };
-                e.change(request.account, &request.folder, &request.id, change)?;
-                Ok(action)
+                e.change(
+                    request.account,
+                    &request.folder,
+                    &request.id,
+                    change.change(),
+                )
             },
-            move |s, action| {
-                s.apply_message_change(&key, &action);
-                s.screen = Screen::Mail;
-                s.reload_book();
+            move |s, result| {
+                s.finish_message(ticket, &key, &action, result.is_ok());
+                s.refresh_after_edits();
+                if let Err(error) = result {
+                    s.notice = error.to_string();
+                }
             },
         );
     }
@@ -437,6 +472,7 @@ impl State {
         key: &mail_engine::threads::MessageKey,
         action: &Action,
     ) {
+        self.book.update_member(key, |row| action.update_row(row));
         if let Some(group) = self
             .collection
             .accounts
@@ -456,11 +492,16 @@ impl State {
             action.update_page(&mut self.page, &key.id);
         }
         if self.selected_key.as_ref() == Some(key)
+            && let Some(opening) = &mut self.reader.opening
+            && !action.update_row(opening)
+        {
+            self.clear_reader();
+        }
+        if self.selected_key.as_ref() == Some(key)
             && let Some((selected, _)) = &mut self.selected
             && !action.update_row(selected)
         {
-            self.selected = None;
-            self.selected_key = None;
+            self.clear_reader();
         }
         if matches!(
             action,
@@ -510,6 +551,9 @@ impl State {
     fn added(&mut self, account: Account) {
         let id = account.id;
         self.accounts.push(account);
+        if self.calendar.preferences.publish_to_desktop {
+            self.sync_native_calendar(true);
+        }
         self.login = LoginForm::default();
         self.active = Some(id);
         self.all_inboxes();
@@ -524,6 +568,9 @@ impl State {
             move |e| e.remove(id),
             move |s, ()| {
                 s.accounts.retain(|a| a.id != id);
+                if s.calendar.preferences.publish_to_desktop {
+                    s.sync_native_calendar(true);
+                }
                 s.settings.remove_confirmation = None;
                 s.settings.signature_edits.remove(&id);
                 if s.settings.signature_account == Some(id) {
@@ -548,7 +595,10 @@ impl State {
                     s.restore_settings_context();
                 } else {
                     let handle = s.handle.clone();
+                    s.set_unread_count(0);
+                    s.notifications.reset();
                     *s = Self {
+                        notifications: std::mem::take(&mut s.notifications),
                         handle,
                         tray: s.tray.take(),
                         marks: s.marks.take(),
@@ -557,6 +607,7 @@ impl State {
                         calendar: {
                             let mut calendar = crate::calendar::Calendar::default();
                             calendar.preferences = s.calendar.preferences.clone();
+                            calendar.native = std::mem::take(&mut s.calendar.native);
                             calendar
                         },
                         settings: crate::settings::Settings {
@@ -750,12 +801,29 @@ impl State {
             },
         );
     }
-    pub fn save_attachment(&mut self, file: Attachment) {
+    pub fn save_attachment(&mut self, index: usize) {
+        let Some(file) = self
+            .selected
+            .as_ref()
+            .and_then(|(_, l)| l.attachments.get(index))
+        else {
+            return;
+        };
+        let name = file.name.clone();
+        let key = self
+            .selected_key
+            .clone()
+            .filter(|_| self.reader.disk_sizes.is_some());
+        let available = key.is_none().then(|| file.bytes.clone());
         self.run(
             Label::Working,
-            move |_| {
-                if let Some(path) = rfd::FileDialog::new().set_file_name(&file.name).save_file() {
-                    std::fs::write(path, file.bytes).map_err(service("Save attachment"))?;
+            move |engine| {
+                if let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() {
+                    let bytes = match key {
+                        Some(key) => engine.saved_attachment(&key, index)?,
+                        None => available.unwrap_or_default(),
+                    };
+                    std::fs::write(path, bytes).map_err(service("Save attachment"))?;
                 }
                 Ok(())
             },
@@ -763,6 +831,7 @@ impl State {
         );
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Read(bool),
     Star(bool),
@@ -773,7 +842,17 @@ pub enum Action {
 }
 
 impl Action {
-    fn update_row(&self, row: &mut Summary) -> bool {
+    pub(crate) fn change(&self) -> Change<'_> {
+        match self {
+            Self::Read(v) => Change::Read(*v),
+            Self::Star(v) => Change::Star(*v),
+            Self::Move(f) => Change::Move(f),
+            Self::Trash => Change::Trash,
+            Self::Archive => Change::Archive,
+            Self::Permanent => Change::Permanent,
+        }
+    }
+    pub(crate) fn update_row(&self, row: &mut Summary) -> bool {
         match self {
             Self::Read(read) => row.read = *read,
             Self::Star(starred) => row.starred = *starred,

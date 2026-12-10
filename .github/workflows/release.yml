@@ -1,0 +1,184 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, like 1.2.0 (1.2.0-rc.1 for a pre-release)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+
+jobs:
+  prepare:
+    name: Set the version
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      tag: ${{ steps.set.outputs.tag }}
+      sha: ${{ steps.set.outputs.sha }}
+      base: ${{ steps.set.outputs.base }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 2
+      - id: set
+        name: Set it through a version PR
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/prepare-release.sh
+
+  verify:
+    name: Check version and earlier tests
+    needs: prepare
+    if: ${{ !cancelled() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      sha: ${{ steps.version.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
+      tested: ${{ steps.tested.outputs.tested }}
+    env:
+      # By hand: the commit set above (tagged on publishing); from a tag: the tag pushed.
+      TAG: ${{ needs.prepare.outputs.tag || github.ref_name }}
+      SHA: ${{ needs.prepare.outputs.sha || github.sha }}
+      # The commit whose CI counts: before the version change, when the run made one.
+      TESTED_SHA: ${{ needs.prepare.outputs.base || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+      - id: version
+        name: The tag matches the workspace version
+        run: |
+          version="${TAG#v}"
+          cargo=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$version" != "$cargo" ]; then
+            echo "::error::Tag $TAG doesn't match the workspace version $cargo in Cargo.toml"
+            exit 1
+          fi
+          { echo "version=$version"; echo "tag=$TAG"; echo "sha=$SHA"; } >> "$GITHUB_OUTPUT"
+      - id: tested
+        name: Did this commit pass CI on main?
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Not knowing counts as not tested.
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$TESTED_SHA&branch=main&event=push&status=success&per_page=1" --jq .total_count || echo 0)
+          echo "tested=$([ "${passed:-0}" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test
+    needs: verify
+    # Spelled out: a skipped job before verify would otherwise skip this one too.
+    if: ${{ !cancelled() && needs.verify.result == 'success' && needs.verify.outputs.tested != 'true' }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
+
+  package:
+    needs: [verify, test]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && (needs.test.result == 'success'
+      || (needs.test.result == 'skipped' && needs.verify.outputs.tested == 'true')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - uses: Swatinem/rust-cache@v2
+      - run: bun install --frozen-lockfile
+      - if: runner.os != 'macOS'
+        run: bun run build:release
+      - name: Build Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.4
+          PATH="$(go env GOPATH)/bin:$PATH" packaging/linux/package.sh "$VERSION"
+          APPIMAGE_EXTRACT_AND_RUN=1 BETTER_MAIL_TEST_BINARY="$PWD/dist/out/better-mail-linux-$(uname -m).AppImage" /usr/bin/python3 scripts/test-tray.py
+      - name: Bundle macOS app and disk image
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          bun run bundle:macos --release
+          bash packaging/macos/package.sh
+      - name: Build Windows installer and portable ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: packaging/windows/package.ps1 $env:VERSION
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.os }}
+          path: dist/out/
+          if-no-files-found: error
+  publish:
+    needs: [verify, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: out
+      - name: Publish packages and checksums
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          SHA: ${{ needs.verify.outputs.sha }}
+        run: |
+          version=${TAG#v}
+          x86=$(sha256sum better-mail-linux-x86_64.tar.gz | cut -d' ' -f1)
+          arm=$(sha256sum better-mail-linux-aarch64.tar.gz | cut -d' ' -f1)
+          sed -e "s/@PKGVER@/${version//-/_}/g" -e "s/@TAG@/$TAG/g" -e "s/@X86@/$x86/g" -e "s/@ARM@/$arm/g" ../packaging/arch/PKGBUILD.in > PKGBUILD
+          sha256sum ./* > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          flags=()
+          if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$SHA" --generate-notes "${flags[@]}" ./*

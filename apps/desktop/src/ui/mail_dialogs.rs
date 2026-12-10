@@ -56,14 +56,11 @@ pub(super) fn view(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
                 .reader_folders()
                 .filter(|f| s.selected_key.as_ref().is_some_and(|k| k.folder != f.id))
             {
+                let (name, glyph) = super::folders::presentation(f);
                 let id = f.id.clone();
-                body = body.child(choice(
-                    p,
-                    format!("move-{id}"),
-                    &f.name,
-                    &FOLDER,
-                    move |s| s.change(Action::Move(id.clone())),
-                ));
+                body = body.child(choice(p, format!("move-{id}"), name, glyph, move |s| {
+                    s.change(Action::Move(id.clone()))
+                }));
             }
         }
     }
@@ -126,6 +123,9 @@ fn choice(
 }
 
 pub(super) fn confirm_delete(s: &State, p: Palette, [width, height]: [f32; 2], root: El) -> El {
+    if s.selection.confirm_permanent.is_some() {
+        return confirm_bulk_delete(s, p, [width, height], root);
+    }
     let Some(key) = &s.delete_prompt else {
         return root;
     };
@@ -162,6 +162,66 @@ pub(super) fn confirm_delete(s: &State, p: Palette, [width, height]: [f32; 2], r
                     s.change_at(key, Action::Permanent)
                 }
             })),
+    );
+    root.child(
+        el().absolute(0., 0.)
+            .size(width, height)
+            .center()
+            .fill(Color::BLACK.alpha(0.35))
+            .hit()
+            .child(card),
+    )
+}
+
+/// Asks before chosen rows are deleted permanently from accounts that delete that way.
+fn confirm_bulk_delete(s: &State, p: Palette, [width, height]: [f32; 2], root: El) -> El {
+    let Some(rows) = &s.selection.confirm_permanent else {
+        return root;
+    };
+    let cancel = |s: &mut State| s.selection.confirm_permanent = None;
+    let mut card = col()
+        .key("bulk-delete-prompt")
+        .role("dialog")
+        .label(L::ConfirmPermanentMany.get())
+        .w((width - 24.).clamp(1., 420.))
+        .padding(18.)
+        .gap(12.)
+        .radius(10.)
+        .fill(p.card)
+        .border(1., p.line)
+        .hit()
+        .modal(true, cancel)
+        .child(label(L::ConfirmPermanentMany.get(), HEADING, p.ink).wrap())
+        .child(label(
+            format!("{} {}", rows.len(), L::Selected.get()),
+            META,
+            p.muted,
+        ));
+    for account in s
+        .accounts
+        .iter()
+        .filter(|a| rows.iter().any(|r| r.account == a.id))
+    {
+        card = card.child(label(&account.email, META, p.muted).wrap());
+    }
+    card = card.child(
+        row()
+            .w_full()
+            .justify_end()
+            .gap(8.)
+            .child(
+                button_surface(p, "cancel-bulk-delete", L::Cancel, false)
+                    .autofocus()
+                    .default_button()
+                    .on_press(cancel),
+            )
+            .child(button(
+                p,
+                "bulk-permanent-delete",
+                L::Permanent,
+                false,
+                |s| s.confirm_permanent_delete(),
+            )),
     );
     root.child(
         el().absolute(0., 0.)

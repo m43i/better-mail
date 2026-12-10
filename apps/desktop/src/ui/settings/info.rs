@@ -2,7 +2,7 @@ use super::pages::{card, group};
 use crate::i18n::{Label as L, localized};
 use crate::state::State;
 use crate::ui::components::*;
-use rune::{Align, Cursor, El, Span, TextStyle, col, icon, row};
+use rune::{Align, Cursor, El, Span, TextStyle, col, row};
 use serde::Deserialize;
 use std::sync::LazyLock;
 
@@ -78,14 +78,7 @@ pub(super) fn view(s: &State, p: Palette) -> El {
         .w_full()
         .gap(12.)
         .center_y()
-        .child(
-            row()
-                .size(44., 44.)
-                .radius(10.)
-                .center()
-                .fill(p.selected)
-                .child(icon(&MAIL, 26.).color(p.accent)),
-        )
+        .child(brand_icon(44.))
         .child(
             col()
                 .min_w(0.)

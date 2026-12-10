@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Better Mail
+Exec=better-mail %u
+MimeType=x-scheme-handler/mailto;
+Icon=com.bettermail.Desktop
+Categories=Network;Email;
+Terminal=false
+StartupWMClass=com.bettermail.Desktop

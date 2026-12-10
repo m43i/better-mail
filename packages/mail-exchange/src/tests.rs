@@ -5,14 +5,15 @@ fn graph_should_follow_nested_folders_and_opaque_same_service_page_links() {
     let mut server = Server::new();
     let url = server.url();
     let inbox = server
-        .mock("GET", "/v1.0/me/mailFolders/inbox")
-        .match_query(Matcher::Any)
-        .with_body(r#"{"id":"in"}"#)
+        .mock("POST", "/v1.0/$batch")
+        .with_body(r#"{"responses":[{"id":"inbox","status":200,"body":{"id":"in"}},{"id":"junkemail","status":200,"body":{"id":"opaque-junk"}}]}"#)
         .create();
     let root=server.mock("GET","/v1.0/me/mailFolders").with_body(json!({"value":[{"id":"in","displayName":"Inbox","childFolderCount":1}],"@odata.nextLink":format!("{url}/v1.0/users/me/folders-next")}).to_string()).create();
     let next = server
         .mock("GET", "/v1.0/users/me/folders-next")
-        .with_body(r#"{"value":[]}"#)
+        .with_body(
+            r#"{"value":[{"id":"opaque-junk","displayName":"Indésirables","childFolderCount":0}]}"#,
+        )
         .create();
     let child = server
         .mock("GET", "/v1.0/me/mailFolders/in/childFolders")
@@ -21,7 +22,16 @@ fn graph_should_follow_nested_folders_and_opaque_same_service_page_links() {
     let mut exchange = Exchange(Api::new(&format!("{url}/v1.0/me/"), "fixture".into()).unwrap());
     let folders = exchange.folders().unwrap();
     assert!(folders[0].inbox);
-    assert_eq!(folders[1].name, "Inbox / Receipts");
+    assert!(
+        folders
+            .iter()
+            .any(|f| f.id == "opaque-junk" && f.role == mail_core::FolderRole::Spam)
+    );
+    assert!(
+        folders
+            .iter()
+            .any(|f| f.name == "Inbox / Receipts" && f.role == mail_core::FolderRole::Custom)
+    );
     for m in [inbox, root, next, child] {
         m.assert();
     }

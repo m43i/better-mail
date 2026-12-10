@@ -163,10 +163,12 @@ impl Appearance {
     }
 
     /// Omarchy can briefly replace or truncate colors.toml while switching.
-    pub fn apply_desktop_theme(&mut self, next: Option<Colors>) {
-        if next.is_some() {
+    pub fn apply_desktop_theme(&mut self, next: Option<Colors>) -> bool {
+        if next.is_some() && next != self.desktop {
             self.desktop = next;
+            return true;
         }
+        false
     }
 
     pub fn is_dark(&self, system_dark: bool) -> bool {

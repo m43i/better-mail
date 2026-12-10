@@ -109,6 +109,8 @@ pub fn accounts(s: &State, p: Palette) -> El {
         card = card.child(notice(s, p));
     }
     if let Some(action) = footer_action(s, p) {
+        let busy = s.busy.is_some();
+        let action = action.disabled(busy).opacity(if busy { 0.55 } else { 1. });
         card = card.child(footer(p, action));
     }
     col()

@@ -1,9 +1,9 @@
 //! Mail defaults on this device. Signature and default-sender keys are account UUID strings.
-use crate::Engine;
+use crate::{DeleteBehavior, DraftDestination, Engine};
 use mail_core::{MailError, Result, service};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,14 +28,25 @@ impl SyncInterval {
     }
 }
 
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MailboxOptions {
+    pub drafts: DraftDestination,
+    pub delete: DeleteBehavior,
+    /// Exact sender addresses permitted to load hosted images when their message is opened.
+    pub allowed_image_senders: BTreeSet<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailPreferences {
-    pub mailboxes: BTreeMap<String, crate::MailboxOptions>,
+    pub mailboxes: BTreeMap<String, MailboxOptions>,
     pub signatures: BTreeMap<String, String>,
     pub default_sender: Option<String>,
     pub mark_read_on_open: bool,
     pub notify_new_mail: bool,
     pub notify_preview: bool,
+    pub notify_badge: bool,
+    pub notify_attention: bool,
     pub compact_list: bool,
     pub show_snippets: bool,
     pub group_by_conversation: bool,
@@ -54,6 +65,8 @@ pub struct MailPreferences {
 struct StoredOptions {
     notify_new_mail: bool,
     notify_preview: bool,
+    notify_badge: bool,
+    notify_attention: bool,
     compact_list: bool,
     show_snippets: bool,
     group_by_conversation: bool,
@@ -70,6 +83,8 @@ impl Default for StoredOptions {
         Self {
             notify_new_mail: false,
             notify_preview: false,
+            notify_badge: true,
+            notify_attention: true,
             compact_list: false,
             show_snippets: true,
             group_by_conversation: true,
@@ -92,6 +107,8 @@ impl StoredOptions {
             mark_read_on_open: true,
             notify_new_mail: self.notify_new_mail,
             notify_preview: self.notify_preview,
+            notify_badge: self.notify_badge,
+            notify_attention: self.notify_attention,
             compact_list: self.compact_list,
             show_snippets: self.show_snippets,
             group_by_conversation: self.group_by_conversation,
@@ -110,6 +127,8 @@ impl From<&MailPreferences> for StoredOptions {
         Self {
             notify_new_mail: p.notify_new_mail,
             notify_preview: p.notify_preview,
+            notify_badge: p.notify_badge,
+            notify_attention: p.notify_attention,
             compact_list: p.compact_list,
             show_snippets: p.show_snippets,
             group_by_conversation: p.group_by_conversation,
@@ -245,7 +264,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let db = Engine::open_at(directory.path()).unwrap();
         // Recreate the schema from the release before separate options existed.
-        db.db.execute("DROP TABLE mail_options", []).unwrap();
+        db.db
+            .execute_batch("DROP TABLE mail_options; PRAGMA user_version=0;")
+            .unwrap();
         db.db
             .execute(
                 "INSERT INTO mail_preferences(id,mark_read_on_open) VALUES(1,0)",
@@ -274,6 +295,8 @@ mod tests {
         let preferences = MailPreferences {
             notify_new_mail: true,
             notify_preview: true,
+            notify_badge: false,
+            notify_attention: false,
             compact_list: true,
             show_snippets: false,
             group_by_conversation: false,
@@ -332,7 +355,27 @@ mod tests {
         };
         let work = make_account("team@example.org");
         let home = make_account("home@example.org");
+        db.db
+            .execute(
+                "INSERT INTO mailbox_options VALUES(?,?)",
+                params![home, br#"{"drafts":"Device","delete":"Trash"}"#.as_slice()],
+            )
+            .unwrap();
+        assert!(
+            db.mail_preferences().unwrap().mailboxes[&home]
+                .allowed_image_senders
+                .is_empty()
+        );
+
         let prefs = MailPreferences {
+            mailboxes: [(
+                work.clone(),
+                crate::MailboxOptions {
+                    allowed_image_senders: ["news@example.org".into()].into(),
+                    ..Default::default()
+                },
+            )]
+            .into(),
             signatures: [
                 (work.clone(), "Alex\nAccounts team".into()),
                 (home.clone(), "Alex".into()),

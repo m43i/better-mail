@@ -1,5 +1,5 @@
-use crate::Engine;
-use mail_core::{Change, Folder, Letter, Page, Result, Uuid, service};
+use crate::{Engine, threads::MessageKey};
+use mail_core::{Change, Folder, Letter, MailError, Page, Result, Uuid, service};
 use rusqlite::{OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -40,7 +40,12 @@ impl Engine {
             }
         }
     }
-    fn cache_store<T: Serialize>(&mut self, account: &str, key: &Key<'_>, value: &T) -> Result<()> {
+    pub(super) fn cache_store<T: Serialize>(
+        &mut self,
+        account: &str,
+        key: &Key<'_>,
+        value: &T,
+    ) -> Result<()> {
         let bytes = serde_json::to_vec(value).map_err(service("Offline cache"))?;
         if bytes.len() > 16 * 1024 * 1024 {
             return Ok(());
@@ -51,7 +56,7 @@ impl Engine {
             params![account, key.kind, key.folder, key.resource, bytes],
         )
         .map_err(service("Offline cache"))?;
-        tx.execute("DELETE FROM cache WHERE rowid IN (SELECT rowid FROM (SELECT rowid, sum(length(data)) OVER (ORDER BY rowid DESC) AS bytes FROM cache WHERE account=? AND kind!='folders') WHERE bytes>67108864)",[account]).map_err(service("Offline cache"))?;
+        tx.execute("DELETE FROM cache WHERE rowid IN (SELECT rowid FROM (SELECT rowid, sum(length(data)) OVER (ORDER BY rowid DESC) AS bytes FROM cache WHERE account=? AND kind NOT IN ('folders','letter')) WHERE bytes>67108864)",[account]).map_err(service("Offline cache"))?;
         tx.commit().map_err(service("Offline cache"))
     }
     pub fn special_folder(&mut self, id: Uuid, role: mail_core::SpecialFolder) -> Result<String> {
@@ -78,21 +83,294 @@ impl Engine {
             |e, id| e.mailbox(id)?.folders(),
         )
     }
-    pub fn letter(&mut self, id: Uuid, folder: &str, message: &str) -> Result<Snapshot<Letter>> {
-        let mut result = self.snapshot(
-            id,
-            Key {
-                kind: "letter",
-                folder,
-                resource: message,
-            },
-            |e, id| e.mailbox(id)?.read(folder, message),
-        )?;
-        if let Err(error) = self.remember_snippet(id, folder, message, &result.value.body) {
-            result.warning.get_or_insert_with(|| error.to_string());
-        }
-        Ok(result)
+    /// Last synced first page for immediate display while an inbox refreshes.
+    pub fn saved_inbox(
+        &self,
+        account: Uuid,
+        query: &str,
+    ) -> Result<Option<(Vec<Folder>, String, Page)>> {
+        let read = |kind: &str, folder: &str, key: &str| -> Result<Option<Vec<u8>>> {
+            self.db
+                .query_row(
+                    "SELECT data FROM cache WHERE account=? AND kind=? AND folder=? AND resource=?",
+                    params![account.to_string(), kind, folder, key],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(service("Saved inbox"))
+        };
+        let Some(data) = read("folders", "", "")? else {
+            return Ok(None);
+        };
+        let folders: Vec<Folder> =
+            serde_json::from_slice(&data).map_err(service("Saved folders"))?;
+        let Some(inbox) = folders.iter().find(|f| f.inbox).map(|f| f.id.clone()) else {
+            return Ok(None);
+        };
+        let Some(page) = self.saved_list(account, &inbox, query)? else {
+            return Ok(None);
+        };
+        Ok(Some((folders, inbox, page)))
     }
+    /// The first page as last listed by the provider for this folder and search.
+    fn saved_list(&self, account: Uuid, folder: &str, query: &str) -> Result<Option<Page>> {
+        let key = serde_json::to_string(&(
+            mail_core::MailSearch::parse(query)?.encode(),
+            Option::<&str>::None,
+        ))
+        .map_err(service("Page key"))?;
+        let data: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT data FROM cache WHERE account=? AND kind='list' AND folder=? AND resource=?",
+                params![account.to_string(), folder, key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(service("Saved folder"))?;
+        let Some(data) = data else {
+            return Ok(None);
+        };
+        let mut page: Page = serde_json::from_slice(&data).map_err(service("Saved folder"))?;
+        self.fill_snippets(account, folder, &mut page.messages)?;
+        Ok(Some(page))
+    }
+    /// Saved messages to show at once while a folder refreshes from the provider. A plain
+    /// listing reads the local index, which history downloads fill for folders never opened.
+    pub fn saved_page(&self, account: Uuid, folder: &str, query: &str) -> Result<Option<Page>> {
+        let search = mail_core::MailSearch::parse(query)?;
+        if !search.encode().is_empty() {
+            return self.saved_list(account, folder, query);
+        }
+        let mut page = self
+            .offline_page(account, folder, &search, 0, String::new())?
+            .value;
+        if page.messages.is_empty() {
+            return self.saved_list(account, folder, query);
+        }
+        self.fill_snippets(account, folder, &mut page.messages)?;
+        Ok(Some(page))
+    }
+    pub fn saved_letter(&self, id: Uuid, folder: &str, message: &str) -> Result<Option<Letter>> {
+        Ok(self
+            .load_letter(id, folder, message, false)?
+            .map(|(letter, _)| letter))
+    }
+    /// Reading requires metadata and small inline images only. Keep other payloads on disk.
+    pub fn saved_reading_copy(
+        &self,
+        id: Uuid,
+        folder: &str,
+        message: &str,
+    ) -> Result<Option<(Letter, Vec<usize>)>> {
+        self.load_letter(id, folder, message, true)
+    }
+    fn load_letter(
+        &self,
+        id: Uuid,
+        folder: &str,
+        message: &str,
+        preview: bool,
+    ) -> Result<Option<(Letter, Vec<usize>)>> {
+        let tx = self
+            .db
+            .unchecked_transaction()
+            .map_err(service("Saved message"))?;
+        let owner = id.to_string();
+        let data: Option<Vec<u8>> = tx.query_row(
+            "SELECT data FROM cache WHERE account=? AND kind='letter' AND folder=? AND resource=?",
+            params![owner,folder,message], |row| row.get(0)
+        ).optional().map_err(service("Saved message"))?;
+        let Some(data) = data else { return Ok(None) };
+        let mut letter: Letter = serde_json::from_slice(&data).map_err(service("Saved message"))?;
+        let mut sizes: Vec<_> = letter.attachments.iter().map(|f| f.bytes.len()).collect();
+        let mut remaining = 16 * 1024 * 1024;
+        let mut stmt=tx.prepare("SELECT position,length(bytes) FROM letter_files WHERE account=? AND folder=? AND resource=? ORDER BY position").map_err(service("Saved attachments"))?;
+        let mut rows = stmt
+            .query(params![owner, folder, message])
+            .map_err(service("Saved attachments"))?;
+        while let Some(row) = rows.next().map_err(service("Saved attachments"))? {
+            let position = row.get::<_, u32>(0).map_err(service("Saved attachments"))? as usize;
+            let size = row.get::<_, u32>(1).map_err(service("Saved attachments"))? as usize;
+            let file = letter
+                .attachments
+                .get_mut(position)
+                .ok_or_else(|| MailError::Invalid("Invalid saved attachment index.".into()))?;
+            sizes[position] = size;
+            if preview {
+                if size > remaining.min(8 * 1024 * 1024)
+                    || !letter
+                        .inline_images
+                        .iter()
+                        .any(|img| img.attachment == position)
+                {
+                    continue;
+                }
+                remaining -= size;
+            }
+            file.bytes=tx.query_row("SELECT bytes FROM letter_files WHERE account=? AND folder=? AND resource=? AND position=?",params![owner,folder,message,position as i64],|r|r.get(0)).map_err(service("Saved attachment"))?;
+        }
+        Ok(Some((letter, sizes)))
+    }
+    pub fn saved_attachment(&self, key: &MessageKey, index: usize) -> Result<Vec<u8>> {
+        if let Some(bytes)=self.db.query_row("SELECT bytes FROM letter_files WHERE account=? AND folder=? AND resource=? AND position=?",params![key.account.to_string(),key.folder,key.id,index as i64],|r|r.get(0)).optional().map_err(service("Saved attachment"))? {return Ok(bytes);}
+        // Older versions stored the payload inside the letter JSON.
+        self.saved_letter(key.account, &key.folder, &key.id)?
+            .and_then(|mut l| {
+                (index < l.attachments.len()).then(|| l.attachments.swap_remove(index).bytes)
+            })
+            .ok_or_else(|| MailError::Invalid("The attachment is no longer available.".into()))
+    }
+
+    pub fn saved_remote_images(
+        &self,
+        key: &crate::threads::MessageKey,
+    ) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT url,bytes FROM remote_images WHERE account=? AND folder=? AND resource=?",
+            )
+            .map_err(service("Saved images"))?;
+        stmt.query_map(params![key.account.to_string(), key.folder, key.id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(service("Saved images"))?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(service("Saved images"))
+    }
+    pub fn store_remote_image(
+        &self,
+        key: &crate::threads::MessageKey,
+        url: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO remote_images(account,folder,resource,url,bytes)
+            SELECT ?1,?2,?3,?4,?5 WHERE
+            (SELECT coalesce(sum(length(bytes)),0) FROM remote_images WHERE account=?1 AND folder=?2 AND resource=?3 AND url!=?4)+length(?5)<=16777216",
+            params![key.account.to_string(),key.folder,key.id,url,bytes]).map_err(service("Saved images"))?;
+        Ok(())
+    }
+
+    fn store_letter(
+        &mut self,
+        id: Uuid,
+        folder: &str,
+        message: &str,
+        letter: &mut Letter,
+        indexed_only: bool,
+    ) -> Result<()> {
+        // Keep searchable metadata in JSON and binary payloads in SQLite BLOBs.
+        // Old rows with inline bytes are still readable without migration.
+        let metadata = letter
+            .attachments
+            .iter()
+            .map(|f| mail_core::Attachment {
+                name: f.name.clone(),
+                bytes: Vec::new(),
+            })
+            .collect();
+        let files = std::mem::replace(&mut letter.attachments, metadata);
+        let data = serde_json::to_vec(letter);
+        letter.attachments = files;
+        let data = data.map_err(service("Saved message"))?;
+        let owner = id.to_string();
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(service("Saved message"))?;
+        let stored = tx
+            .execute(
+                "INSERT OR REPLACE INTO cache(account,kind,folder,resource,data)
+                SELECT ?1,'letter',?2,?3,?4 WHERE NOT ?5 OR EXISTS
+                (SELECT 1 FROM thread_messages WHERE account=?1 AND folder=?2 AND remote=?3)",
+                params![owner, folder, message, data, indexed_only],
+            )
+            .map_err(service("Saved message"))?;
+        if stored != 0 {
+            let queued = tx
+                .execute(
+                    "DELETE FROM history_bodies WHERE account=? AND folder=? AND remote=?",
+                    params![owner, folder, message],
+                )
+                .map_err(service("Saved message"))?;
+            if queued > 0 {
+                tx.execute("UPDATE history_progress SET saved=saved+1 WHERE id=1", [])
+                    .map_err(service("Mail history progress"))?;
+            }
+            crate::calendar::mail_inbox::index_mail(&tx, id, folder, letter)?;
+            for (position, file) in letter.attachments.iter().enumerate() {
+                tx.execute("INSERT INTO letter_files(account,folder,resource,position,bytes) VALUES(?,?,?,?,?)",
+                    params![owner,folder,message,position as i64,&file.bytes]).map_err(service("Saved attachment"))?;
+            }
+        }
+        tx.commit().map_err(service("Saved message"))?;
+        self.remember_snippet(id, folder, message, &letter.body)
+    }
+
+    pub fn letter(&mut self, id: Uuid, folder: &str, message: &str) -> Result<Snapshot<Letter>> {
+        if let Some(value) = self.saved_letter(id, folder, message)? {
+            return Ok(Snapshot {
+                value,
+                warning: None,
+            });
+        }
+        let mut value = self.mailbox(id)?.read(folder, message)?;
+        let warning = self
+            .store_letter(id, folder, message, &mut value, false)
+            .err()
+            .map(|e| e.to_string());
+        Ok(Snapshot { value, warning })
+    }
+
+    /// Download missing bodies for a synced page on one authenticated connection.
+    /// Reading for offline storage does not change flags on the provider.
+    pub fn download_letters(&mut self, account: Uuid, folder: &str, ids: &[String]) -> Result<()> {
+        let missing = self.missing_letters(account, folder, ids)?;
+        if !missing.is_empty() {
+            let mut mailbox = self.mailbox(account)?;
+            for id in missing {
+                self.download_body(&mut *mailbox, account, folder, &id)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn missing_letters(
+        &self,
+        account: Uuid,
+        folder: &str,
+        ids: &[String],
+    ) -> Result<Vec<String>> {
+        let ids = serde_json::to_string(ids).map_err(service("Saved message"))?;
+        self.db.prepare_cached(
+            "SELECT j.value FROM json_each(?3) j JOIN thread_messages m ON m.account=?1 AND m.folder=?2 AND m.remote=j.value
+             WHERE NOT EXISTS(SELECT 1 FROM cache c WHERE c.account=?1 AND c.kind='letter' AND c.folder=?2 AND c.resource=j.value AND json_type(c.data,'$.html') IS NOT NULL)"
+        ).map_err(service("Saved message"))?.query_map(params![account.to_string(),folder,ids],|r|r.get(0)).map_err(service("Saved message"))?.collect::<rusqlite::Result<_>>().map_err(service("Saved message"))
+    }
+
+    pub(super) fn download_body(
+        &mut self,
+        mailbox: &mut dyn mail_core::Mailbox,
+        account: Uuid,
+        folder: &str,
+        id: &str,
+    ) -> Result<()> {
+        match mailbox.read(folder, id) {
+            Ok(mut letter) => self.store_letter(account, folder, id, &mut letter, true),
+            Err(MailError::StaleMailbox) => Ok(()),
+            Err(MailError::Service {
+                service: "Mail service",
+                message,
+            }) if message.starts_with("404 ") => Ok(()),
+            Err(MailError::Service {
+                service: "Exchange Server",
+                message,
+            }) if message == "ErrorItemNotFound" => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+
     pub fn change(
         &mut self,
         id: Uuid,
@@ -100,9 +378,48 @@ impl Engine {
         message: &str,
         change: Change<'_>,
     ) -> Result<()> {
+        let mut mailbox = self.mailbox(id)?;
+        self.change_with(mailbox.as_mut(), id, folder, message, change)
+    }
+
+    /// Apply changes in input order, opening one mailbox per account. Each result names
+    /// the original message so callers can retain failed selections after partial success.
+    pub fn change_messages<'a>(
+        &mut self,
+        requests: impl IntoIterator<Item = (MessageKey, Change<'a>)>,
+    ) -> Vec<(MessageKey, Result<()>)> {
+        let mut connections = std::collections::HashMap::new();
+        requests
+            .into_iter()
+            .map(|(key, action)| {
+                let connection = connections
+                    .entry(key.account)
+                    .or_insert_with(|| self.mailbox(key.account));
+                let result = match connection {
+                    Ok(mailbox) => self.change_with(
+                        mailbox.as_mut(),
+                        key.account,
+                        &key.folder,
+                        &key.id,
+                        action,
+                    ),
+                    Err(err) => Err(err.clone()),
+                };
+                (key, result)
+            })
+            .collect()
+    }
+    fn change_with(
+        &mut self,
+        mailbox: &mut dyn mail_core::Mailbox,
+        id: Uuid,
+        folder: &str,
+        message: &str,
+        change: Change<'_>,
+    ) -> Result<()> {
         let all_labels = matches!(change, Change::Permanent)
             && matches!(self.account(id)?.provider, mail_core::Provider::Gmail);
-        self.mailbox(id)?.change(folder, message, change)?;
+        mailbox.change(folder, message, change)?;
         // Keep cached pages and search results for this folder consistent with the server change.
         let account = id.to_string();
         let tx = self.db.transaction().map_err(service("Offline cache"))?;
@@ -139,7 +456,10 @@ impl Engine {
             .map_err(service("Offline cache"))?;
         }
         drop(stmt);
-        if matches!(change, Change::Permanent) {
+        if matches!(
+            change,
+            Change::Permanent | Change::Move(_) | Change::Trash | Change::Archive
+        ) {
             tx.execute(
                 "DELETE FROM cache WHERE account=? AND kind='letter' AND (folder=? OR ?4) AND resource=?3",
                 params![account, folder, message,all_labels],
@@ -164,5 +484,73 @@ impl Engine {
             }
         }
         tx.commit().map_err(service("Offline cache"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saved_mail_restores_binary_attachments_and_removed_messages_cannot_be_prefetched_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Engine::open_at(dir.path()).unwrap();
+        let a = mail_core::Account::new("one@example.org", mail_core::Provider::Gmail).unwrap();
+        db.db
+            .execute(
+                "INSERT INTO accounts VALUES(?,?,?)",
+                params![
+                    a.id.to_string(),
+                    a.email,
+                    serde_json::to_string(&a).unwrap()
+                ],
+            )
+            .unwrap();
+        let msg = mail_core::Summary {
+            id: "19".into(),
+            ..Default::default()
+        };
+        db.index_messages(a.id, "INBOX", &[msg], true).unwrap();
+        let mut letter = Letter {
+            body: "Hello".into(),
+            attachments: vec![mail_core::Attachment {
+                name: "sample.bin".into(),
+                bytes: vec![0, 255, 1, 128],
+            }],
+            ..Default::default()
+        };
+        db.store_letter(a.id, "INBOX", "19", &mut letter, true)
+            .unwrap();
+        let key = crate::threads::MessageKey {
+            account: a.id,
+            folder: "INBOX".into(),
+            id: "19".into(),
+        };
+        db.store_remote_image(&key, "https://example.org/logo", &[1, 2, 3])
+            .unwrap();
+        drop(db);
+        let mut db = Engine::open_at(dir.path()).unwrap();
+        assert_eq!(
+            db.saved_remote_images(&key).unwrap(),
+            [("https://example.org/logo".into(), vec![1, 2, 3])]
+        );
+        db.download_letters(a.id, "INBOX", &["19".into()]).unwrap();
+        let saved = db.letter(a.id, "INBOX", "19").unwrap();
+        assert!(saved.warning.is_none());
+        assert_eq!(
+            saved.value.attachments[0].bytes,
+            letter.attachments[0].bytes
+        );
+        db.index_messages(a.id, "INBOX", &[], true).unwrap();
+        db.store_letter(a.id, "INBOX", "19", &mut letter, true)
+            .unwrap();
+        assert!(db.saved_letter(a.id, "INBOX", "19").unwrap().is_none());
+        assert!(db.saved_remote_images(&key).unwrap().is_empty());
+        assert_eq!(
+            db.db
+                .query_row("SELECT count(*) FROM letter_files", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 }

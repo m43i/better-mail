@@ -183,3 +183,137 @@ fn grid_shortcuts_switch_periods_and_step_through_time() {
     assert_eq!(rt.state.calendar.period, Period::Day);
     frame(&mut rt);
 }
+
+fn press_key(rt: &mut Runtime<State>, key: Key, mods: Mods) {
+    rt.key(KeyEvent { key, mods });
+    frame(rt);
+}
+
+#[test]
+fn a_month_click_selects_the_day_for_the_panel_and_a_double_click_opens_it() {
+    let mut rt = runtime(1280., Period::Month);
+    let date = rt.state.calendar.date;
+    let other = if date.day() > 15 {
+        date - Days::new(3)
+    } else {
+        date + Days::new(3)
+    };
+    assert!(rt.find("calendar-day-panel").is_some());
+    click(&mut rt, &format!("day-{other}"));
+    assert_eq!(rt.state.calendar.date, other);
+    assert_eq!(rt.state.calendar.period, Period::Month);
+    let heading = other
+        .format_localized("%A, %-d %B", crate::i18n::calendar_locale())
+        .to_string();
+    let panel = rt.elements();
+    assert!(
+        panel
+            .iter()
+            .any(|e| e.key.as_deref() == Some("calendar-agenda")
+                && e.label.as_deref() == Some(heading.as_str())),
+        "the panel follows the selection"
+    );
+    // The panel closes from its own corner and comes back from the header.
+    click(&mut rt, "close-day-panel");
+    assert!(rt.find("calendar-day-panel").is_none());
+    click(&mut rt, "toggle-day-panel");
+    assert!(rt.find("calendar-day-panel").is_some());
+    let (x, y) = rt.find(&format!("day-{other}")).unwrap();
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+    }
+    frame(&mut rt);
+    assert_eq!(rt.state.calendar.period, Period::Day);
+}
+
+#[test]
+fn free_working_time_in_the_panel_blocks_focus_time_in_the_form() {
+    let mut state = State {
+        screen: crate::state::Screen::Calendar,
+        ..Default::default()
+    };
+    let later = Local::now().date_naive() + Days::new(9);
+    state.calendar.date = later;
+    state.calendar.period = Period::Month;
+    let mut rt = Runtime::new(state, crate::ui::view, (1280., 800.), Env::new(true, 1.));
+    frame(&mut rt);
+    click(&mut rt, "block-focus-540");
+    let form = rt.state.calendar.editor.as_ref().expect("form");
+    assert_eq!(form.title.text, crate::i18n::Label::FocusTime.get());
+    assert_eq!(
+        (form.start_time.text.as_str(), form.end_time.text.as_str()),
+        ("09:00", "18:00")
+    );
+    assert_eq!(form.start_date.text, later.to_string());
+}
+
+#[test]
+fn the_filter_narrows_every_view_to_matching_titles_and_places() {
+    let mut rt = runtime(1280., Period::Month);
+    let all = rt.state.calendar.shown(&rt.state.tags.book);
+    let (x, y) = rt.find("calendar-filter").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frame(&mut rt);
+    rt.key(KeyEvent {
+        key: Key::Text("studio".into()),
+        mods: Mods::default(),
+    });
+    frame(&mut rt);
+    assert_eq!(rt.state.calendar.filter.text, "studio");
+    assert_eq!(
+        rt.state.calendar.period,
+        Period::Month,
+        "typing isn't a shortcut"
+    );
+    let some = rt.state.calendar.shown(&rt.state.tags.book);
+    assert!(some > 0 && some < all, "{some} of {all}");
+    click(&mut rt, "clear-calendar-filter");
+    assert_eq!(rt.state.calendar.shown(&rt.state.tags.book), all);
+}
+
+#[test]
+fn the_new_appointment_form_is_a_dialog_over_the_calendar_with_keyboard_save_and_cancel() {
+    let mut rt = runtime(1280., Period::Month);
+    click(&mut rt, "new-event");
+    assert!(rt.find("event-dialog").is_some());
+    assert!(
+        rt.find("calendar-month").is_some(),
+        "the calendar stays behind it"
+    );
+    // Ctrl or Cmd+Return saves from any field; an empty title is refused in place.
+    press_key(
+        &mut rt,
+        Key::Enter,
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    assert_eq!(rt.state.notice, crate::i18n::Label::BadEvent.get());
+    assert!(rt.state.calendar.editor.is_some());
+    press_key(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.calendar.editor.is_none());
+    assert!(rt.find("event-dialog").is_none());
+    // An appointment in a month cell opens its details over the grid; a click outside closes them.
+    let (source, event) = rt
+        .state
+        .calendar
+        .events
+        .iter()
+        .find(|(_, e)| e.title == "Photo review")
+        .cloned()
+        .unwrap();
+    let day = event.when.days().0;
+    click(
+        &mut rt,
+        &format!("month-{}", super::views::event_key(source, &event, day)),
+    );
+    assert!(rt.find("event-details").is_some());
+    rt.pointer_down(4., 790.);
+    rt.pointer_up(4., 790.);
+    frame(&mut rt);
+    assert!(rt.state.calendar.detail.is_none());
+}

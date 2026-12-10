@@ -1,5 +1,5 @@
 //! A network-free HTML message reader. All ranges address UTF-8 bytes in the original Letter body.
-use crate::web_address;
+use crate::message_link;
 use mail_parser::{Message, PartType};
 use scraper::{ElementRef, Html};
 use serde::{Deserialize, Serialize};
@@ -225,7 +225,7 @@ impl Body {
             "strong" | "b" | "th" | "dt" => ctx.style.bold = true,
             "em" | "i" => ctx.style.italic = true,
             "code" | "kbd" | "samp" => ctx.style.code = true,
-            "a" => ctx.style.url = el.attr("href").and_then(web_address),
+            "a" => ctx.style.url = el.attr("href").and_then(message_link),
             "pre" => ctx.kind = BodyKind::Preformatted,
             "br" => {
                 if self.open.is_some() {
@@ -321,7 +321,7 @@ pub(crate) fn read(message: &Message<'_>) -> (String, Vec<BodySpan>, Vec<BodyBlo
         .filter_map(|link| {
             Some(BodySpan {
                 range: link.start()..link.end(),
-                url: Some(web_address(link.as_str())?),
+                url: Some(message_link(link.as_str())?),
                 ..Default::default()
             })
         })
@@ -397,7 +397,7 @@ pub(crate) fn with_link_destinations(text: &str, spans: &[BodySpan]) -> String {
         }
         result.push_str(&text[cursor..end]);
         if let Some(url) = &link.url
-            && web_address(&text[start..end]).as_ref() != Some(url)
+            && message_link(&text[start..end]).as_ref() != Some(url)
         {
             result.push_str(" <");
             result.push_str(url);

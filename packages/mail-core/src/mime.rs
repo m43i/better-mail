@@ -132,6 +132,9 @@ pub struct Letter {
     pub reply_to: String,
     pub message_id: Option<String>,
     pub date: String,
+    /// Original decoded HTML alternative. The reader interprets only supported presentation markup.
+    #[serde(default)]
+    pub html: Option<String>,
     pub body: String,
     #[serde(default)]
     pub spans: Vec<crate::BodySpan>,
@@ -159,11 +162,34 @@ fn addresses(value: Option<&Address<'_>>) -> String {
         .join(", ")
 }
 
+/// Inspect the MIME parts without rendering the message or copying attachments into a Letter.
+pub fn mime_has_attachment(raw: &[u8]) -> Result<bool> {
+    MessageParser::default()
+        .parse(raw)
+        .map(|message| {
+            message
+                .attachments()
+                .any(|part| !part.content_disposition().is_some_and(|d| d.is_inline()))
+        })
+        .ok_or_else(|| MailError::Invalid("Invalid MIME message.".into()))
+}
+
 pub fn summary_from_headers(bytes: &[u8]) -> Result<Summary> {
     let msg = MessageParser::default()
         .parse_headers(bytes)
         .ok_or_else(|| MailError::Invalid("Invalid message headers.".into()))?;
     Ok(Summary {
+        has_attachments: if msg.content_disposition().is_some_and(|d| d.is_attachment()) {
+            Some(true)
+        } else if msg
+            .content_type()
+            .is_none_or(|t| t.c_type.eq_ignore_ascii_case("text"))
+            && msg.attachment_name().is_none()
+        {
+            Some(false)
+        } else {
+            None
+        },
         internet_id: msg.message_id().map(String::from),
         thread_keys: msg
             .in_reply_to()
@@ -181,6 +207,16 @@ pub fn summary_from_headers(bytes: &[u8]) -> Result<Summary> {
     })
 }
 impl Letter {
+    /// A single author mailbox, independent of the display name and reply destination.
+    pub fn from_address(&self) -> Option<String> {
+        let mut mailboxes = self.from.parse::<Mailboxes>().ok()?.into_iter();
+        let address = mailboxes.next()?.email;
+        mailboxes
+            .next()
+            .is_none()
+            .then(|| address.to_string().to_lowercase())
+    }
+
     pub fn into_draft(self) -> Draft {
         let mut formatting = Vec::new();
         for span in self.spans {
@@ -216,6 +252,10 @@ impl Letter {
             .ok_or_else(|| MailError::Invalid("Invalid MIME message.".into()))?;
         let (body, spans, blocks) = crate::body::read(&msg);
         Ok(Self {
+            html: msg.html_part(0).and_then(|part| match &part.body {
+                mail_parser::PartType::Html(html) => Some(html.to_string()),
+                _ => None,
+            }),
             subject: msg.subject().unwrap_or_default().into(),
             from: addresses(msg.from()),
             reply_to: addresses(msg.reply_to().or(msg.from())),
@@ -235,10 +275,19 @@ impl Letter {
             inline_images: crate::InlineImage::for_message(&msg),
             attachments: msg
                 .attachments()
+                .chain(msg.parts.iter().enumerate().filter_map(|(id, part)| {
+                    (part.is_content_type("text", "calendar")
+                        && !msg.attachments.contains(&(id as u32)))
+                    .then_some(part)
+                }))
                 .map(|part| Attachment {
                     name: part
                         .attachment_name()
-                        .unwrap_or("attachment")
+                        .unwrap_or(if part.is_content_type("text", "calendar") {
+                            "invitation.ics"
+                        } else {
+                            "attachment"
+                        })
                         .rsplit(['/', '\\'])
                         .next()
                         .unwrap_or("attachment")

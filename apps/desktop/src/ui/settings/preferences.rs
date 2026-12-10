@@ -210,6 +210,19 @@ pub(super) fn general(s: &State, p: Palette) -> El {
     );
     page([
         language::view(s, p),
+        card(
+            p,
+            &MAIL,
+            L::DefaultMail.get(),
+            Some(L::DefaultMailHint.get()),
+            Some(icon_button(
+                p,
+                "set-default-mail",
+                L::SetDefaultMail,
+                &ARROW,
+                State::select_default_mail_app,
+            )),
+        ),
         switch_card(
             p,
             [press(
@@ -458,11 +471,81 @@ pub(super) fn notifications(s: &State, p: Palette) -> El {
             None,
             notify_preview
         ));
+        rows.push(setting!(
+            s,
+            p,
+            "settings-notify-attention",
+            ArrivalAttention,
+            Some(L::ArrivalAttentionHint),
+            None,
+            notify_attention
+        ));
     }
+    rows.push(setting!(
+        s,
+        p,
+        "settings-notify-badge",
+        UnreadBadge,
+        Some(L::UnreadBadgeHint),
+        None,
+        notify_badge
+    ));
     page([switch_card(p, rows)])
 }
 
 pub(super) fn privacy(s: &State, p: Palette) -> El {
+    let mut external = card(
+        p,
+        &IMAGE,
+        L::ExternalContent.get(),
+        Some(L::ImagePrivacy.get()),
+        None,
+    );
+    let mut listed = false;
+    for account in &s.accounts {
+        let id = account.id;
+        let Some(options) = s.preferences.mailboxes.get(&id.to_string()) else {
+            continue;
+        };
+        if options.allowed_image_senders.is_empty() {
+            continue;
+        }
+        if !listed {
+            external = external.child(label(L::AllowedImageSenders.get(), NAV_ON, p.ink));
+            listed = true;
+        }
+        let mut group = col()
+            .w_full()
+            .min_w(0.)
+            .gap(3.)
+            .child(label(&account.email, CAPTION, p.muted).wrap_anywhere());
+        for address in &options.allowed_image_senders {
+            let sender = address.clone();
+            let remove = icon_button(
+                p,
+                &format!("revoke-image-{id}-{address}"),
+                L::RevokeImagePermission,
+                &CLOSE,
+                move |s| s.set_sender_images(id, sender.clone(), false),
+            )
+            .label(format!("{} · {address}", L::RevokeImagePermission.get()));
+            group = group.child(
+                row()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(8.)
+                    .center_y()
+                    .child(
+                        label(address, NAV, p.ink)
+                            .grow(1.)
+                            .min_w(0.)
+                            .wrap_anywhere(),
+                    )
+                    .child(remove),
+            );
+        }
+        external = external.child(group);
+    }
     page([
         switch_card(
             p,
@@ -476,12 +559,6 @@ pub(super) fn privacy(s: &State, p: Palette) -> El {
                 confirm_external_links
             )],
         ),
-        card(
-            p,
-            &IMAGE,
-            L::ExternalContent.get(),
-            Some(L::ImagePrivacy.get()),
-            None,
-        ),
+        external,
     ])
 }

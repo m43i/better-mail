@@ -214,12 +214,8 @@ pub(super) fn view(s: &State, p: Palette, compact: bool) -> El {
     }
     let mut body = col().w_full().pb(16.).child(navigator(s, p));
     body = body.child(caption(p, L::Calendars, None));
-    let sources = std::iter::once((None, L::LocalCalendar.get())).chain(
-        s.accounts
-            .iter()
-            .filter(|a| mail_engine::has_calendar(&a.provider))
-            .map(|a| (Some(a.id), a.email.as_str())),
-    );
+    let sources = std::iter::once((None, L::LocalCalendar.get()))
+        .chain(s.accounts.iter().map(|a| (Some(a.id), a.email.as_str())));
     let mut calendars = col().w_full().px(10.).gap(1.);
     for (source, name) in sources {
         let visible = !c.preferences.hidden_sources.contains(&source);

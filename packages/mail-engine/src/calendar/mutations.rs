@@ -4,7 +4,13 @@ use mail_oauth::Cloud;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 pub fn writable_calendar(provider: &Provider) -> bool {
-    matches!(provider, Provider::Gmail | Provider::Exchange)
+    match provider {
+        Provider::Gmail | Provider::Exchange => true,
+        Provider::Imap { incoming, .. } => {
+            mail_caldav::Service::from_imap(&incoming.host).is_some()
+        }
+        Provider::ExchangeServer { .. } => false,
+    }
 }
 
 fn validated(event: &Appointment) -> Result<()> {
@@ -19,6 +25,23 @@ fn validated(event: &Appointment) -> Result<()> {
 impl Engine {
     fn calendar_writer(&mut self, account: Uuid) -> Result<Box<dyn CalendarWriter>> {
         let account = self.account(account)?;
+        if let Provider::Imap {
+            incoming, username, ..
+        } = &account.provider
+        {
+            let Credentials::Passwords {
+                incoming: password, ..
+            } = self.credentials(&account)?
+            else {
+                return Err(crate::mismatch());
+            };
+            return Ok(Box::new(super::caldav(
+                &incoming.host,
+                account.email.clone(),
+                username.clone(),
+                password,
+            )?));
+        }
         let cloud = match &account.provider {
             Provider::Gmail => Cloud::Google,
             Provider::Exchange => Cloud::Microsoft,

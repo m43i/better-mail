@@ -1,4 +1,6 @@
 //! Shared account model, mail operations and MIME handling for Better Mail clients.
+mod folders;
+pub use folders::FolderRole;
 mod snippet;
 pub use snippet::{message_snippet, mime_snippet};
 mod inline_image;
@@ -8,8 +10,11 @@ pub use body::{BodyBlock, BodyKind, BodySpan};
 pub mod search;
 pub use search::MailSearch;
 pub mod calendar;
+pub mod invitations;
+mod mailto;
+pub use mailto::message_link;
 mod mime;
-pub use mime::{Attachment, Draft, Letter, ReplyMode, summary_from_headers};
+pub use mime::{Attachment, Draft, Letter, ReplyMode, mime_has_attachment, summary_from_headers};
 pub use uuid::Uuid;
 mod signature;
 pub use signature::DraftSignature;
@@ -19,7 +24,7 @@ pub use draft_format::{DraftSpan, InlineStyle, parse_web_address, web_address};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-#[derive(Debug, Error)]
+#[derive(Clone, Debug, Error)]
 pub enum MailError {
     #[error("{0}")]
     Invalid(String),
@@ -123,6 +128,8 @@ impl Account {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Folder {
+    #[serde(default)]
+    pub role: FolderRole,
     pub id: String,
     pub name: String,
     pub inbox: bool,
@@ -224,6 +231,15 @@ pub trait Mailbox {
     fn discard_draft(&mut self, folder: &str, draft: &RemoteDraft) -> Result<()>;
     fn folders(&mut self) -> Result<Vec<Folder>>;
     fn list(&mut self, folder: &str, query: &str, cursor: Option<&str>) -> Result<Page>;
+    /// One page of the offline import. Its cursor is private to this operation.
+    fn history_page(
+        &mut self,
+        folder: &str,
+        cursor: Option<&str>,
+        _previous_head: Option<&str>,
+    ) -> Result<Page> {
+        self.list(folder, "", cursor)
+    }
     /// One server page. Implementations may narrow candidates on the server and verify fields locally.
     fn search(&mut self, folder: &str, search: &MailSearch, cursor: Option<&str>) -> Result<Page> {
         let mut page = self.list(folder, &search.text, cursor)?;

@@ -40,7 +40,8 @@ while (pending.length) {
     if (dep.dep_kinds.some(k => k.kind === null || k.kind === "build")) pending.push(dep.pkg);
   }
 }
-const external = [...visited].filter(id => !workspace.has(id)).map(id => packages.get(id)!);
+const vendored = new Set(["litehtml", "litehtml-sys"]);
+const external = [...visited].filter(id => !workspace.has(id) || vendored.has(packages.get(id)!.name)).map(id => packages.get(id)!);
 const rune = external.find(p => p.name === "rune");
 if (!rune) throw new Error("Cannot find Rune's embedded assets");
 const runeDir = dirname(rune.manifest_path);
@@ -64,6 +65,10 @@ function packageNotices(pkg: Package): Notice[] {
       }
     }
   }
+  if (pkg.name === "litehtml-sys") {
+    files.add("vendor/litehtml/LICENSE");
+    files.add("vendor/litehtml/src/gumbo/LICENSE");
+  }
   if (pkg.license_file) files.add(relative(dir, resolve(dir, pkg.license_file)));
   const notices = [...files].sort().map(file => readNotice(join(dir, file), file.split(sep).join("/")));
   if (pkg.source === rune!.source && dirname(dir) === join(runeRoot, "crates") && !notices.length) {
@@ -73,7 +78,8 @@ function packageNotices(pkg: Package): Notice[] {
 }
 
 function sourceUrl(pkg: Package): string {
-  if (pkg.source === "registry+https://github.com/rust-lang/crates.io-index") {
+  if (pkg.source === "registry+https://github.com/rust-lang/crates.io-index" ||
+      vendored.has(pkg.name)) {
     return `https://crates.io/crates/${pkg.name}/${pkg.version}`;
   }
   if (pkg.source === rune!.source) {

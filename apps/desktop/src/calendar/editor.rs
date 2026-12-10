@@ -179,7 +179,12 @@ impl EventForm {
                 .map(|t| t.to_utc())
         }
     }
-    fn appointment(&self) -> Option<Appointment> {
+    /// Whether the form writes a new appointment rather than editing one.
+    pub fn is_new(&self) -> bool {
+        self.original.is_none()
+    }
+    /// The time the form describes, before a title is required.
+    pub(super) fn preview(&self) -> Option<When> {
         let a: NaiveDate = self.start_date.text.trim().parse().ok()?;
         let b: NaiveDate = self.end_date.text.trim().parse().ok()?;
         let when = if self.all_day {
@@ -197,7 +202,11 @@ impl EventForm {
                 end: self.instant(b, &self.end_time.text, end)?,
             }
         };
-        (when.valid() && !self.title.text.trim().is_empty()).then(|| Appointment {
+        when.valid().then_some(when)
+    }
+    fn appointment(&self) -> Option<Appointment> {
+        let when = self.preview()?;
+        (!self.title.text.trim().is_empty()).then(|| Appointment {
             id: self.id.clone(),
             title: self.title.text.trim().into(),
             location: self.location.text.trim().into(),
@@ -241,6 +250,14 @@ impl EventForm {
             recurrence,
         })
     }
+}
+
+/// The date and time fields for a wall-clock moment.
+pub(super) fn wall_text(wall: NaiveDateTime) -> (TextEdit, TextEdit) {
+    (
+        TextEdit::new(wall.date().to_string()),
+        TextEdit::new(wall.format("%H:%M").to_string()),
+    )
 }
 
 pub(super) fn frequency_label(frequency: Option<Frequency>) -> L {

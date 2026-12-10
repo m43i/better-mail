@@ -5,10 +5,13 @@
   "workspaces": ["apps/*", "packages/*"],
   "scripts": {
     "build": "turbo run build",
+    "build:release": "turbo run build:release --filter=better-mail-desktop",
+    "bundle:macos": "bun scripts/bundle-macos.ts",
     "dev": "turbo run dev --filter=better-mail-desktop",
     "dev:desktop": "bun run dev",
     "test": "turbo run test --filter=better-mail-cargo",
     "test:tray": "bun run build && python3 scripts/test-tray.py",
+    "test:notifications": "python3 scripts/test-notifications.py",
     "test:delivery": "bash scripts/test-delivery.sh",
     "third-party": "bun scripts/third-party.ts",
     "third-party:check": "bun scripts/third-party.ts --check",

@@ -21,12 +21,12 @@ pub(super) fn controls(s: &State, p: Palette, account: &Account) -> El {
     ];
     let google = matches!(account.provider, Provider::Gmail);
     if !google && let Some(section) = s.sections.get(&id) {
-        destinations.extend(
-            section
-                .folders
-                .iter()
-                .map(|f| (DraftDestination::Folder(f.id.clone()), f.name.clone())),
-        );
+        destinations.extend(section.folders.iter().map(|f| {
+            (
+                DraftDestination::Folder(f.id.clone()),
+                crate::ui::folders::presentation(f).0.to_owned(),
+            )
+        }));
     }
     let deletes = [
         (DeleteBehavior::Trash, L::Trash),

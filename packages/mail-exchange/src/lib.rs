@@ -154,6 +154,55 @@ impl Exchange {
         })
     }
 }
+const SYSTEM_FOLDERS: &[(&str, mail_core::FolderRole)] = {
+    use mail_core::FolderRole::*;
+    &[
+        ("inbox", Inbox),
+        ("sentitems", Sent),
+        ("drafts", Drafts),
+        ("deleteditems", Trash),
+        ("junkemail", Spam),
+        ("outbox", Outbox),
+    ]
+};
+
+impl Exchange {
+    fn folder_roles(&self) -> Result<std::collections::HashMap<String, mail_core::FolderRole>> {
+        let roles = SYSTEM_FOLDERS
+            .iter()
+            .copied()
+            .chain([("archive", mail_core::FolderRole::Archive)]);
+        let requests: Vec<_> = roles.clone().map(|(name,_)| json!({"id":name,"method":"GET","url":format!("/me/mailFolders/{name}?$select=id")})).collect();
+        #[derive(Deserialize)]
+        struct Batch {
+            responses: Vec<Part>,
+        }
+        #[derive(Deserialize)]
+        struct Part {
+            id: String,
+            status: u16,
+            body: serde_json::Value,
+        }
+        let batch: Batch = execute(self.0.graph_batch()?.json(&json!({"requests":requests})))?
+            .json()
+            .map_err(service("Exchange folder roles"))?;
+        let mut result = std::collections::HashMap::new();
+        for part in batch.responses {
+            if part.status == 200
+                && let Some(id) = part.body["id"].as_str()
+                && let Some((_, role)) = roles.clone().find(|(name, _)| *name == part.id)
+            {
+                result.insert(id.to_owned(), role);
+            }
+        }
+        if !result.values().any(|r| *r == mail_core::FolderRole::Inbox) {
+            return Err(mail_core::MailError::Invalid(
+                "Exchange did not return its inbox folder.".into(),
+            ));
+        }
+        Ok(result)
+    }
+}
 impl Mailbox for Exchange {
     fn special_folder(&mut self, role: mail_core::SpecialFolder) -> Result<String> {
         let folder: Id = execute(
@@ -238,13 +287,7 @@ impl Mailbox for Exchange {
         Ok(())
     }
     fn folders(&mut self) -> Result<Vec<Folder>> {
-        let inbox: Id = execute(
-            self.0
-                .request(Method::GET, &["mailFolders", "inbox"])?
-                .query(&[("$select", "id")]),
-        )?
-        .json()
-        .map_err(service("Exchange inbox"))?;
+        let roles = self.folder_roles()?;
         let mut pending = VecDeque::from([(
             String::new(),
             self.0.request(Method::GET, &["mailFolders"])?,
@@ -269,8 +312,13 @@ impl Mailbox for Exchange {
                             .request(Method::GET, &["mailFolders", &folder.id, "childFolders"])?,
                     ));
                 }
+                let role = roles
+                    .get(&folder.id)
+                    .copied()
+                    .unwrap_or(mail_core::FolderRole::Custom);
                 result.push(Folder {
-                    inbox: folder.id == inbox.id,
+                    role,
+                    inbox: role == mail_core::FolderRole::Inbox,
                     id: folder.id,
                     name,
                 });

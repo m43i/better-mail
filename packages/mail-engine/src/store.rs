@@ -33,7 +33,57 @@ impl Engine {
                 .map_err(service("Account store"))?;
         }
         let db = Connection::open(path).map_err(service("Account store"))?;
-        db.execute_batch("PRAGMA foreign_keys=ON;
+        // WAL lets the reader and list views read while history downloads write. NORMAL
+        // syncing is durable across application crashes; only power loss can drop the last
+        // commits, which the next sync downloads again.
+        db.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))
+            .map_err(service("Account store"))?;
+        db.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")
+            .map_err(service("Account store"))?;
+        let version = |db: &Connection| {
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .map_err(service("Account store"))
+        };
+        if version(&db)? != 4 {
+            let tx =
+                rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
+                    .map_err(service("Account store"))?;
+            let current = version(&tx)?;
+            if !(0..=4).contains(&current) {
+                return Err(MailError::Invalid(
+                    "This mail store requires a newer version of Better Mail.".into(),
+                ));
+            }
+            if current == 0 {
+                Self::initialize(&tx)?;
+            }
+            if current < 2 {
+                // Older stores share the folder queue and keep their in-progress cursors.
+                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('history_folders') WHERE name='anchor')",[],|row|row.get::<_,bool>(0)).map_err(service("Mail history"))? {
+                    tx.execute_batch("ALTER TABLE history_folders ADD COLUMN anchor TEXT;
+                        ALTER TABLE history_folders ADD COLUMN scan_head TEXT;
+                        ALTER TABLE history_folders ADD COLUMN recheck INTEGER NOT NULL DEFAULT 0;").map_err(service("Mail history"))?;
+                }
+            }
+            if current < 3 {
+                tx.execute_batch("CREATE INDEX IF NOT EXISTS unread_by_mailbox ON thread_messages(account,folder,thread)
+                    WHERE json_extract(CAST(data AS TEXT),'$.read')=0;")
+                    .map_err(service("Unread inbox index"))?;
+                tx.pragma_update(None, "user_version", 3)
+                    .map_err(service("Account store"))?;
+            }
+            if current < 4 {
+                tx.execute_batch(crate::history::PROGRESS_SCHEMA)
+                    .map_err(service("Mail history progress"))?;
+                tx.pragma_update(None, "user_version", 4)
+                    .map_err(service("Account store"))?;
+            }
+            tx.commit().map_err(service("Account store"))?;
+        }
+        Ok(Self { db })
+    }
+    fn initialize(db: &Connection) -> Result<()> {
+        db.execute_batch("
             CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL COLLATE NOCASE UNIQUE, profile TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS calendar_versions(account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, version TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS appointments(id TEXT PRIMARY KEY,data BLOB NOT NULL);
@@ -54,6 +104,21 @@ impl Engine {
                 account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
                 kind TEXT NOT NULL, folder TEXT NOT NULL, resource TEXT NOT NULL, data BLOB NOT NULL,
                 UNIQUE(account,kind,folder,resource));
+            CREATE TABLE IF NOT EXISTS letter_files (
+                account TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'letter' CHECK(kind='letter'), folder TEXT NOT NULL,
+                resource TEXT NOT NULL, position INTEGER NOT NULL, bytes BLOB NOT NULL,
+                PRIMARY KEY(account,folder,resource,position),
+                FOREIGN KEY(account,kind,folder,resource) REFERENCES cache(account,kind,folder,resource) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS meeting_indexed_accounts (account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS meeting_requests (
+                account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, id TEXT NOT NULL,
+                sequence INTEGER NOT NULL, stamp TEXT NOT NULL, cancelled INTEGER NOT NULL, decision TEXT, sending INTEGER,
+                request BLOB NOT NULL, PRIMARY KEY(account,id));
+            CREATE TABLE IF NOT EXISTS remote_images (
+                account TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'letter' CHECK(kind='letter'), folder TEXT NOT NULL,
+                resource TEXT NOT NULL, url TEXT NOT NULL, bytes BLOB NOT NULL,
+                PRIMARY KEY(account,folder,resource,url),
+                FOREIGN KEY(account,kind,folder,resource) REFERENCES cache(account,kind,folder,resource) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS drafts (account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, id TEXT NOT NULL, subject TEXT NOT NULL, draft BLOB NOT NULL, PRIMARY KEY(account,id));").map_err(service("Account store"))?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS draft_activity (
             account TEXT NOT NULL, id TEXT NOT NULL, modified INTEGER NOT NULL, PRIMARY KEY(account,id),
@@ -69,8 +134,8 @@ impl Engine {
             .map_err(service("Contacts"))?;
         db.execute_batch(include_str!("threads.sql"))
             .map_err(service("Conversations"))?;
-        crate::rules::migrate(&db)?;
-        crate::tags::migrate(&db)?;
+        crate::rules::migrate(db)?;
+        crate::tags::migrate(db)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS filing_conditions(
             rule TEXT PRIMARY KEY REFERENCES filing_rules(id) ON DELETE CASCADE,
             groups_json TEXT NOT NULL,tag_only INTEGER NOT NULL);
@@ -79,7 +144,14 @@ impl Engine {
             CREATE TABLE IF NOT EXISTS pending_filing(account TEXT NOT NULL,folder TEXT NOT NULL,remote TEXT NOT NULL,initial_pile TEXT,
                 PRIMARY KEY(account,folder,remote), FOREIGN KEY(account,folder,remote) REFERENCES thread_messages(account,folder,remote) ON DELETE CASCADE);")
             .map_err(service("Filing rules"))?;
-        Ok(Self { db })
+        db.execute_batch(crate::contacts::recipients::SCHEMA)
+            .map_err(service("Recipient history"))?;
+        db.execute_batch("CREATE INDEX IF NOT EXISTS filed_threads ON threads(id) WHERE pile!='inbox'; CREATE INDEX IF NOT EXISTS folder_timeline ON thread_messages(account,folder,json_extract(data,'$.received_at_ms') DESC,remote); CREATE TABLE IF NOT EXISTS history_folders(account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, folder TEXT NOT NULL, cursor TEXT, done INTEGER NOT NULL DEFAULT 0, touched INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account,folder));").map_err(service("Mail history"))?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS history_bodies(account TEXT NOT NULL,folder TEXT NOT NULL,remote TEXT NOT NULL,touched INTEGER NOT NULL,
+            PRIMARY KEY(account,folder,remote), FOREIGN KEY(account,folder) REFERENCES history_folders(account,folder) ON DELETE CASCADE,
+            FOREIGN KEY(account,folder,remote) REFERENCES thread_messages(account,folder,remote) ON DELETE CASCADE);
+            CREATE INDEX IF NOT EXISTS history_body_retry ON history_bodies(touched);").map_err(service("Mail history"))?;
+        Ok(())
     }
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let mut stmt = self

@@ -1,0 +1,33 @@
+# litehtml
+
+Better Mail builds the sources from litehtml 0.2.6 (MIT, https://github.com/franzos/litehtml-rs). The local changes are in the pixbuf renderer and keep opening a message fast:
+
+- Containers on one thread share a font database, glyph cache and word-width cache instead of scanning system fonts and reshaping every word per document.
+- A clip mask is built once per clip stack, rectangular clips fill only their area, and `PixbufContainer::fill` paints an opaque page so the output needs no compositing pass.
+- Images draw into the box litehtml lays out (an `<img>` content box or a background tile after `background-size` and `background-position`), repeat per `background-repeat`, and follow rounded corners. Upstream drew decoded pixels at their natural size, which cropped any image scaled down by its markup.
+- `Document::container_mut` and `DocumentContainer::as_any_mut` let a caller grow the surface of a laid-out document instead of parsing it again.
+
+# litehtml
+
+[![crates.io](https://img.shields.io/crates/v/litehtml.svg)](https://crates.io/crates/litehtml)
+
+Safe Rust bindings for [litehtml](https://github.com/litehtml/litehtml) — a lightweight HTML/CSS rendering engine.
+
+## Features
+
+- **`vendored`** (default) — compile litehtml from bundled source
+- **`pixbuf`** — CPU-based pixel buffer rendering via `tiny-skia` and `cosmic-text`
+- **`html`** — encoding detection, sanitization, URI resolution, legacy attribute preprocessing
+- **`email`** — email-specific defaults on top of `html`
+
+## Quick start
+
+```rust
+use litehtml::html::prepare_html;
+
+let prepared = prepare_html(raw_bytes, None, None);
+// prepared.html — sanitized UTF-8 HTML
+// prepared.images — resolved data:/cid: images
+```
+
+See the [repository](https://github.com/franzos/litehtml-rs) for full documentation and examples.

@@ -126,14 +126,18 @@ fn preferences_controls_save_the_values_their_features_consume() {
     }
     press(&mut rt, "settings-notifications");
     assert!(rt.find("settings-notify-preview").is_none());
+    assert!(rt.find("settings-notify-attention").is_none());
+    press(&mut rt, "settings-notify-badge");
     press(&mut rt, "settings-notify");
     press(&mut rt, "settings-notify-preview");
+    press(&mut rt, "settings-notify-attention");
     press(&mut rt, "settings-privacy");
     press(&mut rt, "settings-confirm-links");
     press(&mut rt, "settings-close");
     let prefs = &rt.state.preferences;
     assert!(prefs.compact_list && prefs.reply_all_by_default && prefs.bcc_self);
     assert!(prefs.notify_new_mail && prefs.notify_preview);
+    assert!(!prefs.notify_badge && !prefs.notify_attention);
     assert!(
         !prefs.group_by_conversation
             && !prefs.show_snippets

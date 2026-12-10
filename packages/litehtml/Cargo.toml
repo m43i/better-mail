@@ -1,0 +1,31 @@
+[package]
+name = "litehtml"
+version = "0.2.6"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "litehtml 0.2.6 with layout caches shared across documents (see README)"
+repository = "https://github.com/franzos/litehtml-rs"
+
+[features]
+default = ["vendored"]
+vendored = ["litehtml-sys/vendored"]
+pixbuf = ["tiny-skia", "cosmic-text", "image"]
+html = ["encoding_rs", "base64"]
+email = ["html"]
+
+[dependencies]
+litehtml-sys = { path = "../litehtml-sys", version = "0.2.0", default-features = false }
+log = "0.4"
+tiny-skia = { version = "0.11", optional = true }
+cosmic-text = { version = "0.14", optional = true }
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "gif"] }
+encoding_rs = { version = "0.8", optional = true }
+base64 = { version = "0.22", optional = true }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[[test]]
+name = "images"
+required-features = ["pixbuf"]

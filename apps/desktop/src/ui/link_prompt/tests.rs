@@ -182,3 +182,19 @@ fn the_complete_address_and_actions_fit_a_small_window_with_a_long_url() {
     key(&mut rt, Key::Escape);
     assert!(rt.take_url_requests().is_empty());
 }
+
+#[test]
+fn an_email_link_in_a_received_newsletter_opens_an_editable_draft() {
+    let mut s = reader();
+    let uri = "mailto:desk+tips@example.org?subject=News";
+    s.reader.document = ui::html_mail::Document::parse(
+        &format!(r#"<p><a href="{uri}">Email the desk</a></p>"#),
+        &mut s.reader_images,
+    );
+    let mut rt = runtime(s);
+    click(&mut rt, uri, false);
+    assert_eq!(rt.state.composer.to.text, "desk+tips@example.org");
+    assert_eq!(rt.state.composer.subject.text, "News");
+    assert!(rt.state.draft_window.is_some());
+    assert!(rt.take_url_requests().is_empty());
+}

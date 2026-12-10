@@ -25,6 +25,7 @@ fn save(s: &mut State) {
         |s, ()| {
             s.calendar.editor = None;
             s.calendar.detail = None;
+            s.mirror_calendar_edit();
             s.reload_calendar();
         },
     );
@@ -106,14 +107,7 @@ pub(crate) fn view(s: &State, p: Palette, f: &EventForm) -> El {
             .w(78.),
         );
     }
-    let mut card = col()
-        .w_full()
-        .max_w(470.)
-        .padding(20.)
-        .gap(10.)
-        .radius(12.)
-        .border(1., p.line)
-        .fill(p.card);
+    let mut card = col().w_full().gap(10.);
     if s.calendar.detail.as_ref().is_some_and(|(source, e)| {
         source.is_none()
             && s.calendar
@@ -128,7 +122,11 @@ pub(crate) fn view(s: &State, p: Palette, f: &EventForm) -> El {
         .child(form_row(
             p,
             L::EventTitle.get(),
-            field!("event-title", "", title),
+            if f.is_new() {
+                field!("event-title", "", title).autofocus()
+            } else {
+                field!("event-title", "", title)
+            },
         ))
         .child(form_row(
             p,
@@ -245,17 +243,75 @@ pub(crate) fn view(s: &State, p: Palette, f: &EventForm) -> El {
             });
         card = card.child(form_row(p, L::EventNotes.get(), notes));
     }
+    let heading = if f.is_new() {
+        L::NewEvent
+    } else {
+        L::EditEvent
+    };
+    let mut footer = col().w_full().gap(10.);
     if !s.notice.is_empty() || s.busy.is_some() {
-        card = card.child(notice(s, p));
+        footer = footer.child(notice(s, p));
     }
-    card.child(
+    footer = footer.child(
         row()
             .gap(8.)
             .child(el().grow(1.))
-            .child(button(p, "cancel-event", L::Cancel, false, |s| {
-                s.calendar.editor = None;
-                s.notice.clear();
-            }))
-            .child(button(p, "save-event", L::Save, true, save)),
-    )
+            .child(button(p, "cancel-event", L::Cancel, false, cancel))
+            .child(button(p, "save-event", L::Save, true, save).default_button()),
+    );
+    col()
+        .key("event-dialog")
+        .role("dialog")
+        .label(heading.get())
+        .w_full()
+        .max_w(480.)
+        .min_h(0.)
+        .shrink()
+        .radius(14.)
+        .border(1., p.line)
+        .fill(p.card)
+        .shadow(10., 32., Color::BLACK.alpha(0.28))
+        .hit()
+        .modal(false, cancel)
+        .focus_return("calendar-view")
+        .on_key(
+            |s: &mut State, event: &rune::KeyEvent, _tx: &mut rune::Tx| {
+                if event.key == rune::Key::Enter && (event.mods.cmd || event.mods.ctrl) {
+                    save(s);
+                    return true;
+                }
+                false
+            },
+        )
+        .child(
+            row()
+                .w_full()
+                .px(20.)
+                .pt(16.)
+                .pb(6.)
+                .gap(8.)
+                .center_y()
+                .child(
+                    label(heading.get(), HEADING, p.ink)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(icon_button(
+                    p,
+                    "close-event-dialog",
+                    L::Cancel,
+                    &CLOSE,
+                    cancel,
+                )),
+        )
+        .child(scroll(card.px(20.).py(6.)).key("event-dialog-body"))
+        .child(footer.px(20.).pt(6.).pb(16.))
+}
+
+/// Closes the form; an edit returns to the appointment's details.
+fn cancel(s: &mut State) {
+    s.calendar.editor = None;
+    s.calendar.choosing_destination = None;
+    s.notice.clear();
 }

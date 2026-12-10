@@ -6,6 +6,8 @@ use mail_core::Uuid;
 use mail_engine::{CalendarPreferences, WeekStart};
 use rune::{Color, El, col, el, icon, row};
 
+glyph!(COPY_SUBSCRIPTION, "M8 8h12v13H8z M15 5V3H4v13h1");
+
 glyph!(TICK, "M4 12l5 5L20 6");
 
 fn toggle(
@@ -79,12 +81,8 @@ pub(super) fn view(s: &State, p: Palette, prefs: &CalendarPreferences) -> El {
             .w_full()
             .gap(5.)
             .child(label(L::VisibleCalendars.get(), CAPTION, p.muted));
-    let sources = std::iter::once((None, L::LocalCalendar.get())).chain(
-        s.accounts
-            .iter()
-            .filter(|a| mail_engine::has_calendar(&a.provider))
-            .map(|a| (Some(a.id), a.email.as_str())),
-    );
+    let sources = std::iter::once((None, L::LocalCalendar.get()))
+        .chain(s.accounts.iter().map(|a| (Some(a.id), a.email.as_str())));
     for (source, name) in sources {
         fields = fields.child(toggle(
             p,
@@ -165,6 +163,51 @@ pub(super) fn view(s: &State, p: Palette, prefs: &CalendarPreferences) -> El {
             prefs.full_day,
             |o| o.full_day = !o.full_day,
         ));
+    fields = fields.child(el().w_full().h(1.).fill(p.rule)).child(toggle(
+        p,
+        "calendar-native".into(),
+        L::NativeCalendar.get(),
+        None,
+        prefs.publish_to_desktop,
+        |o| o.publish_to_desktop = !o.publish_to_desktop,
+    ));
+    if prefs.publish_to_desktop {
+        fields = fields.child(label(L::NativeCalendarHint.get(), META, p.muted).wrap());
+        if let Some(address) = s.calendar.native.address.clone() {
+            fields = fields.child(
+                row()
+                    .gap(6.)
+                    .center_y()
+                    .child(
+                        button(
+                            p,
+                            "calendar-native-connect",
+                            L::NativeCalendarConnect,
+                            false,
+                            State::connect_desktop_calendar,
+                        )
+                        .disabled(s.calendar.native.registering),
+                    )
+                    .child(
+                        icon_button(
+                            p,
+                            "calendar-native-copy",
+                            L::CopyLink,
+                            &COPY_SUBSCRIPTION,
+                            |_| {},
+                        )
+                        .on_press(
+                            move |_: &mut State, tx: &mut rune::Tx| {
+                                tx.copy(address.clone());
+                            },
+                        ),
+                    ),
+            );
+        }
+        if let Some(warning) = &s.calendar.native.warning {
+            fields = fields.child(label(warning, META, p.muted).wrap_anywhere());
+        }
+    }
     let actions = row()
         .center_y()
         .gap(4.)
@@ -175,6 +218,7 @@ pub(super) fn view(s: &State, p: Palette, prefs: &CalendarPreferences) -> El {
             &REFRESH,
             |s| {
                 s.calendar.options = None;
+                s.mirror_calendar_edit();
                 s.reload_calendar();
             },
         ))
@@ -247,7 +291,12 @@ impl State {
                 let source_changed = s.calendar.preferences.hidden_sources != prefs.hidden_sources;
                 let range_changed = old_week_start != prefs.week_start
                     && matches!(s.calendar.period, Period::Week | Period::Month);
+                let changed = s.calendar.preferences.publish_to_desktop != prefs.publish_to_desktop;
+                s.calendar.native.connect_when_ready = changed && prefs.publish_to_desktop;
                 s.calendar.preferences = prefs;
+                if changed || (source_changed && s.calendar.preferences.publish_to_desktop) {
+                    s.sync_native_calendar(true);
+                }
                 s.calendar.options = None;
                 if range_changed || source_changed {
                     s.reload_calendar();
@@ -290,12 +339,15 @@ mod tests {
         click(&mut rt, &format!("calendar-visible-{account}"));
         click(&mut rt, "calendar-weekends");
         click(&mut rt, "calendar-full-day");
+        assert!(!rt.state.calendar.preferences.publish_to_desktop);
+        click(&mut rt, "calendar-native");
         click(&mut rt, "week-start-sunday");
         click(&mut rt, "save-calendar-options");
         let cal = &rt.state.calendar;
         assert!(cal.options.is_none());
         assert_eq!(cal.preferences.week_start, WeekStart::Sunday);
         assert!(cal.preferences.full_day);
+        assert!(cal.preferences.publish_to_desktop);
         assert!(cal.preferences.hidden_sources.contains(&Some(account)));
         assert!(
             cal.day_events(cal.date, &rt.state.tags.book)

@@ -406,7 +406,7 @@ mod tests {
         for (width, scale) in [(375., 1.25), (1180., 1.)] {
             let mut s = State::default();
             scenes::mailbox(&mut s);
-            s.selected = None;
+            s.clear_reader();
             let ids = [s.accounts[0].id, s.accounts[1].id];
             let mut rt = Runtime::new(s, ui::view, (width, 760.), Env::new(true, scale));
             rt.frame(0.);
@@ -445,7 +445,7 @@ mod tests {
     fn search_date_pickers_preserve_the_exclusive_end_and_commit_only_on_apply() {
         let mut s = State::default();
         scenes::mailbox(&mut s);
-        s.selected = None;
+        s.clear_reader();
         let mut rt = Runtime::new(s, ui::view, (375., 760.), Env::new(true, 1.));
         rt.frame(0.);
         click(&mut rt, "toggle-mail-filters");

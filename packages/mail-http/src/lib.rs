@@ -39,6 +39,14 @@ impl Api {
         drop(segments);
         Ok(self.client.request(method, url).bearer_auth(&self.token))
     }
+    /// Submit a Microsoft Graph batch at the API-version root, alongside the me resource.
+    pub fn graph_batch(&self) -> Result<RequestBuilder> {
+        let url = self
+            .base
+            .join("../$batch")
+            .map_err(service("Graph batch URL"))?;
+        Ok(self.client.post(url).bearer_auth(&self.token))
+    }
     /// Graph returns absolute next links. Bearer credentials may only travel back to this API.
     pub fn next(&self, cursor: &str) -> Result<RequestBuilder> {
         let next = Url::parse(cursor).map_err(service("Page link"))?;

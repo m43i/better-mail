@@ -16,3 +16,7 @@ CREATE TABLE IF NOT EXISTS screened_accounts(account TEXT PRIMARY KEY REFERENCES
     since INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sender_decisions(sender TEXT PRIMARY KEY COLLATE NOCASE,
     destination TEXT NOT NULL CHECK(destination IN ('inbox','feed','paper','out')));
+
+CREATE TRIGGER IF NOT EXISTS remove_local_body AFTER DELETE ON thread_messages BEGIN
+    DELETE FROM cache WHERE account=OLD.account AND kind='letter' AND folder=OLD.folder AND resource=OLD.remote;
+END;

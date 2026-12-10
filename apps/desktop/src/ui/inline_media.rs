@@ -6,7 +6,7 @@ use rune::{El, Pixels, SurfaceFit, el};
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ReaderImages(HashMap<String, Pixels>);
 
 impl ReaderImages {
@@ -46,7 +46,40 @@ impl ReaderImages {
         Self(images)
     }
 
-    fn element(&self, cid: &str, alt: &str) -> Option<El> {
+    pub(crate) fn restore(&mut self, saved: Vec<(String, Vec<u8>)>) {
+        let mut remaining = 12_000_000;
+        for (src, data) in saved {
+            if let Some(pixels) = preview(&data, &mut remaining) {
+                self.insert(src, pixels);
+            }
+        }
+    }
+    pub(super) fn insert(&mut self, key: String, pixels: Pixels) {
+        self.0.insert(key, pixels);
+    }
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub(super) fn get(&self, key: &str) -> Option<&Pixels> {
+        self.0.get(key)
+    }
+    pub(super) fn hosted(&self) -> impl Iterator<Item = (&String, &Pixels)> {
+        self.0.iter().filter(|(k, _)| k.starts_with("https://"))
+    }
+    pub(super) fn contains(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+    pub(crate) fn element(&self, cid: &str, alt: &str) -> Option<El> {
+        self.sized_element(cid, alt, None, None)
+    }
+
+    pub(super) fn sized_element(
+        &self,
+        cid: &str,
+        alt: &str,
+        width: Option<f32>,
+        height: Option<f32>,
+    ) -> Option<El> {
         let pixels = self.0.get(cid)?;
         let (w, h) = pixels.size();
         let ratio = w as f32 / h as f32;
@@ -54,14 +87,19 @@ impl ReaderImages {
             el().role("image")
                 .label(alt)
                 .w_full()
-                .max_w((w as f32).min(640.).min(320. * ratio))
+                .max_w(
+                    width
+                        .or_else(|| height.map(|h| h * ratio))
+                        .unwrap_or_else(|| (w as f32).min(640.).min(320. * ratio))
+                        .clamp(1., 1200.),
+                )
                 .aspect_ratio(ratio)
                 .pixels_fit(pixels, SurfaceFit::Fit),
         )
     }
 }
 
-fn preview(data: &[u8], pixels_left: &mut u64) -> Option<Pixels> {
+pub(super) fn preview(data: &[u8], pixels_left: &mut u64) -> Option<Pixels> {
     let format = image::guess_format(data).ok()?;
     if !matches!(
         format,

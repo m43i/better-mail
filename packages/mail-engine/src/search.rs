@@ -74,8 +74,19 @@ impl Engine {
             },
         );
         let mut snapshot = match live {
+            Ok(s)
+                if encoded.is_empty()
+                    && cursor.is_none()
+                    && s.warning.is_some()
+                    && self.has_local_messages(account, folder)? =>
+            {
+                return self.offline_page(account, folder, query, 0, s.warning.unwrap_or_default());
+            }
             Ok(s) => s,
-            Err(error) if !encoded.is_empty() && cursor.is_none() => {
+            Err(error)
+                if cursor.is_none()
+                    && (!encoded.is_empty() || self.has_local_messages(account, folder)?) =>
+            {
                 return self.offline_page(
                     account,
                     folder,
@@ -115,7 +126,16 @@ impl Engine {
             .sort_by_cached_key(|m| std::cmp::Reverse(m.timestamp_ms()));
         Ok(snapshot)
     }
-    fn offline_page(
+    fn has_local_messages(&self, account: Uuid, folder: &str) -> Result<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM thread_messages WHERE account=? AND folder=?)",
+                params![account.to_string(), folder],
+                |r| r.get(0),
+            )
+            .map_err(service("Saved folder"))
+    }
+    pub(super) fn offline_page(
         &self,
         account: Uuid,
         folder: &str,
@@ -123,6 +143,36 @@ impl Engine {
         start: usize,
         warning: String,
     ) -> Result<Snapshot<Page>> {
+        if query.encode().is_empty() {
+            let mut stmt=self.db.prepare_cached("SELECT data FROM thread_messages WHERE account=?1 AND folder=?2 ORDER BY json_extract(data,'$.received_at_ms') DESC,remote LIMIT ?3 OFFSET ?4").map_err(service("Saved folder"))?;
+            let mut rows = stmt
+                .query(params![
+                    account.to_string(),
+                    folder,
+                    (PAGE_SIZE + 1) as i64,
+                    i64::try_from(start).unwrap_or(i64::MAX)
+                ])
+                .map_err(service("Saved folder"))?;
+            let mut messages = vec![];
+            while let Some(row) = rows.next().map_err(service("Saved folder"))? {
+                messages.push(
+                    serde_json::from_slice(
+                        row.get_ref(0)
+                            .map_err(service("Saved folder"))?
+                            .as_bytes()
+                            .map_err(service("Saved folder"))?,
+                    )
+                    .map_err(service("Saved message"))?,
+                );
+            }
+            let next = (messages.len() > PAGE_SIZE)
+                .then(|| format!("{OFFLINE_CURSOR}{}", start.saturating_add(PAGE_SIZE)));
+            messages.truncate(PAGE_SIZE);
+            return Ok(Snapshot {
+                value: Page { messages, next },
+                warning: Some(warning),
+            });
+        }
         let matches = self.indexed_matches(account, folder, query, false)?;
         let end = start.saturating_add(PAGE_SIZE);
         let next = (end < matches.len()).then(|| format!("{OFFLINE_CURSOR}{end}"));
@@ -231,6 +281,13 @@ mod tests {
         };
         engine.db.execute("INSERT INTO cache(account,kind,folder,resource,data) VALUES(?,'letter','INBOX','0',?)",
             params![account.id.to_string(),serde_json::to_vec(&letter).unwrap()]).unwrap();
+        let mut reopened = Engine::open_at(dir.path()).unwrap();
+        let saved = reopened.letter(account.id, "INBOX", "0").unwrap();
+        assert_eq!(saved.value.body, "Winter forecast");
+        assert!(
+            saved.warning.is_none(),
+            "opening a saved body must not contact the provider"
+        );
         let mut legacy = messages[..2].to_vec();
         legacy[1].snippet = "Provider preview".into();
         engine

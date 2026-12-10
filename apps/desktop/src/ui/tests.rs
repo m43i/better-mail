@@ -1,6 +1,7 @@
 mod form_layout;
 mod reading_preferences;
 mod screening;
+mod selection;
 mod settings;
 mod tags;
 use super::*;
@@ -32,6 +33,57 @@ fn account_setup_should_expose_separate_smtp_credentials_on_request() {
     press(&mut rt, "same-password");
     assert!(!rt.state.login.same);
     assert!(rt.find("smtp-password").is_some());
+}
+#[test]
+fn connect_is_disabled_while_account_setup_is_in_progress_and_available_after_a_failure() {
+    use crate::i18n::Label;
+    let mut state = State::default();
+    crate::scenes::servers(&mut state);
+    let mut rt = runtime(state, 1180.);
+    let disabled = |rt: &Runtime<State>| {
+        rt.accessibility_tree()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(Label::Connect.get()))
+            .expect("connect action")
+            .1
+            .is_disabled()
+    };
+    assert!(!disabled(&rt));
+    rt.update(|s, _| s.busy = Some(Label::Working));
+    rt.frame(0.);
+    assert!(disabled(&rt));
+    rt.update(|s, _| {
+        s.busy = None;
+        s.notice = "Connection failed".into();
+    });
+    rt.frame(0.);
+    assert!(!disabled(&rt));
+}
+#[test]
+fn opening_a_message_answers_with_its_list_header_while_the_body_loads() {
+    let mut state = State::default();
+    crate::scenes::mailbox(&mut state);
+    let (item, _) = state.selected.take().expect("scene opens a message");
+    state.reader.pending = Some(std::sync::Arc::new(()));
+    state.reader.opening = Some(item.clone());
+    let rt = runtime(state, 1180.);
+    let shows = |text: &str| {
+        rt.accessibility_tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value().or(n.label()).is_some_and(|t| t.contains(text)))
+    };
+    assert!(shows(&item.subject), "subject of the opening message");
+    let sender = item
+        .from
+        .split('<')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('"');
+    assert!(shows(sender), "sender of the opening message");
+    assert!(!shows(crate::i18n::Label::Select.get()));
 }
 #[test]
 fn replying_should_address_the_sender_and_preserve_the_account() {
@@ -535,4 +587,172 @@ fn hosted_provider_cards_accept_custom_addresses_and_bridge_requires_detection()
     assert!(incoming.endpoint.starttls && outgoing.endpoint.starttls);
     rt.state.login.outgoing = rune::TextEdit::new("smtp.example.org");
     assert!(rt.state.login.values().is_err());
+}
+
+#[test]
+fn html_mail_should_render_its_embedded_image_and_offer_to_load_hosted_images() {
+    let mut state = State::default();
+    crate::scenes::html_mail(&mut state);
+    let rt = runtime(state, 1180.);
+    assert!(rt.find("html-message").is_some());
+    assert!(rt.find("load-mail-images").is_some());
+    assert!(
+        rt.accessibility_tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Six ink swatches"))
+    );
+}
+
+#[test]
+fn image_choices_fit_the_reader_and_identify_the_sender_on_small_windows() {
+    let address = "news-and-announcements+weekly@notifications.example.org";
+    for width in [375., 1440.] {
+        let mut state = State::default();
+        crate::scenes::html_mail(&mut state);
+        state.selected.as_mut().unwrap().1.from = format!("News <{address}>");
+        let rt = runtime(state, width);
+        let bounds = |key| {
+            rt.presented(key)
+                .unwrap_or_else(|| panic!("{key} at {width}"))
+                .0
+        };
+        let [x, y, w, h] = bounds("mail-image-banner");
+        let [ax, ay, aw, ah] = bounds("sender-image-permission");
+        let [lx, ly, lw, lh] = bounds("load-mail-images");
+        let [sx, sy, sw, sh] = bounds("image-sender-address");
+        assert!(sx >= x && sx + sw <= x + w + 1.);
+        assert!(ax >= x && ax + aw <= lx && lx + lw <= x + w + 1.);
+        assert!((ly - ay).abs() <= 1. && ly + lh <= y + h + 1. && ah >= 28.);
+        if width < 400. {
+            assert!(sy + sh <= ay);
+        } else {
+            assert!(sx + sw <= ax + 1.);
+        }
+    }
+}
+
+#[test]
+fn sender_image_permission_is_scoped_to_the_account_and_can_be_revoked_from_privacy() {
+    let mut state = State::default();
+    crate::scenes::html_mail(&mut state);
+    let account = state.selected_key.as_ref().unwrap().account;
+    let other = state.accounts.iter().find(|a| a.id != account).unwrap().id;
+    let mut rt = runtime(state, 1180.);
+    press(&mut rt, "load-mail-images");
+    assert!(!rt.state.sender_images_allowed());
+    press(&mut rt, "sender-image-permission");
+    assert!(rt.state.sender_images_allowed());
+    assert!(rt.find("sender-image-permission").is_none());
+    rt.update(|s, _| {
+        s.selected_key.as_mut().unwrap().account = other;
+        assert!(!s.sender_images_allowed());
+        s.selected_key.as_mut().unwrap().account = account;
+        let letter = &mut s.selected.as_mut().unwrap().1;
+        letter.from = "avery@example.org <other@example.org>".into();
+        letter.reply_to = "avery@example.org".into();
+        assert!(!s.sender_images_allowed());
+        s.selected.as_mut().unwrap().1.from = "avery@example.org, other@example.org".into();
+        assert!(s.image_sender().is_none());
+        s.selected.as_mut().unwrap().1.from = "Changed name <Avery@EXAMPLE.ORG>".into();
+        assert!(s.sender_images_allowed());
+    });
+    press(&mut rt, "open-settings");
+    press(&mut rt, "settings-privacy");
+    press(
+        &mut rt,
+        &format!("revoke-image-{account}-avery@example.org"),
+    );
+    assert!(!rt.state.sender_images_allowed());
+    press(&mut rt, "settings-close");
+    assert!(rt.find("sender-image-permission").is_some());
+}
+
+#[test]
+fn the_calendar_inbox_offers_three_responses_and_returns_to_the_calendar() {
+    for width in [390., 1180.] {
+        let mut state = State::default();
+        crate::calendar::invites::scene(&mut state);
+        let account = state.accounts[0].id;
+        let mut rt = runtime(state, width);
+        for answer in ["accept", "maybe", "decline"] {
+            assert!(
+                rt.find(&format!("invite-{account}-studio-review-{answer}"))
+                    .is_some()
+            );
+        }
+        press(&mut rt, "close-invitations");
+        assert!(rt.find("calendar-inbox-dialog").is_none());
+        press(&mut rt, "calendar-inbox");
+        assert!(rt.find("calendar-inbox-dialog").is_some());
+    }
+}
+
+#[test]
+fn newsletter_logo_and_lists_fit_the_centered_content_column() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let png = rune::Pixels::new();
+    png.set(300, 75, vec![255; 300 * 75 * 4]);
+    s.reader_images.insert("logo".into(), png);
+    let source = r#"<table style="width:100%;max-width:320px;margin:0 auto"><tr><td>
+        <a href="https://example.org"><img src="cid:logo" alt="Newsletter logo" height="24"></a>
+        <ul><li>This list item has enough text to wrap across several lines in the newsletter column without overflowing the pane.</li></ul></td></tr></table>"#;
+    s.reader.document = super::html_mail::Document::parse(source, &mut s.reader_images);
+    let rt = runtime(s, 1440.);
+    let tree = rt.accessibility_tree();
+    let bounds = |label: &str| {
+        tree.nodes
+            .iter()
+            .find(|(_, n)| {
+                n.label()
+                    .or(n.value())
+                    .is_some_and(|text| text.starts_with(label))
+            })
+            .and_then(|(_, n)| n.bounds())
+            .expect(label)
+    };
+    let logo = bounds("Newsletter logo");
+    let list = bounds("This list item");
+    let ([x, _, w, _], _) = rt.presented("html-message").unwrap();
+    let left = f64::from(x + (w - 320.) / 2.);
+    assert!(
+        (logo.width() - 96.).abs() <= 1. && (logo.height() - 24.).abs() <= 1.,
+        "logo {logo:?}"
+    );
+    assert!(
+        (logo.x0 - left).abs() <= 2.,
+        "logo {logo:?} content starts at {left}"
+    );
+    assert!(
+        list.x1 <= left + 321. && list.height() > 25.,
+        "list {list:?}"
+    );
+}
+
+#[test]
+fn newsletter_columns_reflow_and_inline_product_names_stay_in_the_sentence() {
+    let source = r#"<style>@media only screen and (min-width:480px) {
+        .logo {width:140px !important} .nav {width:180px !important}
+    }</style><div><div class="logo" style="display:inline-block;width:100%">Our journal</div>
+    <div class="nav" style="display:inline-block;width:100%">Latest stories</div></div>
+    <p>Discover <span style="font-size:14px">our winter issue</span> here.</p>"#;
+    for (width, same_line) in [(1440., true), (390., false)] {
+        let mut s = State::default();
+        crate::scenes::mailbox(&mut s);
+        s.reader.document = super::html_mail::Document::parse(source, &mut s.reader_images);
+        let rt = runtime(s, width);
+        let tree = rt.accessibility_tree();
+        let bounds = |label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(label) || n.value() == Some(label))
+                .and_then(|(_, n)| n.bounds())
+                .expect(label)
+        };
+        let logo = bounds("Our journal");
+        let nav = bounds("Latest stories");
+        assert_eq!((logo.y0 - nav.y0).abs() < 2., same_line);
+        assert!(bounds("Discover our winter issue here.").width() > 0.);
+    }
 }

@@ -16,7 +16,7 @@ pub enum ContactPage {
 
 #[derive(Default)]
 pub struct Directory {
-    pub people: Vec<Contact>,
+    pub people: mail_engine::contacts::ContactDirectory,
     pub query: TextEdit,
     pub selected: Option<String>,
     pub page: ContactPage,
@@ -80,6 +80,7 @@ impl State {
             return;
         }
         self.screen = Screen::Contacts;
+        self.reload_book();
         self.contacts.limit = mail_core::PAGE_SIZE;
         self.notice.clear();
         self.reload_contacts();
@@ -93,7 +94,7 @@ impl State {
         let revision = self.contacts.revision;
         self.contacts.loading = true;
         std::thread::spawn(move || {
-            let result = mail_engine::Engine::open().and_then(|e| e.contacts());
+            let result = mail_engine::Engine::open().and_then(|e| e.contact_directory());
             handle.update(move |s, _| {
                 if revision != s.contacts.revision {
                     return;
@@ -146,7 +147,7 @@ impl State {
         } else {
             self.run(
                 Label::Working,
-                |e| e.contacts(),
+                |e| e.contact_directory(),
                 move |s, people| {
                     s.contacts.people = people;
                     open(s);
@@ -217,7 +218,7 @@ impl State {
             Label::Working,
             move |e| {
                 let id = e.save_contact(id, &name, &email)?;
-                Ok((id, e.contacts()?))
+                Ok((id, e.contact_directory()?))
             },
             |s, (id, people)| {
                 let selected = people
@@ -243,7 +244,7 @@ impl State {
             Label::Working,
             move |e| {
                 e.remove_contact(id)?;
-                e.contacts()
+                e.contact_directory()
             },
             |s, people| {
                 s.contacts.people = people;

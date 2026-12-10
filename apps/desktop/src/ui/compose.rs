@@ -2,6 +2,7 @@ mod headers;
 mod recipients;
 use super::components::*;
 use crate::{
+    forms::Composer,
     i18n::Label as L,
     state::{ComposeSize, DraftWindow, State},
 };
@@ -12,6 +13,17 @@ static SEND_MAIL: Icon = Icon {
     view: 24.,
     body: r#"<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="m3 4 18 8-18 8 3-8-3-8Zm3 8h15"/>"#,
 };
+fn draft_title(composer: &Composer) -> &str {
+    let subject = composer.subject.text.trim();
+    if !subject.is_empty() {
+        subject
+    } else if composer.reply_id.is_some() {
+        L::Reply.get()
+    } else {
+        L::NewMessage.get()
+    }
+}
+
 pub fn compose(
     s: &State,
     p: Palette,
@@ -48,13 +60,7 @@ pub fn compose(
             (height - dock_height - 16.).clamp(0., 510.),
         ),
     };
-    let title = if minimized && !s.composer.subject.text.is_empty() {
-        &s.composer.subject.text
-    } else if s.composer.reply_id.is_some() {
-        L::Reply.get()
-    } else {
-        L::NewMessage.get()
-    };
+    let title = draft_title(&s.composer);
     let title_action = if minimized { L::Restore } else { L::Minimize };
     let mut bar = row()
         .key("composer-titlebar")
@@ -125,7 +131,7 @@ pub fn compose(
     let mut card = col()
         .key("compose-window")
         .role("dialog")
-        .label(L::NewMessage.get())
+        .label(title)
         .size(w, h)
         .radius(10.)
         .clip_rounded(10.)
@@ -429,11 +435,7 @@ pub(super) fn dock(s: &State, p: Palette, [width, height]: [f32; 2]) -> Option<E
     let mut tabs = row().w(total).gap(4.);
     for (window, composer) in &s.parked_drafts {
         let (account, id) = (window.account, window.id);
-        let title = if composer.subject.text.is_empty() {
-            L::NewMessage.get()
-        } else {
-            &composer.subject.text
-        };
+        let title = draft_title(composer);
         tabs = tabs.child(
             press(
                 row()

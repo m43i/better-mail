@@ -43,6 +43,7 @@ impl State {
             .count()
     }
     pub fn all_inboxes(&mut self) {
+        self.selection.clear();
         self.collection = Default::default();
         self.stop_triage();
         self.pile = Default::default();
@@ -50,7 +51,7 @@ impl State {
         self.screen = Screen::Mail;
         self.unified = true;
         self.timeline_limit = mail_core::PAGE_SIZE;
-        self.selected = None;
+        self.clear_reader();
         self.show_folders = false;
         self.query.clear();
         self.filters = Default::default();
@@ -59,7 +60,6 @@ impl State {
         if self.active.is_none() {
             self.active = self.accounts.first().map(|a| a.id);
         }
-        self.reload_contacts();
         self.refresh_inboxes(false);
     }
     pub fn refresh_inboxes(&mut self, idle: bool) {
@@ -114,6 +114,7 @@ impl State {
         } else {
             None
         };
+        let downloads = self.downloads.clone();
         let request = Uuid::new_v4();
         let joins_batch = group.loading.replace(request).is_none();
         if joins_batch {
@@ -123,6 +124,7 @@ impl State {
             self.sync_batch += 1;
         }
         let group = self.sections.entry(id).or_default();
+        let show_saved = !more && group.page.messages.is_empty();
         let query = self.query.clone();
         let seed = self.preferences.notify_new_mail && check.is_none() && !more && query.is_empty();
         let started = chrono::Utc::now().timestamp_millis();
@@ -134,10 +136,29 @@ impl State {
         std::thread::spawn(move || {
             let result = (|| -> Result<_> {
                 let mut e = Engine::open()?;
+                if show_saved && let Ok(Some((folders, inbox, page))) = e.saved_inbox(id, &query) {
+                    handle.update(move |s, _| {
+                        if s.sections
+                            .get(&id)
+                            .is_some_and(|g| g.loading == Some(request))
+                        {
+                            s.apply_folder_list(id, folders);
+                            if let Some(g) = s.sections.get_mut(&id) {
+                                g.inbox = inbox;
+                                g.page = page;
+                            }
+                            s.reload_book();
+                        }
+                    });
+                }
                 let (folders, inbox) = if let Some(known) = known {
                     known
                 } else {
-                    let mut folders = e.folders(id)?.value;
+                    let discovered = e.folders(id)?;
+                    if discovered.warning.is_none() {
+                        downloads.discover(&mut e, id, &discovered.value, handle.clone())?;
+                    }
+                    let mut folders = discovered.value;
                     folders.sort_by_cached_key(|f| (!f.inbox, f.name.to_lowercase()));
                     let inbox = folders
                         .iter()
@@ -151,7 +172,7 @@ impl State {
                         .clone();
                     (folders, inbox)
                 };
-                let page = e.messages(id, &inbox, &query, cursor.as_deref())?;
+                let page = downloads.page(&mut e, id, &inbox, &query, cursor.as_deref())?;
                 Ok((folders, inbox, page))
             })();
             if let Some(check) = check
@@ -173,6 +194,9 @@ impl State {
                             s.notifications.seed(id, &inbox, started, &snapshot.value);
                         }
                         group.folders = folders;
+                        if snapshot.warning.is_none() && !more && s.query.is_empty() {
+                            s.edits.refreshed(id, &inbox);
+                        }
                         group.inbox = inbox;
                         if snapshot.warning.is_none() {
                             s.last_synced = Some(chrono::Local::now());
@@ -210,7 +234,7 @@ impl State {
     }
     pub fn focus_account(&mut self, id: Uuid) {
         if self.active != Some(id) {
-            self.selected = None;
+            self.clear_reader();
         }
         self.active = Some(id);
         if let Some(group) = self.sections.get(&id) {

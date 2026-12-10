@@ -21,6 +21,7 @@ pub struct CollectionPage {
 
 impl State {
     pub fn open_collection(&mut self, role: SpecialFolder) {
+        self.selection.clear();
         self.stop_triage();
         self.screen = Screen::Mail;
         self.unified = false;
@@ -29,8 +30,7 @@ impl State {
             role: Some(role),
             ..Default::default()
         };
-        self.selected = None;
-        self.selected_key = None;
+        self.clear_reader();
         self.filters = Default::default();
         self.search = Default::default();
         self.query.clear();
@@ -56,6 +56,7 @@ impl State {
             } else {
                 None
             };
+            let downloads = self.downloads.clone();
             let request = Uuid::new_v4();
             group.loading = Some(request);
             let handle = handle.clone();
@@ -81,7 +82,8 @@ impl State {
                         Some(folder) => folder,
                         None => e.special_folder(id, role)?,
                     };
-                    let mut page = e.messages(id, &folder, &query, cursor.as_deref())?;
+                    let mut page =
+                        downloads.page(&mut e, id, &folder, &query, cursor.as_deref())?;
                     if role == SpecialFolder::Drafts {
                         let known = e.known_draft_messages(id, &folder)?;
                         page.value.messages.retain(|m| !known.contains(&m.id));
@@ -101,6 +103,9 @@ impl State {
                     match result {
                         Err(e) => g.warning = e.to_string(),
                         Ok((folder, snapshot)) => {
+                            if snapshot.warning.is_none() && !more && query.is_empty() {
+                                s.edits.refreshed(id, &folder);
+                            }
                             g.warning = snapshot.warning.unwrap_or_default();
                             g.folder = folder;
                             g.paged = more;
@@ -118,6 +123,7 @@ impl State {
                             } else {
                                 g.page = snapshot.value;
                             }
+                            s.reload_book();
                         }
                     }
                 });
