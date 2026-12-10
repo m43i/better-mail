@@ -1,0 +1,13 @@
+[package]
+name = "mail-caldav"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mail-core.workspace = true
+reqwest.workspace = true
+url.workspace = true
+roxmltree = "0.21"
+icalendar = { version = "0.17", features = ["chrono-tz"] }
+chrono = "0.4"
+iso8601 = "0.6"

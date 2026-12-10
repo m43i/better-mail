@@ -1,0 +1,11 @@
+[package]
+name = "mail-discovery"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mail-core.workspace = true
+lettre.workspace = true
+reqwest.workspace = true
+roxmltree = "0.21"
+hickory-resolver = "0.24.4"

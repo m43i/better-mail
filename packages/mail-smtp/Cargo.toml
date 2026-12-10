@@ -1,0 +1,8 @@
+[package]
+name = "mail-smtp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mail-core.workspace = true
+lettre = { workspace = true, features = ["smtp-transport", "native-tls"] }

@@ -1,0 +1,961 @@
+use super::components::*;
+use super::threads::*;
+use crate::{
+    i18n::Label as L,
+    state::{Action, Screen, State},
+};
+use mail_core::{Draft, ReplyMode, SpecialFolder};
+use mail_engine::threads::{MessageKey, Pile, ThreadEdit};
+use rune::{Color, El, TextStyle, col, el, icon, row};
+glyph!(SENT_FOLDER, "M3 11 21 3l-6 18-3-7-9-3z M12 14l9-11");
+glyph!(BOLT, "M13 3 5 14h6l-1 7 8-11h-6z");
+
+pub fn workspace(s: &State, p: Palette, width: f32) -> El {
+    let mut panes = row().w_full().grow(1.).min_h(0.);
+    let compact = width < 870.;
+    let show_folders = !compact || s.show_folders;
+    if show_folders {
+        panes = panes.child(sidebar(s, p.sidebar(), compact));
+    }
+    let reading = s.selected.is_some() || s.triage.is_some();
+    if !compact || (!show_folders && !reading) {
+        panes = panes.child(message_list(s, p, compact));
+    }
+    if !compact || (!show_folders && reading) {
+        panes = panes.child(reader(s, p, compact));
+    }
+    let mut root = col()
+        .key("mail-shell")
+        .grow(1.)
+        .min_w(0.)
+        .h_full()
+        .fill(p.bg)
+        .child(panes)
+        .children(compact.then(|| super::sync_status::bar(s, p)));
+    if s.busy.is_some() || !s.notice.is_empty() {
+        root = root.child(
+            row()
+                .w_full()
+                .px(12.)
+                .py(8.)
+                .border_sides([1., 0., 0., 0.], p.rule)
+                .child(notice(s, p)),
+        );
+    }
+    row().w_full().h_full().child(root).child(rail(s, p))
+}
+pub(super) fn rail(s: &State, p: Palette) -> El {
+    let p = p.sidebar();
+    let mut rail = col()
+        .key("context-rail")
+        .w(56.)
+        .h_full()
+        .pt((HEADER_H - 36.) / 2.)
+        .pb(10.)
+        .gap(6.)
+        .center_y()
+        .fill(p.rail)
+        .border_sides([0., 0., 0., 1.], p.rule);
+    for (key, name, glyph, destination) in [
+        ("context-mail", L::Mail, &MAIL, Screen::Mail),
+        ("context-calendar", L::Calendar, &CALENDAR, Screen::Calendar),
+        ("context-contacts", L::Contacts, &PEOPLE, Screen::Contacts),
+    ] {
+        let active = s.screen == destination
+            || (destination == Screen::Mail && s.screen == Screen::Organize);
+        let tile = row()
+            .size(36., 36.)
+            .radius(9.)
+            .center()
+            .fill(if active {
+                p.selected
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(if active { p.selected } else { p.hover })
+            .press(p.line)
+            .child(icon(glyph, 19.).color(if active { p.accent } else { p.muted }));
+        rail = rail.child(
+            press(tile, key, name.get(), move |s| match destination {
+                Screen::Calendar => s.visit_calendar(s.calendar.date, s.calendar.period),
+                Screen::Contacts => s.visit_contacts(),
+                _ => s.screen = Screen::Mail,
+            })
+            .help(name.get()),
+        );
+    }
+    rail.child(el().grow(1.)).child(super::settings::gear(p))
+}
+/// Sidebar rows share one grid: 8pt pane inset, 10pt row inset, a 16pt icon column and a
+/// 10pt gutter, so every label in the sidebar starts at the same x.
+const ROW_INSET: f32 = 10.;
+const ICON_COL: f32 = 16.;
+const GUTTER: f32 = 10.;
+const TEXT_X: f32 = ROW_INSET + ICON_COL + GUTTER;
+fn nav_row(p: Palette, glyph: &'static rune::Icon, name: &str, active: bool, count: usize) -> El {
+    let mut line = row()
+        .w_full()
+        .h(32.)
+        .px(ROW_INSET)
+        .gap(GUTTER)
+        .radius(7.)
+        .center_y()
+        .fill(if active {
+            p.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if active { p.selected } else { p.hover })
+        .child(
+            row()
+                .w(ICON_COL)
+                .center()
+                .child(icon(glyph, 16.).color(if active { p.accent } else { p.muted })),
+        )
+        .child(
+            label(
+                name,
+                if active { NAV_ON } else { NAV },
+                if active {
+                    p.sidebar_selected_text
+                } else {
+                    p.ink
+                },
+            )
+            .truncate()
+            .grow(1.)
+            .shrink(),
+        );
+    if count > 0 {
+        line = line.child(
+            row()
+                .min_w(22.)
+                .h(18.)
+                .px(5.)
+                .center()
+                .radius(9.)
+                .fill(p.unread)
+                .child(label(count.to_string(), FIGURE, p.ink)),
+        );
+    }
+    line
+}
+fn sidebar(s: &State, p: Palette, compact: bool) -> El {
+    let mut accounts = col().key("accounts").gap(1.).px(8.).pb(12.);
+    for a in &s.accounts {
+        let id = a.id;
+        let expanded = s.expanded_accounts.contains(&id);
+        accounts = accounts.child(press(
+            row()
+                .w_full()
+                .h(32.)
+                .px(ROW_INSET)
+                .gap(GUTTER)
+                .radius(7.)
+                .center_y()
+                .hover(p.hover)
+                .child(row().w(ICON_COL).center().child(dot(account_tint(id), 8.)))
+                .child(label(&a.email, NAV, p.ink).truncate().grow(1.).shrink())
+                .child(icon(if expanded { &DOWN } else { &ARROW }, 13.).color(p.faint)),
+            format!("folders-{id}"),
+            &a.email,
+            move |s| {
+                if expanded {
+                    s.expanded_accounts.remove(&id);
+                } else {
+                    s.expanded_accounts.insert(id);
+                }
+            },
+        ));
+        if !expanded {
+            continue;
+        }
+        let mut folders = col().gap(1.);
+        if let Some(section) = s.sections.get(&id) {
+            for f in &section.folders {
+                let folder = f.id.clone();
+                let active = s.collection.role.is_none()
+                    && !s.unified
+                    && s.active == Some(id)
+                    && s.folder == folder;
+                let name = if f.inbox { L::Inbox.get() } else { &f.name };
+                folders =
+                    folders.child(press(
+                        row()
+                            .w_full()
+                            .h(30.)
+                            .pl(TEXT_X)
+                            .pr(ROW_INSET)
+                            .gap(8.)
+                            .center_y()
+                            .radius(7.)
+                            .fill(if active {
+                                p.selected
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .hover(if active { p.selected } else { p.hover })
+                            .child(
+                                icon(if f.inbox { &INBOX } else { &FOLDER }, 14.)
+                                    .color(if active { p.accent } else { p.faint }),
+                            )
+                            .child(
+                                label(name, if active { NAV_ON } else { NAV }, p.ink)
+                                    .truncate()
+                                    .shrink(),
+                            ),
+                        format!("folder-{id}-{folder}"),
+                        name,
+                        move |s| s.account_folder(id, folder.clone()),
+                    ));
+            }
+        }
+        // Account tools sit on the folder column: 28pt targets whose glyphs line up with the
+        // folder icons above them.
+        let mut tools = row()
+            .pl(TEXT_X - 7.)
+            .pt(2.)
+            .pb(6.)
+            .gap(2.)
+            .child(glyph_button(
+                p,
+                &format!("compose-{id}"),
+                L::Compose,
+                &PEN,
+                28.,
+                move |s| s.compose_from(id, Draft::default()),
+            ));
+        if matches!(
+            a.provider,
+            mail_core::Provider::Exchange | mail_core::Provider::Gmail
+        ) {
+            tools = tools.child(glyph_button(
+                p,
+                &format!("reconnect-{id}"),
+                L::Reconnect,
+                &REFRESH,
+                28.,
+                move |s| {
+                    s.run(
+                        L::Browser,
+                        move |e| e.reconnect(id),
+                        move |s, ()| s.load_inbox(id, false),
+                    )
+                },
+            ));
+        }
+        tools = tools.child(glyph_button(
+            p,
+            &format!("remove-{id}"),
+            L::Remove,
+            &TRASH,
+            28.,
+            move |s| {
+                s.managed_account = Some(id);
+                s.screen = Screen::Remove;
+            },
+        ));
+        accounts = accounts.child(folders).child(tools);
+    }
+    // Unread inbox mail across accounts; screened and routed conversations are not counted.
+    let unread: usize = s
+        .sections
+        .iter()
+        .map(|(&account, g)| {
+            g.page
+                .messages
+                .iter()
+                .filter(|m| {
+                    !m.read
+                        && s.thread_for(&MessageKey {
+                            account,
+                            folder: g.inbox.clone(),
+                            id: m.id.clone(),
+                        })
+                        .is_none_or(|t| t.pile == Pile::Inbox)
+                })
+                .count()
+        })
+        .sum();
+    let header = row()
+        .h(HEADER_H)
+        .pl(8. + ROW_INSET)
+        .pr(10.)
+        .gap(4.)
+        .center_y()
+        .child(brand(p).grow(1.))
+        .child(primary_icon_button(p, "compose", L::Compose, &PEN, |s| {
+            s.compose(Draft::default())
+        }));
+    let all_active = s.unified && s.pile == Pile::Inbox && s.tags.mail.is_none();
+    let sidebar = col()
+        .key("sidebar")
+        .w(232.)
+        .h_full()
+        .fill(p.side)
+        .border_sides([0., 1., 0., 0.], p.rule)
+        .child(header)
+        .child(
+            scroll(
+                col()
+                    .w_full()
+                    .child(
+                        col()
+                            .px(8.)
+                            .pt(4.)
+                            .gap(1.)
+                            .child(press(
+                                nav_row(p, &INBOX, L::AllInbox.get(), all_active, unread),
+                                "all-inboxes",
+                                L::AllInbox.get(),
+                                State::all_inboxes,
+                            ))
+                            .children(
+                                s.shows_screener()
+                                    .then(|| pile_link(s, p, Pile::Screener, "screener")),
+                            )
+                            .children(
+                                [
+                                    (SpecialFolder::Sent, L::SentMail, &SENT_FOLDER, "sent-mail"),
+                                    (SpecialFolder::Drafts, L::Drafts, &PEN, "all-drafts"),
+                                ]
+                                .into_iter()
+                                .map(
+                                    |(role, title, glyph, key)| {
+                                        press(
+                                            nav_row(
+                                                p,
+                                                glyph,
+                                                title.get(),
+                                                s.collection.role == Some(role),
+                                                0,
+                                            ),
+                                            key,
+                                            title.get(),
+                                            move |s| s.open_collection(role),
+                                        )
+                                    },
+                                ),
+                            )
+                            .child(pile_link(s, p, Pile::ReplyLater, "reply-later"))
+                            .child(pile_link(s, p, Pile::SetAside, "set-aside"))
+                            .child(pile_link(s, p, Pile::Feed, "feed"))
+                            .child(pile_link(s, p, Pile::PaperTrail, "paper-trail")),
+                    )
+                    .child(tag_links(s, p))
+                    .child(
+                        row()
+                            .h(36.)
+                            .mt(14.)
+                            .pl(8. + ROW_INSET)
+                            .pr(12.)
+                            .center_y()
+                            .child(label(L::Accounts.get(), CAPTION, p.faint).grow(1.))
+                            .child(glyph_button(p, "add-account", L::Add, &PLUS, 26., |s| {
+                                s.login = Default::default();
+                                s.notice.clear();
+                                s.screen = Screen::Accounts;
+                            })),
+                    )
+                    .child(accounts),
+            )
+            .grow(1.),
+        );
+    if compact { sidebar.grow(1.) } else { sidebar }
+}
+/// Device-local tags; each opens the conversations carrying it.
+fn tag_links(s: &State, p: Palette) -> El {
+    let mut links = col().px(8.).gap(1.).child(
+        row()
+            .h(36.)
+            .mt(14.)
+            .pl(ROW_INSET)
+            .pr(4.)
+            .center_y()
+            .child(label(L::Tags.get(), CAPTION, p.faint).grow(1.))
+            .child(glyph_button(
+                p,
+                "mail-new-tag",
+                L::NewTag,
+                &PLUS,
+                26.,
+                |s| s.new_tag(None, "mail-new-tag"),
+            )),
+    );
+    if s.tags.book.tags().is_empty() {
+        return links.child(label(L::NoTags.get(), META, p.faint).pl(TEXT_X).py(4.));
+    }
+    for tag in s.tags.book.tags() {
+        let id = tag.id;
+        let active = s.tags.mail == Some(id);
+        let count = s
+            .tags
+            .book
+            .conversations(id)
+            .filter(|t| s.book.conversations().any(|c| c.id == *t))
+            .count();
+        let line = row()
+            .w_full()
+            .h(32.)
+            .px(ROW_INSET)
+            .gap(GUTTER)
+            .radius(7.)
+            .center_y()
+            .fill(if active {
+                p.selected
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(if active { p.selected } else { p.hover })
+            .child(row().w(ICON_COL).center().child(super::tags::swatch(
+                super::tags::tag_color(tag.color, p),
+                10.,
+            )))
+            .child(
+                label(
+                    &tag.name,
+                    if active { NAV_ON } else { NAV },
+                    if active {
+                        p.sidebar_selected_text
+                    } else {
+                        p.ink
+                    },
+                )
+                .truncate()
+                .grow(1.)
+                .shrink(),
+            )
+            .children((count > 0).then(|| label(count.to_string(), FIGURE, p.faint)));
+        let edit_key = format!("mail-edit-tag-{id}");
+        let return_to = edit_key.clone();
+        links = links.child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    press(line, format!("mail-tag-{id}"), &tag.name, move |s| {
+                        s.show_tag(id)
+                    })
+                    .grow(1.)
+                    .min_w(0.),
+                )
+                .child(glyph_button(
+                    p,
+                    &edit_key,
+                    L::EditTag,
+                    &PEN,
+                    26.,
+                    move |s| s.edit_tag(id, &return_to),
+                )),
+        );
+    }
+    links
+}
+fn pile_link(s: &State, p: Palette, pile: Pile, key: &str) -> El {
+    let name = pile_name(pile);
+    // Feed and Paper Trail are read at leisure and show no count.
+    let counted = !matches!(pile, Pile::Feed | Pile::PaperTrail);
+    let count = s
+        .book
+        .conversations()
+        .filter(|t| counted && t.pile == pile)
+        .map(|t| {
+            if s.preferences.group_by_conversation {
+                1
+            } else {
+                t.members.len()
+            }
+        })
+        .sum();
+    // Screened-out mail is reviewed from the Screener and highlights it.
+    let active =
+        s.unified && (s.pile == pile || (pile == Pile::Screener && s.pile == Pile::ScreenedOut));
+    press(
+        nav_row(p, pile_glyph(pile), name.get(), active, count),
+        key,
+        name.get(),
+        move |s| s.show_pile(pile),
+    )
+}
+/// A quiet centred placeholder for empty lists.
+fn empty(p: Palette) -> El {
+    col()
+        .w_full()
+        .py(48.)
+        .gap(10.)
+        .center()
+        .child(icon(&INBOX, 22.).color(p.faint))
+        .child(label(L::NoMessages.get(), NAV, p.muted))
+}
+fn message_list(s: &State, p: Palette, compact: bool) -> El {
+    let tag_view = s.tags.mail.and_then(|id| s.tags.book.get(id));
+    let name = if let Some(tag) = tag_view {
+        tag.name.as_str()
+    } else if let Some(role) = s.collection.role {
+        match role {
+            SpecialFolder::Sent => L::SentMail.get(),
+            SpecialFolder::Drafts => L::Drafts.get(),
+        }
+    } else if s.unified {
+        pile_name(s.pile).get()
+    } else {
+        s.folders
+            .iter()
+            .find(|f| f.id == s.folder)
+            .map(|f| if f.inbox { L::Inbox.get() } else { &f.name })
+            .unwrap_or(L::Inbox.get())
+    };
+    let mut title = row().h(HEADER_H).pl(16.).pr(10.).gap(4.).center_y();
+    if compact {
+        title = title
+            .pl(8.)
+            .child(icon_button(p, "show-folders", L::Folders, &FOLDER, |s| {
+                s.show_folders = true
+            }));
+    }
+    title = title.child(label(name, HEADING, p.ink).grow(1.).truncate());
+    if s.unified && s.pile == Pile::Inbox && s.triage.is_none() && tag_view.is_none() {
+        title = title.child(
+            icon_button(
+                p,
+                "power-through",
+                L::PowerThrough,
+                &BOLT,
+                State::start_triage,
+            )
+            .disabled(!s.has_unread_inbox()),
+        );
+    }
+    if s.unified && matches!(s.pile, Pile::Screener | Pile::ScreenedOut) {
+        let out = s.pile == Pile::ScreenedOut;
+        title = title.child(
+            icon_button(p, "screened-out", L::ScreenedOut, &SCREENED_OUT, move |s| {
+                s.show_pile(if out {
+                    Pile::Screener
+                } else {
+                    Pile::ScreenedOut
+                })
+            })
+            .checked(out)
+            .fill(if out { p.selected } else { Color::TRANSPARENT }),
+        );
+    }
+    title = title.child(icon_button(p, "refresh", L::Refresh, &REFRESH, |s| {
+        s.load_page(false)
+    }));
+    let search = super::mail_search::controls(s, p);
+    let mut list = col().key("messages").gap(2.).px(8.).pb(12.);
+    if let Some(tag) = tag_view {
+        let results = s.tag_rows(tag.id);
+        if results.is_empty() {
+            list = list.child(
+                col()
+                    .w_full()
+                    .py(48.)
+                    .gap(10.)
+                    .center()
+                    .child(icon(&super::tags::TAG, 22.).color(p.faint))
+                    .child(label(L::NoTagged.get(), NAV, p.muted)),
+            );
+        }
+        for m in results {
+            let address = s
+                .accounts
+                .iter()
+                .find(|a| a.id == m.key.account)
+                .map(|a| a.email.as_str());
+            list = list.child(entry(
+                s,
+                p,
+                m.key.clone(),
+                &m.mail,
+                m.mail.timestamp_ms(),
+                address,
+            ));
+        }
+    } else if let Some(role) = s.collection.role {
+        list = collection_rows(s, p, role, list);
+    } else if s.unified && s.pile != Pile::Inbox {
+        let results = s.pile_rows();
+        if results.is_empty() {
+            list = list.child(empty(p));
+        }
+        for m in results {
+            let address = s
+                .accounts
+                .iter()
+                .find(|a| a.id == m.key.account)
+                .map(|a| a.email.as_str());
+            list = list.child(entry(
+                s,
+                p,
+                m.key.clone(),
+                &m.mail,
+                m.mail.timestamp_ms(),
+                address,
+            ));
+        }
+    } else if s.unified {
+        let rows = s.inbox_rows();
+        let has_more =
+            rows.len() > s.timeline_limit || s.sections.values().any(|g| g.page.next.is_some());
+        let loading = s.sections.values().any(|g| g.loading.is_some());
+        if rows.is_empty() && !loading && s.sections.values().all(|g| g.warning.is_empty()) {
+            list = list.child(empty(p));
+        }
+        for (account, item, date, key) in rows.into_iter().take(s.timeline_limit) {
+            list = list.child(entry(s, p, key, item, date, Some(&account.email)));
+        }
+        for account in &s.accounts {
+            let id = account.id;
+            if let Some(group) = s.sections.get(&id)
+                && !group.warning.is_empty()
+            {
+                list = list.child(
+                    row()
+                        .w_full()
+                        .mt(6.)
+                        .pl(12.)
+                        .pr(4.)
+                        .py(4.)
+                        .gap(8.)
+                        .center_y()
+                        .radius(8.)
+                        .border(1., p.rule)
+                        .child(dot(account_tint(id), 6.))
+                        .child(
+                            label(
+                                format!("{} · {}", account.email, group.warning),
+                                META,
+                                p.muted,
+                            )
+                            .wrap()
+                            .grow(1.)
+                            .shrink(),
+                        )
+                        .child(glyph_button(
+                            p,
+                            &format!("retry-{id}"),
+                            L::Refresh,
+                            &REFRESH,
+                            28.,
+                            move |s| s.load_inbox(id, false),
+                        )),
+                );
+            }
+        }
+        if loading {
+            list = list.child(row().w_full().py(12.).center().child(label(
+                L::Working.get(),
+                META,
+                p.muted,
+            )));
+        } else if has_more {
+            list = list.child(more(button(
+                p,
+                "load-more",
+                L::More,
+                false,
+                State::more_inboxes,
+            )));
+        }
+    } else if let Some(id) = s.active {
+        let mut seen = std::collections::HashSet::new();
+        let mut rows: Vec<_> = s.page.messages.iter().collect();
+        rows.sort_by_cached_key(|m| (std::cmp::Reverse(m.timestamp_ms()), &m.id));
+        let mut has_rows = false;
+        for item in rows {
+            let key = MessageKey {
+                account: id,
+                folder: s.folder.clone(),
+                id: item.id.clone(),
+            };
+            let thread = s.thread_for(&key);
+            if !s
+                .filters
+                .applied
+                .matches_headers(item, thread.map_or("", |t| t.title()))
+                || (s.preferences.group_by_conversation
+                    && thread.is_some_and(|t| !seen.insert(t.id)))
+            {
+                continue;
+            }
+            has_rows = true;
+            list = list.child(entry(s, p, key, item, item.timestamp_ms(), None));
+        }
+        if !has_rows && s.busy.is_none() {
+            list = list.child(empty(p));
+        }
+        if s.page.next.is_some() {
+            list = list.child(more(button(p, "load-more", L::More, false, |s| {
+                s.load_page(true)
+            })));
+        }
+    }
+    let pane = col()
+        .key("message-list")
+        .h_full()
+        .fill(p.card)
+        .border_sides([0., 1., 0., 0.], p.rule)
+        .child(title)
+        .child(col().px(12.).pb(10.).child(search))
+        .child(scroll(list).grow(1.))
+        .children((!compact).then(|| super::sync_status::bar(s, p)));
+    if compact {
+        pane.grow(1.).shrink().min_w(0.)
+    } else {
+        pane.w(316.)
+    }
+}
+fn collection_rows(s: &State, p: Palette, role: SpecialFolder, mut list: El) -> El {
+    let accounts = &s.collection.accounts;
+    let mut count = 0;
+    for a in &s.accounts {
+        let Some(g) = accounts.get(&a.id) else {
+            continue;
+        };
+        if !g.warning.is_empty() {
+            list = list.child(
+                label(format!("{} · {}", a.email, g.warning), META, p.muted)
+                    .wrap()
+                    .padding(8.),
+            );
+        }
+        if role != SpecialFolder::Drafts {
+            continue;
+        }
+        for (id, subject) in &g.drafts {
+            let (account, id) = (a.id, *id);
+            let subject = s
+                .draft_window
+                .filter(|w| w.account == account && w.id == id)
+                .map(|_| &s.composer.subject.text)
+                .or_else(|| {
+                    s.parked_drafts
+                        .iter()
+                        .find(|(w, _)| w.account == account && w.id == id)
+                        .map(|(_, c)| &c.subject.text)
+                })
+                .unwrap_or(subject);
+            let name = if subject.is_empty() {
+                L::NoSubject.get()
+            } else {
+                subject
+            };
+            count += 1;
+            list = list.child(press(
+                row()
+                    .w_full()
+                    .min_h(50.)
+                    .px(10.)
+                    .gap(8.)
+                    .center_y()
+                    .radius(7.)
+                    .hover(p.hover)
+                    .child(icon(&PEN, 15.).color(p.muted))
+                    .child(
+                        col()
+                            .grow(1.)
+                            .min_w(0.)
+                            .child(label(name, NAV_ON, p.ink).truncate())
+                            .child(label(&a.email, META, p.muted).truncate()),
+                    ),
+                format!("draft-{id}"),
+                name,
+                move |s| s.resume_from(account, id),
+            ));
+        }
+    }
+    let rows = mail_core::inbox_timeline(
+        s.accounts
+            .iter()
+            .filter_map(|a| Some((a, &accounts.get(&a.id)?.page))),
+    );
+    count += rows.len();
+    for (a, m, date) in rows {
+        let key = MessageKey {
+            account: a.id,
+            folder: accounts[&a.id].folder.clone(),
+            id: m.id.clone(),
+        };
+        list = list.child(entry(s, p, key, m, date, Some(&a.email)));
+    }
+    if accounts.values().any(|g| g.loading.is_some()) {
+        list = list.child(label(L::Working.get(), META, p.muted).padding(10.));
+    } else if count == 0 && accounts.values().all(|g| g.warning.is_empty()) {
+        list = list.child(empty(p));
+    }
+    if accounts.values().any(|g| g.page.next.is_some()) {
+        list = list.child(more(button(p, "load-more", L::More, false, |s| {
+            s.load_collection(true, false)
+        })));
+    }
+    list
+}
+fn more(control: El) -> El {
+    row().w_full().pt(8.).center().child(control)
+}
+/// A list row: a fixed unread gutter keeps sender, subject and account on one left edge
+/// whether or not the dot shows; figures and badges sit on the right edge.
+fn entry(
+    s: &State,
+    p: Palette,
+    key: MessageKey,
+    item: &mail_core::Summary,
+    date: Option<i64>,
+    address: Option<&str>,
+) -> El {
+    let account = key.account;
+    let thread = s
+        .thread_for(&key)
+        .filter(|_| s.preferences.group_by_conversation);
+    let selected = s.selected.is_some()
+        && (s.selected_key.as_ref() == Some(&key)
+            || thread
+                .zip(s.current_thread())
+                .is_some_and(|(a, b)| a.id == b.id));
+    let subject = thread
+        .filter(|t| !t.name.is_empty())
+        .map(|t| t.name.as_str())
+        .unwrap_or(&item.subject);
+    let subject = if subject.is_empty() {
+        L::NoSubject.get()
+    } else {
+        subject
+    };
+    let unread = !item.read;
+    let correspondent = if s.collection.role.is_some() && !item.to.is_empty() {
+        &item.to
+    } else {
+        &item.from
+    };
+    let shown = correspondent.split(" <").next().unwrap_or(correspondent);
+    let shown = shown.trim_matches('"');
+    let record = item.clone();
+    let mut top = row().w_full().gap(6.).center_y().child(
+        label(shown, if unread { NAV_ON } else { NAV }, p.ink)
+            .truncate()
+            .grow(1.)
+            .shrink(),
+    );
+    if item.starred {
+        top = top.child(icon(&STAR, 12.).color(p.accent));
+    }
+    if let Some(timestamp) = date.and_then(chrono::DateTime::from_timestamp_millis) {
+        top = top.child(label(
+            s.calendar.message_date(timestamp),
+            FIGURE,
+            if unread { p.accent } else { p.faint },
+        ));
+    }
+    let mut middle = row().w_full().gap(6.).center_y().child(
+        label(
+            subject,
+            if unread { NAV_ON } else { NAV },
+            if unread { p.ink } else { p.muted },
+        )
+        .truncate()
+        .grow(1.)
+        .shrink(),
+    );
+    if let Some(t) = thread
+        && t.members.len() > 1
+    {
+        middle = middle.child(
+            row()
+                .h(18.)
+                .px(6.)
+                .gap(3.)
+                .center_y()
+                .radius(9.)
+                .fill(if selected { p.bg } else { p.hover })
+                .child(icon(&THREAD, 11.).color(p.muted))
+                .child(label(t.members.len().to_string(), FIGURE, p.muted)),
+        );
+    }
+    let tags = s
+        .thread_for(&key)
+        .map(|t| {
+            s.tags
+                .book
+                .on(&mail_engine::tags::TagTarget::Conversation(t.id))
+        })
+        .unwrap_or_default();
+    let mut text = col()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .gap(if s.preferences.compact_list { 1. } else { 3. })
+        .child(top)
+        .child(middle);
+    if !tags.is_empty() {
+        text = text.child(super::tags::chips(p, &tags, 2).pt(1.));
+    }
+    if s.preferences.show_snippets && !item.snippet.is_empty() {
+        text = text.child(
+            label(&item.snippet, META, p.muted)
+                .key(format!("snippet-{account}-{}-{}", key.folder, key.id))
+                .truncate(),
+        );
+    }
+    if let Some(address) = address {
+        text = text.child(
+            row()
+                .gap(6.)
+                .center_y()
+                .child(dot(account_tint(account), 6.))
+                .child(label(address, META, p.faint).truncate().shrink()),
+        );
+    }
+    let gutter = col().w(8.).child(
+        row()
+            .h(NAV.line_px())
+            .center()
+            .child(dot(if unread { p.accent } else { Color::TRANSPARENT }, 7.)),
+    );
+    let entry = row()
+        .w_full()
+        .pl(6.)
+        .pr(12.)
+        .py(if s.preferences.compact_list { 4. } else { 10. })
+        .gap(8.)
+        .radius(8.)
+        .fill(if selected {
+            p.selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if selected { p.selected } else { p.hover })
+        .child(gutter)
+        .child(text);
+    let trigger_key = if s.unified
+        && s.sections
+            .get(&account)
+            .is_none_or(|section| section.inbox != key.folder)
+    {
+        format!(
+            "filed-message-{account}-{}-{}-{}",
+            key.folder.len(),
+            key.folder,
+            key.id
+        )
+    } else {
+        format!("message-{account}-{}", item.id)
+    };
+    if s.collection.role == Some(SpecialFolder::Drafts) {
+        return press(entry, &trigger_key, subject, move |s| {
+            s.resume_server_draft(key.clone())
+        });
+    }
+    let menu_key = key.clone();
+    let entry = press(entry, &trigger_key, subject, move |s| {
+        s.open_mail_at(key.clone(), record.clone())
+    });
+    super::context_menu::trigger(entry, menu_key, item, trigger_key)
+}
+mod reader;
+use reader::reader;
+pub(super) use reader::reply_action;
+
+mod body;
+use body::message_body;

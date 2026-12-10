@@ -1,0 +1,42 @@
+[workspace]
+members = ["apps/desktop", "packages/*"]
+resolver = "3"
+
+[workspace.metadata]
+name = "better-mail-cargo"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+mail-core = { path = "packages/mail-core" }
+mail-imap = { path = "packages/mail-imap" }
+mail-smtp = { path = "packages/mail-smtp" }
+mail-oauth = { path = "packages/mail-oauth" }
+mail-gmail = { path = "packages/mail-gmail" }
+mail-exchange = { path = "packages/mail-exchange" }
+mail-engine = { path = "packages/mail-engine" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+url = "2"
+base64 = "0.22"
+lettre = { version = "0.11", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
+
+[patch.crates-io]
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "8db1e02fabd1634c9a3901c7b3d0ac13b97f0a53" }
+
+[profile.dev]
+debug = 0

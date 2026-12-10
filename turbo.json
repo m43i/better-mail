@@ -1,0 +1,9 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "futureFlags": {"experimentalCargoWorkspaces": true, "experimentalTaskCommand": true},
+  "globalEnv": ["BETTER_MAIL_GOOGLE_CLIENT_ID","BETTER_MAIL_GOOGLE_CLIENT_SECRET","BETTER_MAIL_MICROSOFT_CLIENT_ID"],
+  "globalPassThroughEnv": ["DISPLAY","WAYLAND_DISPLAY","XDG_*","DBUS_SESSION_BUS_ADDRESS","LANG","LC_*","XAUTHORITY","BETTER_MAIL_*","CARGO_*"],
+  "tasks": {
+    "better-mail-cargo#lint": {"command": ["cargo","clippy","--workspace","--all-targets","--locked","--","-D","warnings"]}
+  }
+}

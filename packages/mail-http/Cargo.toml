@@ -1,0 +1,9 @@
+[package]
+name = "mail-http"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mail-core.workspace = true
+reqwest.workspace = true
+url.workspace = true

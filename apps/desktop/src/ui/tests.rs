@@ -1,0 +1,538 @@
+mod form_layout;
+mod reading_preferences;
+mod screening;
+mod settings;
+mod tags;
+use super::*;
+use rune::{Env, Runtime};
+fn runtime(s: State, width: f32) -> Runtime<State> {
+    let mut rt = Runtime::new(s, view, (width, 760.), Env::new(true, 1.));
+    rt.frame(0.);
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    rt
+}
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).expect(key);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..45 {
+        rt.frame(1. / 60.);
+    }
+}
+#[test]
+fn account_setup_should_expose_separate_smtp_credentials_on_request() {
+    let mut rt = runtime(State::default(), 1180.);
+    press(&mut rt, "manual-setup");
+    press(&mut rt, "imap");
+    assert!(rt.find("smtp-host").is_none());
+    press(&mut rt, "server-tab-outgoing");
+    assert!(rt.find("smtp-password").is_none());
+    press(&mut rt, "same-password");
+    assert!(!rt.state.login.same);
+    assert!(rt.find("smtp-password").is_some());
+}
+#[test]
+fn replying_should_address_the_sender_and_preserve_the_account() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let receiving_account = s.selected_key.as_ref().unwrap().account;
+    // A cross-account conversation can be read while browsing the other account's folder.
+    s.unified = false;
+    s.active = Some(s.accounts[1].id);
+    let account = s.active;
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "reply");
+    assert_eq!(rt.state.draft_window.unwrap().account, receiving_account);
+    assert_eq!(rt.state.composer.to.text, "avery@example.org");
+    assert_eq!(rt.state.active, account);
+}
+#[test]
+fn a_narrow_window_should_return_from_the_reader_to_the_message_list() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 650.);
+    assert!(rt.find("sync-status").is_some());
+    press(&mut rt, "back-list");
+    assert!(rt.find("sync-status").is_some());
+    assert!(rt.find("search").is_some());
+    press(&mut rt, "show-folders");
+    let id = rt.state.accounts[0].id;
+    press(&mut rt, &format!("folders-{id}"));
+    assert!(rt.find(&format!("folder-{id}-Inbox")).is_some());
+}
+
+#[test]
+fn all_inboxes_should_interleave_accounts_by_date_and_keep_sidebar_folders_independent() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let first = s.accounts[0].id;
+    let second = s.accounts[1].id;
+    let mut rt = runtime(s, 1180.);
+    let keys = [(first, 0), (second, 3), (first, 1), (second, 4), (first, 2)]
+        .map(|(id, n)| format!("message-{id}-{n}"));
+    let positions = keys.each_ref().map(|key| rt.find(key).expect(key).1);
+    assert!(positions.windows(2).all(|p| p[0] < p[1]));
+    press(&mut rt, &format!("folders-{first}"));
+    press(&mut rt, &format!("folders-{second}"));
+    assert!(rt.find(&format!("folder-{first}-Inbox")).is_some());
+    assert!(rt.find(&format!("folder-{second}-Inbox")).is_some());
+    press(&mut rt, &format!("folders-{first}"));
+    assert!(rt.find(&format!("folder-{first}-Inbox")).is_none());
+    assert!(rt.find(&keys[0]).is_some());
+    press(&mut rt, "context-calendar");
+    assert!(rt.find("calendar-view").is_some());
+    let date = rt.state.calendar.date;
+    press(&mut rt, "next-month");
+    assert_ne!(rt.state.calendar.date, date);
+    press(&mut rt, "context-mail");
+    assert_eq!(
+        positions,
+        keys.each_ref().map(|key| rt.find(key).expect(key).1)
+    );
+}
+#[test]
+fn compose_resizes_without_losing_the_draft() {
+    use crate::state::ComposeSize;
+    let mut s = State::default();
+    crate::scenes::compose(&mut s);
+    let mut rt = runtime(s, 1180.);
+    let geometry = |rt: &Runtime<State>| rt.presented("compose-window").unwrap().0;
+    let normal = geometry(&rt);
+    let rail_left = rt.presented("context-rail").unwrap().0[0];
+    assert!((normal[0] + normal[2] + 16. - rail_left).abs() < 1.);
+    assert!((normal[1] + normal[3] - 760.).abs() < 1.);
+    press(&mut rt, "compose-minimize");
+    assert_eq!(rt.state.draft_window.unwrap().size, ComposeSize::Minimized);
+    assert!((geometry(&rt)[3] - 44.).abs() < 1.);
+    press(&mut rt, "compose-resize");
+    let full = geometry(&rt);
+    assert!((full[2] - 1062.).abs() < 1. && (full[3] - 684.).abs() < 1.);
+    assert!((full[0] - 59.).abs() < 1. && (full[1] - 38.).abs() < 1.);
+    press(&mut rt, "compose-resize");
+    assert_eq!(rt.state.draft_window.unwrap().size, ComposeSize::Popover);
+    assert_eq!(
+        rt.state.composer.subject.text,
+        "Re: Field notes from the coast"
+    );
+}
+#[test]
+fn email_first_setup_should_prefill_icloud_and_keep_the_address_when_going_back() {
+    let mut s = State::default();
+    s.login.email = rune::TextEdit::new("jane@icloud.com");
+    let mut rt = runtime(s, 1180.);
+    assert!(rt.find("setup-email").is_some());
+    assert!(rt.find("imap").is_none());
+    press(&mut rt, "continue");
+    assert!(rt.find("account-password").is_some());
+    let (_, imap, smtp) = rt.state.login.values().unwrap();
+    assert_eq!(imap.username, "jane");
+    assert_eq!(smtp.username, "jane@icloud.com");
+    assert!(smtp.endpoint.starttls);
+    press(&mut rt, "settings");
+    assert!(rt.find("imap-host").is_some());
+    press(&mut rt, "back");
+    assert_eq!(rt.state.login.email.text, "jane@icloud.com");
+}
+#[test]
+fn calendar_should_show_the_same_appointment_across_periods() {
+    use crate::calendar::Period;
+    use mail_core::calendar::*;
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let d = s.calendar.date;
+    let event = Appointment {
+        id: "abc".into(),
+        title: "Editorial meeting".into(),
+        location: "Studio".into(),
+        when: When::AllDay {
+            start: d,
+            end: d.succ_opt().unwrap(),
+        },
+    };
+    s.calendar.events.push((None, event));
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "context-calendar");
+    press(&mut rt, "view-year");
+    press(&mut rt, &format!("year-day-{d}"));
+    assert!(rt.state.calendar.period == Period::Day);
+    let key = format!("event-{}-abc-{d}", mail_core::Uuid::nil());
+    press(&mut rt, &key);
+    assert!(rt.find("edit-event").is_some());
+    press(&mut rt, "back-calendar");
+    press(&mut rt, "view-week");
+    assert!(rt.find(&key).is_some());
+    press(&mut rt, "new-event");
+    assert!(rt.find("event-title").is_some());
+    press(&mut rt, "cancel-event");
+}
+
+#[test]
+fn organizer_offers_unrelated_threads_from_other_accounts() {
+    let mut state = State::default();
+    crate::scenes::mailbox(&mut state);
+    let account = state.accounts[1].id;
+    let other = state
+        .book
+        .conversations()
+        .find(|t| t.members[0].key.account == account)
+        .unwrap()
+        .id;
+    let mut rt = runtime(state, 1180.);
+    press(&mut rt, "organize-thread");
+    assert!(rt.find("split-thread").is_some());
+    press(&mut rt, "add-to-thread");
+    assert!(rt.find(&format!("target-{other}")).is_some());
+    press(&mut rt, "back-thread");
+    assert!(rt.find("rename-thread").is_some());
+}
+
+#[test]
+fn conversation_disclosure_and_destination_picker_work_at_compact_width() {
+    let mut state = State::default();
+    crate::scenes::mailbox(&mut state);
+    let account = state.accounts[0].id;
+    let other_account = state.accounts[1].id;
+    let unrelated = state
+        .book
+        .conversations()
+        .find(|t| t.members.len() == 1 && t.members[0].key.account == account)
+        .unwrap()
+        .id;
+    let targets: Vec<_> = state
+        .book
+        .conversations()
+        .filter(|t| t.members[0].key.account == other_account)
+        .map(|t| t.id)
+        .collect();
+    let mut rt = runtime(state, 420.);
+    let member = format!("member-{account}-Inbox-5");
+    assert!(rt.find(&member).is_none());
+    press(&mut rt, "thread-members");
+    assert!(rt.find(&member).is_some());
+    press(&mut rt, "thread-members");
+    assert!(rt.find(&member).is_none());
+    press(&mut rt, "organize-thread");
+    let [x, _, w, _] = rt.presented("thread-organizer").unwrap().0;
+    assert!(x >= 0. && w <= 420. && x + w <= 420.);
+    press(&mut rt, "merge-threads");
+    rt.paste("studio@example.com");
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.organize.search.text, "studio@example.com");
+    assert!(rt.find(&format!("target-{unrelated}")).is_none());
+    let target = format!("target-{}", targets[0]);
+    assert!(rt.find(&target).is_some());
+    press(&mut rt, &target);
+    assert_eq!(rt.state.organize.selected_target, Some(targets[0]));
+    assert!(rt.find("confirm-target").is_some());
+    press(&mut rt, "back-thread");
+    assert!(rt.find("local-title").is_some());
+}
+
+#[test]
+fn contacts_can_search_edit_and_compose_from_a_chosen_account_on_a_narrow_window() {
+    let mut s = State::default();
+    crate::scenes::contacts(&mut s);
+    let account = s.accounts[1].id;
+    let mut rt = runtime(s, 375.);
+    press(&mut rt, "contact-back");
+    assert!(rt.find("contact-search").is_some());
+    press(&mut rt, "contact-search");
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Text("Studio".into()),
+        mods: Default::default(),
+    });
+    for _ in 0..5 {
+        rt.frame(1. / 60.);
+    }
+    assert_eq!(rt.state.contacts.query.text, "Studio");
+    assert!(rt.find("contact-avery@example.org").is_none());
+    press(&mut rt, "contact-hello@example.com");
+    press(&mut rt, "contact-save-suggestion");
+    assert_eq!(rt.state.contacts.name.text, "Studio North");
+    assert!(rt.find("contact-email").is_some());
+    assert!(rt.find("contact-back").is_none());
+    let email = rt.presented("contact-email").unwrap().0;
+    let save = rt.presented("contact-save").unwrap().0;
+    let cancel = rt.presented("contact-cancel").unwrap().0;
+    assert!((save[0] + save[2] - email[0] - email[2]).abs() < 1.);
+    assert!(cancel[0] + cancel[2] <= save[0]);
+    press(&mut rt, "contact-cancel");
+    press(&mut rt, "contact-select-sender");
+    press(&mut rt, &format!("contact-sender-{account}"));
+    press(&mut rt, "contact-compose");
+    let draft = rt.state.draft_window.unwrap();
+    assert_eq!(draft.account, account);
+    assert_eq!(
+        rt.state.composer.to.text,
+        "Studio North <hello@example.com>"
+    );
+    assert!(rt.find("compose-window").is_some());
+}
+
+#[test]
+fn contacts_rail_opens_directory_and_an_existing_contact_can_be_edited() {
+    let mut s = State::default();
+    crate::scenes::contacts(&mut s);
+    s.screen = Screen::Mail;
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "context-contacts");
+    assert!(rt.find("contacts-view").is_some());
+    let recent_key = &rt.state.contacts.recent[0];
+    let thread = rt.state.book.containing(recent_key).unwrap();
+    assert!(
+        rt.find(&format!("contact-conversation-{}", thread.id))
+            .is_some()
+    );
+    press(&mut rt, "contact-edit");
+    assert_eq!(rt.state.contacts.email.text, "avery@example.org");
+    press(&mut rt, "contact-cancel");
+    press(&mut rt, "contact-delete");
+    assert!(rt.find("contact-confirm-delete").is_some());
+    press(&mut rt, "contact-cancel");
+    press(&mut rt, "new-contact");
+    assert_eq!(rt.state.contacts.email.text, "");
+    press(&mut rt, "contact-cancel");
+    press(&mut rt, "context-calendar");
+    assert!(rt.find("calendar-view").is_some());
+}
+
+#[test]
+fn filing_rules_offer_account_scope_and_destination_in_a_narrow_window() {
+    let mut s = State::default();
+    crate::filing_rules::scene(&mut s);
+    let id = s.accounts[1].id;
+    let mut rt = runtime(s, 375.);
+    press(&mut rt, "rule-add");
+    let first = rt.state.rules.editor.as_ref().unwrap().groups[0][0].id;
+    let value = rt.presented(&format!("rule-value-{first}")).unwrap().0;
+    assert!(value[0] >= 0. && value[0] + value[2] <= 375.);
+    press(&mut rt, "rule-account");
+    press(&mut rt, &format!("rule-account-{id}"));
+    press(&mut rt, "rule-actions");
+    press(&mut rt, "rule-destination");
+    press(&mut rt, "rule-later");
+    let form = rt.state.rules.editor.as_ref().unwrap();
+    assert_eq!(form.rule.account, Some(id));
+    assert_eq!(
+        form.rule.destination,
+        mail_engine::rules::Destination::ReplyLater
+    );
+    press(&mut rt, "rules-back");
+    assert!(rt.find("rule-add").is_some());
+}
+
+#[test]
+fn appointment_destination_picker_targets_the_selected_cloud_account_and_omits_read_only_accounts()
+{
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let account = s.accounts[1].id;
+    let unsupported = mail_core::Account::new(
+        "other@example.net",
+        mail_core::Provider::ExchangeServer {
+            endpoint: "https://mail.example.net/EWS/Exchange.asmx".into(),
+            username: "other".into(),
+        },
+    )
+    .unwrap();
+    let readonly = unsupported.id;
+    s.accounts.push(unsupported);
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "context-calendar");
+    press(&mut rt, "new-event");
+    press(&mut rt, "event-destination");
+    assert!(
+        rt.find(&format!("calendar-destination-{readonly}"))
+            .is_none()
+    );
+    press(&mut rt, &format!("calendar-destination-{account}"));
+    assert_eq!(
+        rt.state.calendar.editor.as_ref().unwrap().source,
+        Some(account)
+    );
+    assert!(rt.state.can_edit_calendar(Some(account)));
+    assert!(!rt.state.can_edit_calendar(Some(readonly)));
+}
+
+mod reply_preferences;
+
+#[test]
+fn filing_rules_live_in_settings_and_sent_and_drafts_in_mail_navigation() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 1180.);
+    assert!(rt.find("filing-rules").is_none());
+    press(&mut rt, "sent-mail");
+    assert_eq!(
+        rt.state.collection.role,
+        Some(mail_core::SpecialFolder::Sent)
+    );
+    press(&mut rt, "all-drafts");
+    assert_eq!(
+        rt.state.collection.role,
+        Some(mail_core::SpecialFolder::Drafts)
+    );
+    press(&mut rt, "all-inboxes");
+    assert!(rt.state.collection.role.is_none());
+    press(&mut rt, "open-settings");
+    press(&mut rt, "settings-rules");
+    assert!(rt.find("rule-add").is_some());
+    press(&mut rt, "settings-close");
+    assert!(rt.find("rule-add").is_none());
+}
+
+#[test]
+fn filing_rule_text_and_controls_share_the_same_edges_in_german() {
+    for width in [375., 1180.] {
+        let mut s = State::default();
+        crate::filing_rules::scene(&mut s);
+        s.appearance.language = crate::i18n::Language::German;
+        let id = s.rules.items[0].id;
+        let rt = runtime(s, width);
+        let intro = rt.presented("rules-intro").unwrap().0;
+        let name = rt.presented(&format!("rule-name-{id}")).unwrap().0;
+        let add = rt.presented("rule-add").unwrap().0;
+        let toggle = rt.presented(&format!("rule-toggle-{id}")).unwrap().0;
+        assert!((intro[0] - name[0]).abs() < 1.);
+        assert!(((add[0] + add[2]) - (toggle[0] + toggle[2])).abs() < 1.);
+        assert!(intro[0] + intro[2] <= add[0] && name[0] + name[2] <= toggle[0]);
+    }
+}
+
+#[test]
+fn compound_filing_rule_editor_keeps_its_conditions_and_selected_tags() {
+    use mail_engine::rules::{Comparison, Field};
+    let mut s = State::default();
+    crate::filing_rules::scene(&mut s);
+    let [existing, ..] = crate::scenes::tags(&mut s);
+    let mut rt = Runtime::new(s, view, (1180., 1500.), Env::new(true, 1.));
+    rt.frame(0.);
+    press(&mut rt, "rule-add");
+    let id = rt.state.rules.editor.as_ref().unwrap().groups[0][0].id;
+    press(&mut rt, &format!("rule-field-{id}"));
+    press(&mut rt, &format!("field-{id}-1"));
+    press(&mut rt, &format!("rule-op-{id}"));
+    press(&mut rt, &format!("op-{id}-0-true"));
+    press(&mut rt, "rule-and-0");
+    press(&mut rt, "rule-or");
+    rt.update(|s, _| {
+        let f = s.rules.editor.as_mut().unwrap();
+        for (t, value) in f
+            .groups
+            .iter_mut()
+            .flatten()
+            .zip(["draft", "receipt", "invoice"])
+        {
+            t.input = rune::TextEdit::new(value);
+        }
+    });
+    press(&mut rt, "rule-actions");
+    press(&mut rt, "rule-destination");
+    press(&mut rt, "rule-stay");
+    press(&mut rt, &format!("rule-tag-{existing}"));
+    press(&mut rt, "rule-new-tag");
+    rt.update(|s, _| s.tags.editor.as_mut().unwrap().name = rune::TextEdit::new("Billing"));
+    press(&mut rt, "save-tag");
+    assert!(rt.state.tags.editor.is_none());
+    let saved = rt.state.rules.editor.as_ref().unwrap().values();
+    assert!(saved.tag_only);
+    assert_eq!(saved.tags.len(), 2);
+    assert!(saved.tags.contains(&existing));
+    assert_eq!(
+        saved.groups.iter().map(Vec::len).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    let first = &saved.groups[0][0];
+    assert_eq!(
+        (
+            first.field,
+            first.comparison,
+            first.negated,
+            first.value.as_str()
+        ),
+        (Field::Body, Comparison::Contains, true, "draft")
+    );
+    let reopened = crate::filing_rules::RuleForm::from(saved.clone()).values();
+    assert_eq!(reopened.groups, saved.groups);
+    assert_eq!(reopened.tags, saved.tags);
+}
+
+#[test]
+fn manual_setup_cards_toggle_and_open_each_provider_without_discovery() {
+    let mut rt = runtime(State::default(), 375.);
+    press(&mut rt, "manual-setup");
+    for key in ["google", "exchange", "ews", "imap"] {
+        let (x, _) = rt.find(key).expect(key);
+        assert!((0.0..375.).contains(&x));
+    }
+    press(&mut rt, "manual-setup");
+    assert!(rt.find("google").is_none());
+    press(&mut rt, "manual-setup");
+    press(&mut rt, "google");
+    assert!(rt.state.screen == Screen::OAuth(mail_engine::Cloud::Google));
+    press(&mut rt, "back");
+    rt.update(|s, _| s.login.email = rune::TextEdit::new("jane@icloud.com"));
+    for (key, screen) in [
+        ("exchange", Screen::OAuth(mail_engine::Cloud::Microsoft)),
+        ("ews", Screen::Ews),
+        ("imap", Screen::Servers),
+    ] {
+        press(&mut rt, key);
+        assert!(rt.state.screen == screen, "{key}");
+        assert_eq!(rt.state.login.email.text, "jane@icloud.com");
+        press(&mut rt, "other-provider");
+        assert!(rt.find("setup-email").is_some());
+        assert!(rt.find("imap").is_some());
+    }
+}
+
+#[test]
+fn hosted_provider_cards_accept_custom_addresses_and_bridge_requires_detection() {
+    use mail_engine::discovery::Preset;
+    let mut s = State::default();
+    s.login.manual_open = true;
+    let mut rt = runtime(s, 375.);
+    assert!(rt.find("proton-bridge").is_none());
+    press(&mut rt, "fastmail");
+    assert!(rt.state.screen == Screen::Preset(Preset::Fastmail));
+    rt.update(|s, _| s.login.email = rune::TextEdit::new("desk@example.org"));
+    press(&mut rt, "continue");
+    for (card, host) in [
+        ("fastmail", "imap.fastmail.com"),
+        ("icloud", "imap.mail.me.com"),
+        ("yahoo", "imap.mail.yahoo.com"),
+    ] {
+        if card != "fastmail" {
+            press(&mut rt, card);
+        }
+        assert!(rt.state.screen == Screen::Password);
+        assert_eq!(rt.state.login.email.text, "desk@example.org");
+        assert_eq!(rt.state.login.incoming.text, host);
+        press(&mut rt, "other-provider");
+    }
+    rt.update(|s, _| s.login.bridge_seen = true);
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    press(&mut rt, "proton-bridge");
+    assert!(
+        rt.state.login.bridge_setup,
+        "opened {}",
+        rt.state.login.provider_name
+    );
+    assert!(rt.find("bridge-cert").is_some());
+    let (_, incoming, outgoing) = rt.state.login.values().unwrap();
+    assert_eq!(
+        (
+            incoming.endpoint.host.as_str(),
+            incoming.endpoint.port,
+            outgoing.endpoint.port
+        ),
+        ("127.0.0.1", 1143, 1025)
+    );
+    assert!(incoming.endpoint.starttls && outgoing.endpoint.starttls);
+    rt.state.login.outgoing = rune::TextEdit::new("smtp.example.org");
+    assert!(rt.state.login.values().is_err());
+}

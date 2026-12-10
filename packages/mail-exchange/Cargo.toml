@@ -1,0 +1,22 @@
+[package]
+name = "mail-exchange"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mail-core.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+mail-http = { path = "../mail-http" }
+base64.workspace = true
+curl = { version = "0.4", features = ["ntlm"] }
+roxmltree = "0.21"
+url.workspace = true
+quick-xml = "0.42"
+
+windows-timezones = "0.5"
+chrono-tz = "0.10"
+
+[dev-dependencies]
+mockito = "1"

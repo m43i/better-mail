@@ -1,0 +1,561 @@
+//! Deterministic fixtures for Rune's headless desktop checks.
+use crate::state::{Screen, State};
+use mail_core::{Account, Draft, Folder, Letter, Provider, Summary, Uuid};
+pub fn servers(s: &mut State) {
+    s.screen = Screen::Servers;
+}
+pub fn compose(s: &mut State) {
+    mailbox(s);
+    s.compose(Draft {
+        to: "Avery Chen <avery@example.org>".into(),
+        subject: "Re: Field notes from the coast".into(),
+        ..Default::default()
+    });
+}
+pub fn compose_rich(s: &mut State) {
+    use mail_core::{DraftSpan, InlineStyle};
+
+    mailbox(s);
+    let intro = "Winter issue";
+    let link = "the page proofs";
+    let prefix = format!("{intro}\n\nHi Avery,\n\nI’ve uploaded ");
+    let body = format!("{prefix}{link} for Thursday. The captions are on pages 6–8.\n\nAlex");
+    let link_start = prefix.len();
+    s.compose(Draft {
+        to: "Avery Chen <avery@example.org>".into(),
+        subject: "Re: Field notes from the coast".into(),
+        formatting: vec![
+            DraftSpan {
+                range: 0..intro.len(),
+                style: InlineStyle::Bold,
+            },
+            DraftSpan {
+                range: link_start..link_start + link.len(),
+                style: InlineStyle::Link("https://example.org/proofs".into()),
+            },
+        ],
+        body,
+        ..Default::default()
+    });
+}
+
+/// Two inboxes refreshing, one of them finished.
+pub fn syncing(s: &mut State) {
+    mailbox(s);
+    s.sync_batch = 2;
+    let id = s.accounts[1].id;
+    s.sections.entry(id).or_default().loading = Some(Uuid::from_u128(9));
+}
+
+pub fn mailbox(s: &mut State) {
+    let id = Uuid::from_u128(1);
+    s.accounts = vec![
+        Account {
+            id,
+            email: "alex@example.org".into(),
+            provider: Provider::Gmail,
+        },
+        Account {
+            id: Uuid::from_u128(0x70000000000000000000000000000002),
+            email: "studio@example.com".into(),
+            provider: Provider::Exchange,
+        },
+    ];
+    s.active = Some(id);
+    s.screen = Screen::Mail;
+    s.last_synced =
+        chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 12, 10, 9, 41, 0).single();
+    s.folders = ["Inbox", "Starred", "Sent", "Drafts", "Archive", "Trash"]
+        .into_iter()
+        .map(|name| Folder {
+            id: name.into(),
+            name: name.into(),
+            inbox: name == "Inbox",
+        })
+        .collect();
+    s.folder = "Inbox".into();
+    for (i, (from, subject)) in [
+        (
+            "Avery Chen <avery@example.org>",
+            "Field notes from the coast",
+        ),
+        (
+            "Morgan Ellis <morgan@example.org>",
+            "Revised proofs for the winter issue",
+        ),
+        ("Studio North <hello@example.com>", "Friday studio visit"),
+        (
+            "Lea Park <lea@example.org>",
+            "Re: Your interview transcript",
+        ),
+        (
+            "Sam Rivera <sam@example.org>",
+            "Print samples are on their way",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        s.page.messages.push(Summary {
+            to: if i < 3 {
+                "alex@example.org".into()
+            } else {
+                "studio@example.com".into()
+            },
+            has_attachments: Some(i == 1 || i == 4),
+            thread_keys: vec![],
+            internet_id: None,
+            id: i.to_string(),
+            subject: subject.into(),
+            snippet: [
+                "Hi Alex, the light along the seawall held longer than we expected.",
+                "The revised proofs are ready. I have attached the new cover layout.",
+                "Would Friday morning work for a visit to the studio?",
+                "Thanks for sending the transcript. My edits are below.",
+                "The printer sent the samples this morning. They should arrive tomorrow.",
+            ][i]
+                .into(),
+            from: from.into(),
+            date: [
+                "2026-12-09T10:42:00Z",
+                "2026-12-08T15:15:00Z",
+                "2026-12-06T09:10:00Z",
+                "Tue, 8 Dec 2026 19:25:00 +0100",
+                "2026-12-07T08:30:00Z",
+            ][i]
+                .into(),
+            received_at_ms: None,
+            read: i == 0 || i > 2,
+            starred: i == 1,
+        });
+    }
+    s.unified = true;
+    s.timeline_limit = mail_core::PAGE_SIZE;
+    for (index, account) in s.accounts.iter().enumerate() {
+        let group = s.sections.entry(account.id).or_default();
+        group.folders = s.folders.clone();
+        group.inbox = s.folder.clone();
+        group.page.messages = s
+            .page
+            .messages
+            .iter()
+            .skip(if index == 0 { 0 } else { 3 })
+            .take(if index == 0 { 3 } else { 2 })
+            .cloned()
+            .collect();
+    }
+    use mail_engine::threads::{Conversation, Member, MessageKey, Pile};
+    s.book = s
+        .accounts
+        .iter()
+        .flat_map(|account| {
+            let inbox = &s.sections[&account.id];
+            inbox.page.messages.iter().map(move |message| {
+                let key = MessageKey {
+                    account: account.id,
+                    folder: inbox.inbox.clone(),
+                    id: message.id.clone(),
+                };
+                let mut members = vec![Member {
+                    key: key.clone(),
+                    mail: message.clone(),
+                }];
+                if message.id == "0" {
+                    members.push(Member {
+                        key: MessageKey {
+                            id: "5".into(),
+                            ..key
+                        },
+                        mail: Summary {
+                            id: "5".into(),
+                            from: "Alex".into(),
+                            date: "2026-12-05T13:00:00Z".into(),
+                            subject: message.subject.clone(),
+                            ..Default::default()
+                        },
+                    });
+                }
+                Conversation {
+                    id: Uuid::from_u128(10 + u128::from(message.id.as_bytes()[0])),
+                    name: String::new(),
+                    pile: Pile::Inbox,
+                    members,
+                }
+            })
+        })
+        .collect();
+    if let Some(item) = s.page.messages.first() {
+        s.selected_key = Some(MessageKey {
+            account: id,
+            folder: s.folder.clone(),
+            id: item.id.clone(),
+        });
+        let proof = include_bytes!("../assets/scenes/coast-proof.eml");
+        if let Ok(letter) = Letter::parse(proof) {
+            s.reader_images = crate::ui::inline_media::ReaderImages::from_letter(&letter);
+            s.selected = Some((item.clone(), letter));
+        }
+    }
+}
+
+pub fn maximized(s: &mut State) {
+    compose(s);
+    s.size_composer(crate::state::ComposeSize::Maximized);
+}
+pub fn minimized(s: &mut State) {
+    compose(s);
+    s.size_composer(crate::state::ComposeSize::Minimized);
+}
+
+/// Device-local tags: Editorial, Production and Clients are visible; Personal is hidden.
+pub fn tags(s: &mut State) -> [Uuid; 4] {
+    use mail_engine::tags::{Tag, TagColor};
+    let ids = [41, 42, 43, 44].map(Uuid::from_u128);
+    for (id, name, color) in [
+        (ids[0], "Editorial", TagColor::Purple),
+        (ids[1], "Production", TagColor::Orange),
+        (ids[2], "Clients", TagColor::Teal),
+        (ids[3], "Personal", TagColor::Pink),
+    ] {
+        s.tags.book.upsert(Tag {
+            id,
+            name: name.into(),
+            color,
+        });
+    }
+    ids
+}
+
+/// A week with tagged, overlapping, long, all-day and hidden appointments around today.
+pub fn calendar(s: &mut State) {
+    use chrono::{Datelike, Days, Local, TimeZone};
+    use mail_core::calendar::{Appointment, When};
+    use mail_engine::tags::TagTarget;
+    mailbox(s);
+    s.screen = Screen::Calendar;
+    let [editorial, production, clients, personal] = tags(s);
+    let d = s.calendar.date;
+    let monday = d - Days::new(u64::from(d.weekday().num_days_from_monday()));
+    let accounts = [Some(s.accounts[0].id), Some(s.accounts[1].id), None];
+    let timed = [
+        (
+            0,
+            (9, 0),
+            45,
+            "Editorial stand-up",
+            "Studio",
+            0,
+            Some(editorial),
+        ),
+        (
+            0,
+            (14, 0),
+            90,
+            "Winter issue proofs",
+            "Meeting room 2",
+            1,
+            Some(production),
+        ),
+        (0, (14, 30), 45, "Caption pass with Morgan", "", 2, None),
+        (1, (11, 0), 45, "Photo review", "Video call", 0, None),
+        (
+            4,
+            (10, 0),
+            60,
+            "Coastal archive visit",
+            "Harbor library",
+            1,
+            None,
+        ),
+        (
+            7,
+            (15, 0),
+            45,
+            "Interview with Avery",
+            "Studio",
+            0,
+            Some(editorial),
+        ),
+    ];
+    let relative = [
+        (
+            1,
+            (10, 0),
+            90,
+            "Client pitch: Harbor Weekly redesign and spring subscription campaign",
+            "Harbor Weekly offices",
+            1,
+            Some(clients),
+        ),
+        (
+            2,
+            (13, 0),
+            60,
+            "Sync with the print studio",
+            "",
+            2,
+            Some(production),
+        ),
+        (4, (8, 0), 60, "Dentist", "", 2, Some(personal)),
+    ];
+    let events =
+        timed
+            .into_iter()
+            .map(|(offset, time, minutes, title, place, source, tag)| {
+                (
+                    d + Days::new(offset),
+                    time,
+                    minutes,
+                    title,
+                    place,
+                    source,
+                    tag,
+                )
+            })
+            .chain(relative.into_iter().map(
+                |(offset, time, minutes, title, place, source, tag)| {
+                    (
+                        monday + Days::new(offset),
+                        time,
+                        minutes,
+                        title,
+                        place,
+                        source,
+                        tag,
+                    )
+                },
+            ));
+    for (i, (day, (hour, minute), minutes, title, place, source, tag)) in events.enumerate() {
+        let Some(start) = day
+            .and_hms_opt(hour, minute, 0)
+            .and_then(|v| Local.from_local_datetime(&v).earliest())
+        else {
+            continue;
+        };
+        let source = accounts[source];
+        let id = i.to_string();
+        if let Some(tag) = tag {
+            s.tags
+                .book
+                .set(&TagTarget::appointment(source, &id), tag, true);
+        }
+        s.calendar.events.push((
+            source,
+            Appointment {
+                id,
+                title: title.into(),
+                location: place.into(),
+                when: When::Timed {
+                    start: start.to_utc(),
+                    end: start.to_utc() + chrono::Duration::minutes(minutes),
+                },
+            },
+        ));
+    }
+    let print_run = Appointment {
+        id: "print-run".into(),
+        title: "Winter issue print run".into(),
+        location: "Lumen Prints".into(),
+        when: When::AllDay {
+            start: monday,
+            end: monday + Days::new(2),
+        },
+    };
+    s.tags.book.set(
+        &TagTarget::appointment(Some(s.accounts[1].id), &print_run.id),
+        production,
+        true,
+    );
+    s.calendar.events.push((Some(s.accounts[1].id), print_run));
+    s.calendar.events.push((
+        None,
+        Appointment {
+            id: "market".into(),
+            title: "Winter market".into(),
+            location: String::new(),
+            when: When::AllDay {
+                start: monday + Days::new(5),
+                end: monday + Days::new(6),
+            },
+        },
+    ));
+    s.calendar.preferences.hidden_tags.insert(personal);
+}
+
+/// Conversations tagged on this device, with the Editorial tag view open.
+pub fn mail_tags(s: &mut State) {
+    use mail_engine::tags::TagTarget;
+    mailbox(s);
+    let [editorial, production, clients, _] = tags(s);
+    let threads: Vec<_> = {
+        let mut list: Vec<_> = s.book.conversations().map(|t| t.id).collect();
+        list.sort();
+        list
+    };
+    for (thread, tag) in threads
+        .iter()
+        .zip([editorial, production, editorial, clients])
+    {
+        s.tags
+            .book
+            .set(&TagTarget::Conversation(*thread), tag, true);
+    }
+    if let Some(first) = threads.first() {
+        s.tags
+            .book
+            .set(&TagTarget::Conversation(*first), production, true);
+    }
+    s.show_tag(editorial);
+    let first = s
+        .tag_rows(editorial)
+        .first()
+        .map(|m| (m.key.clone(), m.mail.clone()));
+    if let Some((key, mail)) = first {
+        s.selected = letter(
+            &mail.from,
+            &mail.subject,
+            "Hi Alex, the light along the seawall held longer than we expected.\r\n\r\nAvery",
+        )
+        .map(|l| (mail, l));
+        s.selected_key = Some(key);
+    }
+}
+pub fn icloud(s: &mut State) {
+    s.login.email = rune::TextEdit::new("alex@icloud.com");
+    s.discover();
+}
+
+pub fn contacts(s: &mut State) {
+    use mail_engine::contacts::Contact;
+    mailbox(s);
+    s.screen = Screen::Contacts;
+    s.contacts.people = [
+        ("Avery Chen", "avery@example.org", true),
+        ("Lea Park", "lea@example.org", true),
+        ("Morgan Ellis", "morgan@example.org", false),
+        ("Studio North", "hello@example.com", false),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, email, saved))| Contact {
+        id: saved.then(|| Uuid::from_u128(42 + i as u128)),
+        name: name.into(),
+        email: email.into(),
+        accounts: vec![s.accounts[i % s.accounts.len()].id],
+    })
+    .collect();
+    s.select_contact("avery@example.org".into());
+}
+
+pub fn settings(s: &mut State, tab: crate::settings::Tab) {
+    mailbox(s);
+    s.open_settings();
+    s.settings_tab(tab);
+}
+
+pub(crate) fn letter(from: &str, subject: &str, body: &str) -> Option<Letter> {
+    let raw = format!(
+        "From: {from}\r\nTo: alex@example.org\r\nSubject: {subject}\r\nDate: Wed, 9 Dec 2026 08:12:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
+    );
+    Letter::parse(raw.as_bytes()).ok()
+}
+
+/// A first-time sender awaiting a decision, with routed mail in Feed and Paper Trail.
+pub fn screener(s: &mut State) {
+    use mail_engine::threads::{Conversation, Member, MessageKey, Pile};
+    mailbox(s);
+    let account = s.accounts[0].id;
+    s.screening.accounts.insert(account);
+    let mut book: Vec<Conversation> = s.book.conversations().cloned().collect();
+    for (n, (from, subject, snippet, pile)) in [
+        (
+            "Harbor Weekly <news@harbor.example>",
+            "This week on the waterfront",
+            "Ferry timetables, the winter market and a walk along the old pier.",
+            Pile::Screener,
+        ),
+        (
+            "Lumen Prints <hello@lumen.example>",
+            "Your quote for 400 copies",
+            "Thanks for your enquiry. Here is the quote for the winter issue.",
+            Pile::Screener,
+        ),
+        (
+            "Coupons Daily <deals@coupons.example>",
+            "48 hours only",
+            "Save on everything this weekend.",
+            Pile::ScreenedOut,
+        ),
+        (
+            "Field Notes <letters@fieldnotes.example>",
+            "Issue 112: Salt marshes",
+            "This month we follow the tide line.",
+            Pile::Feed,
+        ),
+        (
+            "Rail Tickets <tickets@rail.example>",
+            "Your booking confirmation",
+            "Booking reference K7Q2. Thursday 08:14 to Coastbridge.",
+            Pile::PaperTrail,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("s{n}");
+        let mail = Summary {
+            id: id.clone(),
+            from: from.into(),
+            to: "alex@example.org".into(),
+            subject: subject.into(),
+            snippet: snippet.into(),
+            date: format!("2026-12-10T0{}:30:00Z", 8 - n),
+            ..Default::default()
+        };
+        book.push(Conversation {
+            id: Uuid::from_u128(200 + n as u128),
+            name: String::new(),
+            pile,
+            members: vec![Member {
+                key: MessageKey {
+                    account,
+                    folder: "Inbox".into(),
+                    id,
+                },
+                mail,
+            }],
+        });
+    }
+    s.book = book.into_iter().collect();
+    s.pile = Pile::Screener;
+    let first = s
+        .pile_rows()
+        .first()
+        .map(|m| (m.key.clone(), m.mail.clone()));
+    if let Some((key, mail)) = first {
+        s.selected = letter(
+            &mail.from,
+            &mail.subject,
+            "Ferry timetables, the winter market and a walk along the old pier.\r\n\r\nRead the full issue on our website.",
+        )
+        .map(|l| (mail, l));
+        s.selected_key = Some(key);
+    }
+}
+
+/// Power through new on the second of two unread messages.
+pub fn power_through(s: &mut State) {
+    mailbox(s);
+    let queue = s.unread_inbox();
+    let Some((key, mail)) = queue.first().cloned() else {
+        return;
+    };
+    s.selected = letter(
+        &mail.from,
+        &mail.subject,
+        "The revised proofs are ready. I have attached the new cover layout.\r\n\r\nCould you check the captions on pages 6 to 8 before Thursday?\r\n\r\nMorgan",
+    )
+    .map(|l| (mail, l));
+    s.selected_key = Some(key);
+    s.triage = Some(crate::triage::Triage { queue, position: 0 });
+}

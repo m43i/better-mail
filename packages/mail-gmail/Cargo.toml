@@ -1,0 +1,16 @@
+[package]
+name = "mail-gmail"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mail-core.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+mail-http = { path = "../mail-http" }
+base64.workspace = true
+quick-xml = "0.42"
+
+[dev-dependencies]
+mockito = "1"

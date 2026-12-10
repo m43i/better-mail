@@ -1,0 +1,109 @@
+mod accounts;
+mod appearance;
+mod mail_dialogs;
+mod settings;
+pub use accounts::ProviderMarks;
+pub(crate) mod components;
+mod compose;
+mod compose_format;
+mod contacts;
+pub(crate) mod context_menu;
+pub(crate) mod inline_media;
+pub(crate) mod link_prompt;
+mod mail_search;
+mod mailbox;
+mod sync_status;
+pub(crate) mod tags;
+mod threads;
+use crate::state::{Screen, State};
+use components::*;
+use rune::{Cx, El, col, row};
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    s.appearance.language.activate();
+    let accent = cx.accent();
+    let default = rune::SystemAccent::DEFAULT.accent(cx.system_dark());
+    let system_accent = ([
+        accent.r - default.r,
+        accent.g - default.g,
+        accent.b - default.b,
+    ]
+    .iter()
+    .any(|d| d.abs() > 0.01))
+    .then_some(accent);
+    let colors = s.appearance.colors(
+        cx.system_dark(),
+        system_accent,
+        cx.system_contrast().is_some(),
+    );
+    let p = Palette::from_colors(&colors);
+    let bounds = cx.layout_size("window").unwrap_or([1180., 760.]);
+    let body = match s.settings.origin.unwrap_or(s.screen) {
+        Screen::Accounts
+        | Screen::Preset(_)
+        | Screen::Password
+        | Screen::OAuth(_)
+        | Screen::Servers
+        | Screen::Ews => {
+            if s.settings.origin.is_some() {
+                col().w_full().h_full().fill(p.bg)
+            } else {
+                let setup = col().w_full().h_full().child(accounts::accounts(s, p));
+                if s.accounts.is_empty() && s.screen == Screen::Accounts {
+                    setup.child(
+                        rune::el()
+                            .pin(None, None, Some(12.), Some(12.))
+                            .child(settings::gear(p)),
+                    )
+                } else {
+                    setup
+                }
+            }
+        }
+        Screen::Organize => threads::organizer(s, p, bounds),
+        Screen::Mail => mailbox::workspace(s, p, bounds[0]),
+        Screen::Contacts => row()
+            .w_full()
+            .h_full()
+            .child(contacts::view(s, p, bounds[0]))
+            .child(mailbox::rail(s, p)),
+        Screen::Calendar => row()
+            .w_full()
+            .h_full()
+            .child(crate::calendar::view(s, p, bounds[0]))
+            .child(mailbox::rail(s, p)),
+        Screen::Remove | Screen::Move => mail_dialogs::view(s, p, bounds),
+    };
+    let root = col().key("window").w_full().h_full().child(body);
+    let root = if s.screen == Screen::Mail {
+        root.children(compose::dock(s, p, bounds))
+    } else {
+        root
+    };
+    let root = if s.screen == Screen::Mail
+        && let Some(window) = s.draft_window
+    {
+        root.child(compose::compose(s, p, bounds, window, cx))
+    } else {
+        root
+    };
+    let root = context_menu::overlay(s, p, bounds, root);
+    let root = mail_dialogs::confirm_delete(s, p, bounds, root);
+    let root = link_prompt::overlay(s, p, bounds, root);
+    let root = if s.screen == Screen::Mail
+        && s.filters.open
+        && let Some(picker) = mail_search::date_overlay(s, p)
+    {
+        root.child(picker)
+    } else {
+        root
+    };
+    let root = if s.settings.origin.is_some() {
+        root.child(settings::overlay(s, p, bounds))
+    } else {
+        root
+    };
+    tags::dialog(s, p, root)
+}
+
+#[cfg(test)]
+mod tests;

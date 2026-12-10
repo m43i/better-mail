@@ -1,0 +1,20 @@
+# Glossary
+
+- **All inboxes** is the Mail view combining messages from every account in newest-first order.
+- **Account** identifies one configured mailbox and its credentials.
+- **Folder** is a provider mailbox, label or virtual collection within an account.
+- **Local draft** is an editable outgoing message stored on this device for one sending account.
+- **Context rail** switches between the Mail, Calendar and Contacts views.
+- **Conversation** is a private grouping of messages. Its display title, membership and filing state belong to this client.
+- **Reply later** holds conversations awaiting a reply. **Set aside** holds conversations kept for reference.
+- **Screener** holds conversations started by unfamiliar senders in an account that screens new senders. **Screened out** keeps mail from senders you declined. Neither changes the server.
+- **Feed** holds newsletters and other reading. **Paper Trail** holds receipts and confirmations.
+- **Sender decision** remembers whether a sender's new conversations go to the inbox, Feed, Paper Trail or Screened out.
+- **Power through new** steps through the unread messages in the current All inboxes results, one message at a time.
+- **Local appointment** is an editable calendar event saved on the device. Provider appointments appear in the same calendar views.
+- **Tag** is a named color saved on this device that marks conversations and appointments. Provider labels, categories and calendars are separate and unchanged.
+- **Date navigator** is the month beside the calendar grid. It pages independently and selects the day the grid shows.
+
+- **Mail search** combines free text with account, address, subject, date, and message-state criteria.
+- **Filing rule** files a newly indexed inbox conversation into Reply Later, Set Aside, Feed or Paper Trail when its sender and subject match.
+- **Contact** is a saved address-book entry or a correspondent suggested from indexed mail.

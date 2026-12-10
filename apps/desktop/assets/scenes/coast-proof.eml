@@ -1,0 +1,39 @@
+From: Avery Chen <avery@example.org>
+Reply-To: avery@example.org
+To: Alex <alex@example.org>
+Subject: Field notes from the coast
+Date: Wed, 9 Dec 2026 10:42:00 +0000
+Message-ID: <coast-proof@example.org>
+In-Reply-To: <coast-edit@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="coast-related"
+
+--coast-related
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+<p>Hi Alex,</p>
+<p>The light along the seawall held. I think we have our <strong>opening photograph</strong> for the winter issue.</p>
+<h3>Print proof</h3>
+<p>Here are the six inks from yesterday’s test. The pale green finally holds its detail on uncoated stock.</p>
+<p><img src="cid:coast-inks@example.org" alt="Six ink swatches from slate blue to ochre"></p>
+<p>Could you check the captions in the <a href="https://example.org/coast/proof">page proofs</a> before Thursday?</p>
+<p>Thanks,<br>Avery</p>
+--coast-related
+Content-Type: image/png; name="coast-inks.png"
+Content-ID: <coast-inks@example.org>
+Content-Disposition: inline; filename="coast-inks.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAeAAAABACAIAAABN3TOYAAACIklEQVR42u3UMQ2AMAAEwJrBRTcG
+tJAUG2hgJPXABCMjQRM++EtOw5WhjlGmuUVZ+x7luM8oz9WjvNsSpQha0IIWtKAFLWhBC1rQgha0
+oAUtaEELWtCCFrSgBS1oQQta0IIWtKAFLWhBC1rQgha0oAUtaEELWtCCFrSgBS1oQQta0IIWtKAF
+LWhBC1rQgha0oAUtaEELWtCCFrSgBS1oQQta0IIWtKAFLWhBC1rQgha0oAUtaEELWtCCFrSgBS1o
+QQta0IIWtKAFLWhBC1rQgha0oAUtaEELWtCCFrSgBS1oQQta0IIWtKAFLWhBC1rQgha0oAUtaEEL
+WtCCFrSgBS1oQQta0IIWtKAFLWhBC1rQgha0oAUtaEELWtCCFrSgBS1oQQta0IIWtKAFLWhBC1rQ
+gha0oAUtaEELWtCCFrSgBS1oQQta0IIWtKAFLWhBC1rQgha0oAUtaEELWtCCFrSgBS1oQQta0IIW
+tKAFLWhBC1rQgha0oAUtaEELWtCCFrSgBS1oQQta0IIWtKAFLWhBC1rQgha0oAUtaEELWtCCFrSg
+BS1oQQta0IIWtKAFLWhBC1rQgha0oAUtaEELWtCCFrSgBS1oQQta0IIWtKAFLWhBC1rQgha0oAUt
+aEELWtCCFrSgBS1oQQta0IIWtKAFLWhBC1rQgha0oAUtaEELWtCCFrSgBS1oQQta0IIWtKAFLWhB
+C1rQgha0oAUt6L/7ADQHf18cZhKAAAAAAElFTkSuQmCC
+--coast-related--
