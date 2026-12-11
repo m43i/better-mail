@@ -231,6 +231,12 @@ impl Select {
                 );
             }
             let choose = choice.choose;
+            // The selection fill pairs with its own text colour, as in the sidebar.
+            let ink = if choice.selected {
+                p.sidebar_selected_text
+            } else {
+                p.ink
+            };
             rows = rows.child(
                 press(
                     row()
@@ -248,8 +254,8 @@ impl Select {
                         .focus_highlight(p.hover)
                         .hover(p.hover)
                         .children(choice.swatch.map(|c| dot(c, 7.)))
-                        .child(label(&choice.label, NAV, p.ink).grow(1.).min_w(0.).wrap())
-                        .children(choice.selected.then(|| icon(&CHECK, 14.).color(p.accent))),
+                        .child(label(&choice.label, NAV, ink).grow(1.).min_w(0.).wrap())
+                        .children(choice.selected.then(|| icon(&CHECK, 14.).color(ink))),
                     choice.key,
                     &choice.label,
                     move |s| {

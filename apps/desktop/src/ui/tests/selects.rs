@@ -182,3 +182,20 @@ fn the_compact_settings_navigation_should_keep_the_sidebar_colours() {
         .expect("the navigation lists its pages");
     assert_eq!(list.fill, p.side);
 }
+
+#[test]
+fn a_selects_chosen_option_should_read_in_the_selection_text_colour() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let p = Palette::from_colors(&s.appearance.colors(true, None, false));
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "open-settings");
+    press(&mut rt, "settings-sync-interval");
+    let chosen = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.contains("settings-sync-interval-list"))
+        .filter(|e| e.text.is_some())
+        .find(|e| e.text_color == Some(p.sidebar_selected_text));
+    assert!(chosen.is_some(), "the chosen option reads on its selection");
+}
