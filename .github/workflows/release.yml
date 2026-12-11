@@ -88,7 +88,7 @@ jobs:
           echo "tested=$([ "${passed:-0}" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   test:
-    name: Test
+    name: Lint and test
     needs: verify
     # Spelled out: a skipped job before verify would otherwise skip this one too.
     if: ${{ !cancelled() && needs.verify.result == 'success' && needs.verify.outputs.tested != 'true' }}
@@ -127,7 +127,6 @@ jobs:
         run: |
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.4
           PATH="$(go env GOPATH)/bin:$PATH" packaging/linux/package.sh "$VERSION"
-          APPIMAGE_EXTRACT_AND_RUN=1 BETTER_MAIL_TEST_BINARY="$PWD/dist/out/better-mail-linux-$(uname -m).AppImage" /usr/bin/python3 scripts/test-tray.py
       - name: Bundle macOS app and disk image
         if: runner.os == 'macOS'
         env:

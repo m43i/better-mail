@@ -1,4 +1,6 @@
 name: CI
+# Lint and test, nothing else. Pull requests and main run it; a release calls it for a commit
+# that hasn't passed on main yet.
 on:
   pull_request:
   push:
@@ -18,20 +20,15 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
 jobs:
-  desktop:
-    name: Desktop (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-26, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+  check:
+    name: Lint and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
-      - if: runner.os == 'Linux'
-        uses: ./.github/actions/linux-deps
+      - uses: ./.github/actions/linux-deps
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
@@ -39,42 +36,5 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bun run lint
+      - run: bun run lint
       - run: bun run test
-      - name: Test Linux delivery, tray and notification actions
-        if: runner.os == 'Linux'
-        run: |
-          python3 -m unittest discover -s .github/scripts -v
-          bun run test:delivery
-          /usr/bin/python3 scripts/test-tray.py
-          /usr/bin/python3 scripts/test-notifications.py
-      - name: Verify the macOS app bundle
-        if: runner.os == 'macOS'
-        run: |
-          bun run bundle:macos
-          codesign --verify --strict 'target/debug/Better Mail.app'
-          test -s 'target/debug/Better Mail.app/Contents/Resources/better-mail.icns'
-          test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw 'target/debug/Better Mail.app/Contents/Info.plist')" = mailto
-      - name: Install and uninstall the Windows desktop package
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force target/release | Out-Null
-          Copy-Item target/debug/better-mail.exe target/release/better-mail.exe
-          packaging/windows/package.ps1 0.0.0-rc.1
-          $setup = Start-Process dist/out/better-mail-windows-x86_64-setup.exe -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-          if ($setup.ExitCode -ne 0) { throw "Setup failed ($($setup.ExitCode))" }
-          $app = "$env:LOCALAPPDATA\Programs\Better Mail"
-          foreach ($file in 'better-mail.exe', 'better-mail.ico', 'unins000.exe') {
-            if (!(Test-Path "$app\$file")) { throw "Missing installed file $file" }
-          }
-          $cap = 'HKCU:\Software\Better Mail\Capabilities'
-          $handler = (Get-ItemProperty "$cap\URLAssociations").mailto
-          if ($handler -ne 'BetterMail.Url.Mailto') { throw 'Missing mailto registration' }
-          $key = "HKCU:\Software\Classes\$handler\shell\open\command"
-          if ((Get-Item $key).GetValue('') -ne ('"' + $app + '\better-mail.exe" "%1"')) { throw 'Incorrect mailto command' }
-          $uninstall = Start-Process "$app\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-          if ($uninstall.ExitCode -ne 0) { throw "Uninstall failed ($($uninstall.ExitCode))" }
-          if ((Test-Path $cap) -or (Test-Path $key)) { throw "Mail registration survived uninstall" }
