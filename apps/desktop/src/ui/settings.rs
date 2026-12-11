@@ -201,6 +201,8 @@ fn compact_nav(s: &State, p: Palette, list: El) -> El {
                 L::Preferences.get(),
                 move |s| s.settings.navigation_open = !open,
             )
+            // Return opens the pages rather than submitting a form on the page below.
+            .press_on_return()
             .has_popup(rune::HasPopup::Listbox)
             .controls("settings-navigation-list")
             .expanded(open),

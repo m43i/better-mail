@@ -132,14 +132,16 @@ fn chooser(s: &State, _: &mut rune::Cx<State>) -> El {
     use crate::ui::select::{Choice, Select};
     let p = Palette::from_colors(&s.appearance.colors(true, None, false));
     let chosen = s.preferences.confirm_external_links;
-    col().child(
-        Select::new("pick", "Calendar")
-            .choices([
-                Choice::new("pick-default", "Default calendar", chosen, |_| {})
-                    .under("alex@example.org"),
-            ])
-            .view(s, p),
-    )
+    col()
+        .child(
+            Select::new("pick", "Calendar")
+                .choices([
+                    Choice::new("pick-default", "Default calendar", chosen, |_| {})
+                        .under("alex@example.org"),
+                ])
+                .view(s, p),
+        )
+        .children(crate::ui::select::floating())
 }
 
 fn spoken(rt: &Runtime<State>, key: &str) -> Option<String> {
@@ -412,4 +414,38 @@ fn a_menu_should_highlight_only_the_action_the_keyboard_moved_to() {
         .filter(|k| ["move", "trash", "read-flag"].contains(&k.as_str()))
         .collect();
     assert_eq!(lit, ["move"]);
+}
+
+#[test]
+fn return_on_the_compact_settings_navigation_should_open_its_pages() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 600.);
+    press(&mut rt, "open-settings");
+    press(&mut rt, "settings-add-account");
+    press(&mut rt, "settings-navigation");
+    for key in [rune::Key::Escape, rune::Key::Enter] {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        for _ in 0..10 {
+            rt.frame(1. / 60.);
+        }
+    }
+    assert!(rt.state.settings.navigation_open);
+    assert!(rt.state.notice.is_empty(), "{}", rt.state.notice);
+}
+
+#[test]
+fn options_under_a_heading_should_name_it() {
+    let mut s = State::default();
+    s.preferences.confirm_external_links = true;
+    let mut rt = Runtime::new(s, chooser, (400., 300.), Env::new(true, 1.));
+    rt.frame(0.);
+    press(&mut rt, "pick");
+    assert_eq!(
+        spoken(&rt, "pick-default").as_deref(),
+        Some("Default calendar, alex@example.org")
+    );
 }

@@ -250,6 +250,11 @@ impl Select {
                 );
             }
             let choose = choice.choose;
+            // Options under different headings may share a label, so the heading is spoken too.
+            let spoken = match &choice.heading {
+                Some(heading) => format!("{}, {heading}", choice.label),
+                None => choice.label.clone(),
+            };
             // The selection fill pairs with its own text colour, as in the sidebar.
             let ink = if choice.selected {
                 p.sidebar_selected_text
@@ -276,7 +281,7 @@ impl Select {
                         .child(label(&choice.label, NAV, ink).grow(1.).min_w(0.).wrap())
                         .children(choice.selected.then(|| icon(&CHECK, 14.).color(ink))),
                     choice.key,
-                    &choice.label,
+                    &spoken,
                     move |s| {
                         s.open_select = None;
                         choose(s);
