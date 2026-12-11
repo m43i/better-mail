@@ -39,8 +39,9 @@
 ## Install
 
 > [!NOTE]
-> Better Mail has no published release yet. Until the first one, build it from source as described
-> under [Develop](#develop); the commands below work from then on.
+> Better Mail has no stable release yet. Until the first one, build it from source as described
+> under [Develop](#develop), or take a pre-release from
+> [Releases](https://github.com/m43i/better-mail/releases); the commands below work from then on.
 
 Everything comes from the latest release on
 [Releases](https://github.com/m43i/better-mail/releases/latest). On macOS and Windows, download the
@@ -186,8 +187,9 @@ choose:
 - the mail, calendar and contact servers of your accounts, and the sign-in servers they point it to;
 - while setting up an account whose provider it doesn't recognize, Thunderbird's autoconfiguration
   service and your domain's own servers, which learn the address's domain;
-- with maps shown (on by default; the calendar's options turn them off), OpenStreetMap's Nominatim, which
-  learns an appointment's location when you open its details, and OpenFreeMap for the map tiles;
+- on Linux and macOS, with maps shown (on by default; the calendar's options turn them off),
+  OpenStreetMap's Nominatim, which learns an appointment's location when you open its details, and
+  OpenFreeMap for the map tiles;
 - images in letters you allow, and links you open.
 
 Your mail, its index and your conversations, piles and tags stay on your computer. Passwords and
