@@ -122,8 +122,8 @@ pub struct CalendarCollection {
     #[serde(default)]
     pub writable: bool,
     /// Whether new appointments can be added, which providers grant apart from editing
-    /// (CalDAV's `bind`, an own Outlook calendar). `None` is unknown: a collection saved before
-    /// providers reported it, until the next refresh.
+    /// (CalDAV's `bind`, an own Outlook calendar). `None` when the provider's answer or the saved
+    /// collection doesn't say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creatable: Option<bool>,
 }
