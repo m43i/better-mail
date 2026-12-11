@@ -30,10 +30,24 @@ pub(crate) struct Document {
     loading: Option<Arc<()>>,
     pub failed: bool,
 }
+/// How the reader shows an HTML body.
+pub(crate) enum Reading {
+    /// A designed letter, drawn as authored.
+    Designed(Document),
+    /// Plain HTML, in the structured reader.
+    Plain(mail_core::StructuredBody),
+    /// Too large for either; the letter's stored structured body stands.
+    Stored,
+}
+
 impl Document {
-    pub fn parse(raw: &str, images: &mut ReaderImages) -> Option<Self> {
-        let source = Source::parse(raw, images)?;
-        Some(Self {
+    pub fn read(raw: &str, images: &mut ReaderImages) -> Reading {
+        let source = match Source::parse(raw, images) {
+            source::Parsed::Designed(source) => source,
+            source::Parsed::Plain(body) => return Reading::Plain(body),
+            source::Parsed::TooLarge => return Reading::Stored,
+        };
+        Reading::Designed(Self {
             remote: source.remote.clone(),
             source: Arc::new(source),
             probe: format!("mail-viewport-{}", mail_core::Uuid::new_v4()),
@@ -43,6 +57,13 @@ impl Document {
             loading: None,
             failed: false,
         })
+    }
+    /// The designed letter in `raw`, if it is one.
+    pub fn parse(raw: &str, images: &mut ReaderImages) -> Option<Self> {
+        match Self::read(raw, images) {
+            Reading::Designed(document) => Some(document),
+            Reading::Plain(_) | Reading::Stored => None,
+        }
     }
     pub(crate) fn prepare_for_open(
         &mut self,
@@ -117,6 +138,9 @@ impl Document {
     }
 }
 
+/// Key of the reader's scroll viewport, which long letters measure their tiles against.
+pub(crate) const READER_SCROLL: &str = "reader-scroll";
+
 type LayoutJob = Box<dyn FnOnce() + Send>;
 
 pub(crate) fn queue_layout(job: LayoutJob) {
@@ -172,6 +196,40 @@ impl State {
             self.apply_mail_layout(layout);
         }
         true
+    }
+    /// A tile of a long letter came near the viewport or moved away from it. False when nothing
+    /// the view shows changed.
+    fn near_mail_tile(&mut self, index: usize, near: bool) -> bool {
+        let Some(Document {
+            layout: BodyLayout::Ready(layout),
+            ..
+        }) = self.reader.document.as_mut()
+        else {
+            return false;
+        };
+        let drawn = layout.has_tile(index);
+        let Some(live) = layout.near_tile(index, near) else {
+            return drawn != layout.has_tile(index);
+        };
+        if let Some(handle) = self.handle.clone() {
+            queue_layout(Box::new(move || {
+                let pixels = Layout::draw_tile(live, index);
+                handle.update_if(move |s, _| s.install_mail_tile(live, index, pixels));
+            }));
+        } else {
+            let pixels = Layout::draw_tile(live, index);
+            self.install_mail_tile(live, index, pixels);
+        }
+        true
+    }
+    fn install_mail_tile(&mut self, live: u64, index: usize, pixels: Option<rune::Pixels>) -> bool {
+        match self.reader.document.as_mut() {
+            Some(Document {
+                layout: BodyLayout::Ready(layout),
+                ..
+            }) => layout.install_tile(live, index, pixels),
+            _ => false,
+        }
     }
     fn apply_mail_layout(&mut self, layout: Option<Layout>) {
         let Some(doc) = self.reader.document.as_mut() else {
@@ -296,6 +354,124 @@ mod tests {
             shows_plain(&rt),
             "an unrenderable document still needs a readable alternative"
         );
+    }
+
+    /// A letter taller than 12 million CSS pixels at this width, the old limit for drawing it at
+    /// all, in a reader scrolled by the wheel.
+    fn long_letter() -> rune::Runtime<State> {
+        let rows: String = (0..1200)
+            .map(|i| format!(r#"<tr><td style="background:#eeeeee">Row {i}</td></tr>"#))
+            .collect();
+        let mut state = State::default();
+        state.reader.document = Document::parse(
+            &format!(r#"<table width="100%">{rows}</table>"#),
+            &mut state.reader_images,
+        );
+        let mut rt = rune::Runtime::new(
+            state,
+            |s, cx| {
+                let palette =
+                    Palette::from_colors(&s.appearance.colors(cx.system_dark(), None, false));
+                let letter = s.reader.document.as_ref().unwrap().view(s, palette);
+                crate::ui::components::scroll(col().w_full().child(letter))
+                    .key(READER_SCROLL)
+                    .w_full()
+                    .h(400.)
+            },
+            (600., 400.),
+            rune::Env::new(false, 2.),
+        );
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut rune::Runtime<State>) {
+        for _ in 0..20 {
+            rt.frame(0.016);
+        }
+    }
+
+    /// Scroll far in one direction: negative wheel deltas scroll down.
+    fn scroll_to_end(rt: &mut rune::Runtime<State>, down: bool) {
+        for _ in 0..200 {
+            rt.wheel(300., 200., if down { -2000. } else { 2000. });
+            rt.frame(0.016);
+        }
+        settle(rt);
+    }
+
+    /// The tiles holding pixels, and how many tiles the letter has.
+    fn drawn(rt: &rune::Runtime<State>) -> (Vec<usize>, usize) {
+        match &rt.state.reader.document.as_ref().unwrap().layout {
+            BodyLayout::Ready(layout) => layout.drawn_tiles(),
+            _ => panic!("the long letter fell back to the structured reader"),
+        }
+    }
+
+    #[test]
+    fn a_letter_taller_than_the_raster_budget_draws_the_tiles_scrolled_to() {
+        let mut rt = long_letter();
+        let (top, count) = drawn(&rt);
+        // The first screen and the lookahead below it are drawn, the end of the letter is not.
+        assert!(
+            top.contains(&0) && top.contains(&3) && !top.contains(&(count - 1)),
+            "{top:?} of {count}"
+        );
+        scroll_to_end(&mut rt, true);
+        let (bottom, _) = drawn(&rt);
+        assert!(
+            bottom.contains(&(count - 1)) && !bottom.contains(&0),
+            "{bottom:?} of {count}"
+        );
+    }
+
+    #[test]
+    fn a_new_layout_of_a_long_letter_draws_where_the_reader_already_is() {
+        let mut rt = long_letter();
+        scroll_to_end(&mut rt, true);
+        // Loading images or resizing lays the letter out again while it is scrolled down.
+        rt.update(|s, _| {
+            s.reader.document.as_mut().unwrap().requested = None;
+            s.layout_mail(600., 2.);
+        });
+        settle(&mut rt);
+        let (drawn, count) = drawn(&rt);
+        assert!(drawn.contains(&(count - 1)), "{drawn:?} of {count}");
+    }
+
+    #[test]
+    fn a_superseded_layout_leaves_the_letter_on_screen_drawable() {
+        let mut rt = long_letter();
+        scroll_to_end(&mut rt, true);
+        rt.update(|s, _| {
+            let doc = s.reader.document.as_ref().unwrap();
+            // A resize finished after the reader moved on, then the next layout failed.
+            drop(Layout::render(
+                &doc.source,
+                &s.reader_images,
+                500,
+                2.,
+                || true,
+            ));
+            s.apply_mail_layout(None);
+        });
+        scroll_to_end(&mut rt, false);
+        let (drawn, _) = drawn(&rt);
+        assert!(drawn.contains(&0), "{drawn:?}");
+    }
+
+    #[test]
+    fn a_letter_lays_out_the_same_at_every_display_scale() {
+        let html = r#"<style>@media (min-height: 700px) { .tall { height: 300px } }</style>
+            <table width="100%"><tr><td><div class="tall">Hi</div></td></tr></table>"#;
+        let images = ReaderImages::default();
+        let doc = Document::parse(html, &mut ReaderImages::default()).unwrap();
+        let height = |scale| {
+            Layout::render(&doc.source, &images, 500, scale, || true)
+                .unwrap()
+                .height
+        };
+        assert_eq!(height(1.), height(2.));
     }
 
     #[test]

@@ -29,3 +29,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 [[test]]
 name = "images"
 required-features = ["pixbuf"]
+
+[[test]]
+name = "tiles"
+required-features = ["pixbuf"]

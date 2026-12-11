@@ -23,14 +23,26 @@ fn escaped(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// What reading an HTML body found.
+pub(super) enum Parsed {
+    Designed(Source),
+    /// Plain HTML, as the structured reader shows it.
+    Plain(mail_core::StructuredBody),
+    /// Too large to read again; the stored structured body stands.
+    TooLarge,
+}
+
 impl Source {
-    pub fn parse(raw: &str, images: &mut ReaderImages) -> Option<Self> {
+    pub fn parse(raw: &str, images: &mut ReaderImages) -> Parsed {
         if raw.len() > 2 * 1024 * 1024 {
-            return None;
+            return Parsed::TooLarge;
         }
         let doc = Html::parse_document(raw);
         if doc.tree.nodes().take(12001).count() > 12000 {
-            return None;
+            return Parsed::TooLarge;
+        }
+        if !mail_core::designed_html(&doc) {
+            return Parsed::Plain(mail_core::html_body(&doc));
         }
         let mut source = Self {
             html: String::with_capacity(raw.len()),
@@ -40,7 +52,7 @@ impl Source {
         };
         source.write(doc.root_element(), images, &mut 12_000_000, 0);
         source.html = litehtml::html::preprocess_attrs(&source.html);
-        Some(source)
+        Parsed::Designed(source)
     }
     fn write(
         &mut self,
@@ -79,11 +91,6 @@ impl Source {
         let mut src = None;
         let mut role = None;
         if tag == "img" {
-            let spacer = ["width", "height"].iter().any(|a| {
-                el.attr(a)
-                    .and_then(|v| v.trim_end_matches("px").parse::<u32>().ok())
-                    .is_some_and(|v| v <= 1)
-            });
             let raw = el
                 .attr("src")
                 .filter(|v| !v.trim().is_empty())
@@ -91,7 +98,7 @@ impl Source {
                 .or_else(|| el.attr("srcset")?.split_whitespace().next())
                 .unwrap_or("")
                 .trim();
-            let key = if spacer {
+            let key = if mail_core::spacer_image(el) {
                 None
             } else if let Some(cid) = mail_core::InlineImage::content_id(raw) {
                 Some(cid)

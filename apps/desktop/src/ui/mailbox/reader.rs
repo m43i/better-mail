@@ -140,6 +140,7 @@ pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
                     .items_center()
                     .child(content),
             )
+            .key(crate::ui::html_mail::READER_SCROLL)
             .grow(1.),
         )
         .child(response_bar(s, p, compact));
