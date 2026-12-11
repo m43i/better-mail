@@ -122,3 +122,46 @@ fn a_conversations_letters_should_open_over_the_letter_and_close_once_one_is_pic
     assert!(rt.state.expanded_thread.is_none());
     assert!(rt.find("thread-members-list").is_none());
 }
+
+fn chooser(s: &State, _: &mut rune::Cx<State>) -> El {
+    use crate::ui::select::{Choice, Select};
+    let p = Palette::from_colors(&s.appearance.colors(true, None, false));
+    let chosen = s.preferences.confirm_external_links;
+    col().child(
+        Select::new("pick", "Calendar")
+            .choices([
+                Choice::new("pick-default", "Default calendar", chosen, |_| {})
+                    .under("alex@example.org"),
+            ])
+            .view(s, p),
+    )
+}
+
+fn spoken(rt: &Runtime<State>, key: &str) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .and_then(|e| e.label)
+}
+
+#[test]
+fn a_select_should_name_its_choice_with_the_heading_it_sits_under() {
+    let mut s = State::default();
+    s.preferences.confirm_external_links = true;
+    let mut rt = Runtime::new(s, chooser, (400., 300.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert_eq!(
+        spoken(&rt, "pick").as_deref(),
+        Some("Calendar: Default calendar, alex@example.org")
+    );
+}
+
+#[test]
+fn a_select_whose_value_is_no_longer_offered_should_show_a_dash() {
+    let mut s = State::default();
+    s.preferences.confirm_external_links = false;
+    let mut rt = Runtime::new(s, chooser, (400., 300.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert_eq!(spoken(&rt, "pick").as_deref(), Some("Calendar: —"));
+    assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("—")));
+}

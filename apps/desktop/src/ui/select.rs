@@ -167,7 +167,12 @@ impl Select {
     pub fn view(mut self, s: &State, p: Palette) -> El {
         let open = s.open_select.as_deref() == Some(&self.key);
         let current = self.choices.iter().find(|c| c.selected);
-        let value = current.map_or("", |c| c.label.as_str());
+        // A value no choice offers any more, such as a folder that was renamed, shows as a dash.
+        let value = current.map_or("—", |c| c.label.as_str());
+        let spoken = match current.and_then(|c| c.heading.as_deref()) {
+            Some(heading) => format!("{}: {value}, {heading}", self.name),
+            None => format!("{}: {value}", self.name),
+        };
         let swatch = current.and_then(|c| c.swatch);
         let key = self.key.clone();
         let toggle = key.clone();
@@ -184,12 +189,9 @@ impl Select {
                 .child(label(value, NAV, p.ink).grow(1.).min_w(0.).truncate())
                 .child(icon(&DOWN, 15.).color(p.muted))
         });
-        let trigger = press(
-            trigger,
-            key.clone(),
-            &format!("{}: {value}", self.name),
-            move |s| s.open_select = (!open).then(|| toggle.clone()),
-        )
+        let trigger = press(trigger, key.clone(), &spoken, move |s| {
+            s.open_select = (!open).then(|| toggle.clone())
+        })
         .role("combobox")
         .has_popup(HasPopup::Listbox)
         .controls(format!("{}-list", self.key))
