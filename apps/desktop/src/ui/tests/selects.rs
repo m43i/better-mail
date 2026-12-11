@@ -272,3 +272,56 @@ fn a_resting_pointer_should_not_change_which_option_the_keyboard_picks() {
         SyncInterval::FiveMinutes
     );
 }
+
+#[test]
+fn a_popover_should_open_with_its_chosen_row_in_view() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 600.);
+    press(&mut rt, "open-settings");
+    press(&mut rt, "settings-navigation");
+    for key in [rune::Key::End, rune::Key::Enter] {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        for _ in 0..10 {
+            rt.frame(1. / 60.);
+        }
+    }
+    assert!(rt.state.settings.tab == crate::settings::Tab::Info);
+    press(&mut rt, "settings-navigation");
+    let list = rt.presented("settings-navigation-list").expect("list").0;
+    let info = rt.presented("settings-info").expect("Info").0;
+    assert!(
+        info[1] >= list[1] && info[1] + info[3] <= list[1] + list[3],
+        "Info {info:?} lies outside the list {list:?}"
+    );
+}
+
+#[test]
+fn a_conversations_letters_should_show_which_one_has_focus() {
+    let mut rt = reader();
+    let Some(count) = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.key)
+        .find(|k| k.starts_with("thread-members"))
+    else {
+        panic!("a conversation with letters");
+    };
+    press(&mut rt, &count);
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Down,
+        mods: Default::default(),
+    });
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    let focused = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.focused)
+        .expect("a letter has focus");
+    assert_eq!(focused.hover, 1., "{:?} shows its focus", focused.key);
+}

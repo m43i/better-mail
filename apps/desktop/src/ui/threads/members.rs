@@ -67,6 +67,9 @@ pub fn thread_header(s: &State, p: Palette) -> El {
                 380.,
                 members,
                 p,
+                s.selected_key
+                    .as_ref()
+                    .map(|k| format!("member-{}-{}-{}", k.account, k.folder, k.id)),
                 |s| s.expanded_thread = None,
             )
             .role("listbox")
@@ -176,5 +179,6 @@ fn member_row(
     )
     .role("option")
     .focus_selected(active)
+    .focus_fill(p.hover)
     .help(description)
 }

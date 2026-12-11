@@ -151,7 +151,7 @@ fn nav(s: &State, p: Palette, compact: bool) -> El {
 /// A narrow window shows the open page's name; pressing it lists the pages in a popover.
 fn compact_nav(s: &State, p: Palette, list: El) -> El {
     let open = s.settings.navigation_open;
-    let Some(&(_, title, glyph, _)) = SECTIONS.iter().find(|x| x.0 == s.settings.tab) else {
+    let Some(&(_, title, glyph, current)) = SECTIONS.iter().find(|x| x.0 == s.settings.tab) else {
         return list;
     };
     let trigger = row()
@@ -178,6 +178,7 @@ fn compact_nav(s: &State, p: Palette, list: El) -> El {
                 260.,
                 list,
                 p,
+                Some(current.to_owned()),
                 |s| s.settings.navigation_open = false,
             )
             // The pages are listed in the sidebar's colours, as in a wide window.

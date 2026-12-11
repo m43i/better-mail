@@ -343,9 +343,15 @@ fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> E
                 s.change(Action::Trash)
             }));
         crate::ui::select::float(
-            crate::ui::select::popover("more-mail-actions", rune::Align::End, 280., menu, p, |s| {
-                s.more_mail_actions = false
-            })
+            crate::ui::select::popover(
+                "more-mail-actions",
+                rune::Align::End,
+                280.,
+                menu,
+                p,
+                None,
+                |s| s.more_mail_actions = false,
+            )
             .role("menu")
             .label(L::MoreActions.get())
             .focus_group(),

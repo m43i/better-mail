@@ -70,15 +70,19 @@ impl LightDismiss for El {
 
 /// A card floating below the element keyed `anchor`, aligned to its `align` edge, keyed `{anchor}-list`, holding `content`
 /// and scrolling it past 320 points. Escape or a press outside runs `close`, and focus returns to
-/// the anchor. Give it the role and name of what it lists, and float it with [`float`].
+/// the anchor. It opens scrolled so the row keyed `reveal`, such as the chosen one, shows. Give
+/// it the role and name of what it lists, and float it with [`float`].
 pub fn popover(
     anchor: &str,
     align: Align,
     width: f32,
     content: El,
     p: Palette,
+    reveal: Option<String>,
     close: impl Fn(&mut State) + 'static,
 ) -> El {
+    let scroller = format!("{anchor}-scroll");
+    let list = scroller.clone();
     col()
         .key(format!("{anchor}-list"))
         .items_stretch()
@@ -90,7 +94,17 @@ pub fn popover(
         .shadow(4., 15., Color::BLACK.alpha(0.25))
         .padding(4.)
         .hit()
-        .child(scroll(content.w_full()).max_h(320.).shrink().min_h(0.))
+        .child(
+            scroll(col().key(scroller).w_full().child(content.w_full()))
+                .max_h(320.)
+                .shrink()
+                .min_h(0.),
+        )
+        .on_mount(move |_: &mut State, tx: &mut Tx| {
+            if let Some(row) = &reveal {
+                tx.scroll_center_unless_visible_in_instant(list.clone(), row.clone());
+            }
+        })
         .light_dismiss(close)
         .focus_return(anchor.to_string())
         .anchored_fit(anchor.to_string(), Side::Bottom, align, 4.)
@@ -213,6 +227,11 @@ impl Select {
     }
 
     fn list(self, p: Palette) -> El {
+        let chosen = self
+            .choices
+            .iter()
+            .find(|c| c.selected)
+            .map(|c| c.key.clone());
         let mut rows = col().w_full().gap(2.);
         let mut heading = None;
         for choice in self.choices {
@@ -268,7 +287,7 @@ impl Select {
                 .focus_selected(choice.selected),
             );
         }
-        popover(&self.key, Align::Start, 280., rows, p, |s| {
+        popover(&self.key, Align::Start, 280., rows, p, chosen, |s| {
             s.open_select = None
         })
         .role("listbox")

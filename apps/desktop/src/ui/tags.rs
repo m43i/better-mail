@@ -162,6 +162,7 @@ pub fn tag_field(s: &State, p: Palette, target: &TagTarget, key: &str) -> El {
                 320.,
                 picker(s, p, target, key).padding(6.),
                 p,
+                None,
                 |s| s.tags.picker = None,
             )
             .role("dialog")
