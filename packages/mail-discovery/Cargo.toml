@@ -8,4 +8,5 @@ mail-core.workspace = true
 lettre.workspace = true
 reqwest.workspace = true
 roxmltree = "0.21"
-hickory-resolver = "0.24.4"
+hickory-resolver = "0.26.2"
+tokio = { version = "1", features = ["rt", "net", "time"] }

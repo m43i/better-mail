@@ -1,5 +1,5 @@
 //! Email-first setup. Discovery uses only the domain and never needs credentials.
-use hickory_resolver::{Resolver, system_conf::read_system_conf};
+use hickory_resolver::{TokioResolver, proto::rr::RData};
 use mail_core::Endpoint;
 use reqwest::blocking::Client;
 use std::{io::Read, time::Duration};
@@ -236,20 +236,37 @@ fn server(host: &str, port: u16, starttls: bool, user: &str) -> Server {
     }
 }
 fn mx(domain: &str) -> Option<Vec<String>> {
-    let (config, mut options) = read_system_conf().ok()?;
-    options.attempts = 1;
-    options.timeout = Duration::from_secs(2);
-    let response = Resolver::new(config, options)
-        .ok()?
-        .mx_lookup(format!("{domain}."))
+    // The resolver is asynchronous; discovery runs on a worker, which waits for it here.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
         .ok()?;
-    let best = response.iter().map(|m| m.preference()).min()?;
+    let response = runtime.block_on(async {
+        let mut builder = TokioResolver::builder_tokio().ok()?;
+        builder.options_mut().attempts = 1;
+        builder.options_mut().timeout = Duration::from_secs(2);
+        builder
+            .build()
+            .ok()?
+            .mx_lookup(format!("{domain}."))
+            .await
+            .ok()
+    })?;
+    let exchanges: Vec<_> = response
+        .answers()
+        .iter()
+        .filter_map(|record| match &record.data {
+            RData::MX(mx) => Some(mx),
+            _ => None,
+        })
+        .collect();
+    let best = exchanges.iter().map(|mx| mx.preference).min()?;
     Some(
-        response
+        exchanges
             .iter()
-            .filter(|m| m.preference() == best)
-            .map(|m| {
-                m.exchange()
+            .filter(|mx| mx.preference == best)
+            .map(|mx| {
+                mx.exchange
                     .to_utf8()
                     .trim_end_matches('.')
                     .to_ascii_lowercase()
@@ -261,6 +278,12 @@ fn mx(domain: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "queries the system's DNS resolver"]
+    fn a_domain_should_resolve_its_preferred_mail_exchanges() {
+        let hosts = mx("gmail.com").unwrap_or_default();
+        assert_eq!(hosts, ["gmail-smtp-in.l.google.com"]);
+    }
     #[test]
     fn icloud_uses_distinct_usernames_and_the_same_password_workflow() {
         let a = Address::parse("  Jane@ICLOUD.com ").unwrap();
