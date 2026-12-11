@@ -135,14 +135,22 @@ fn page_key(s: &State) -> String {
         Screen::Contacts => "contacts",
         Screen::Organize => "organize",
         Screen::Remove | Screen::Move => "mail-dialog",
-        Screen::Accounts
-        | Screen::Preset(_)
-        | Screen::Password
-        | Screen::OAuth(_)
-        | Screen::Servers
-        | Screen::Ews => "setup",
+        setup => return format!("page-{}", setup_step(setup)),
     };
     format!("page-{name}")
+}
+
+/// The account setup step `screen` shows, naming its provider, so each step is a page of its own.
+pub(crate) fn setup_step(screen: Screen) -> String {
+    match screen {
+        Screen::Preset(preset) => format!("setup-{preset:?}"),
+        Screen::OAuth(mail_engine::Cloud::Google) => "setup-google".into(),
+        Screen::OAuth(mail_engine::Cloud::Microsoft) => "setup-microsoft".into(),
+        Screen::Password => "setup-password".into(),
+        Screen::Servers => "setup-servers".into(),
+        Screen::Ews => "setup-ews".into(),
+        _ => "setup".into(),
+    }
 }
 
 /// Wraps a page so it switches at once; see [`page_key`].

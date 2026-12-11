@@ -56,6 +56,10 @@ fn main() {
         scenes: &[
             ("manual-setup", |s| s.login.manual_open = true),
             ("mailbox", scenes::mailbox),
+            ("mailbox-more-actions", |s| {
+                scenes::mailbox(s);
+                s.more_mail_actions = true;
+            }),
             ("html-mail", scenes::html_mail),
             ("mailbox-syncing", scenes::syncing),
             ("mailbox-catch-up", |s| {
@@ -307,9 +311,11 @@ fn main() {
 fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     use rune::Key;
     use state::Screen;
+    // A prompt or popover owns the keyboard until it closes.
     if s.link_prompt.is_some()
         || s.delete_prompt.is_some()
         || s.selection.confirm_permanent.is_some()
+        || ui::select::showing()
     {
         return false;
     }

@@ -164,14 +164,19 @@ fn compact_nav(s: &State, p: Palette, list: El) -> El {
         )
         .child(icon(&DOWN, 15.).color(p.muted));
     if open {
-        let pages = scroll(list.role("tablist").label(L::Preferences.get())).max_h(360.);
-        super::select::float(super::select::popover(
-            "settings-navigation",
-            260.,
-            pages,
-            p,
-            |s| s.settings.navigation_open = false,
-        ));
+        super::select::float(
+            super::select::popover(
+                "settings-navigation",
+                rune::Align::Start,
+                260.,
+                list,
+                p,
+                |s| s.settings.navigation_open = false,
+            )
+            .role("tablist")
+            .label(L::Preferences.get())
+            .focus_group(),
+        );
     }
     col()
         .w_full()
@@ -185,6 +190,7 @@ fn compact_nav(s: &State, p: Palette, list: El) -> El {
                 L::Preferences.get(),
                 move |s| s.settings.navigation_open = !open,
             )
+            .controls("settings-navigation-list")
             .expanded(open),
         )
 }
@@ -275,7 +281,11 @@ pub(super) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
         ));
     let body_content = super::switches_at_once(
         col()
-            .key(format!("settings-page-{}", s.settings.tab as u8))
+            .key(if s.settings.connecting {
+                format!("settings-{}", super::setup_step(s.screen))
+            } else {
+                format!("settings-page-{}", s.settings.tab as u8)
+            })
             .grow(1.)
             .min_h(0.)
             .min_w(0.)

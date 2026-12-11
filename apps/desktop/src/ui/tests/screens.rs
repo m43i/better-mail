@@ -2,12 +2,18 @@
 use super::*;
 
 /// Presses `trigger`, then checks that one frame later every element in `keys` already shows
-/// where and how it rests.
-fn switches_at_once(rt: &mut Runtime<State>, trigger: &str, keys: &[&str]) {
+/// where and how it rests, and those in `gone` have left.
+fn switches_at_once(rt: &mut Runtime<State>, trigger: &str, keys: &[&str], gone: &[&str]) {
     let (x, y) = rt.find(trigger).expect(trigger);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1. / 60.);
+    for key in gone {
+        assert!(
+            rt.presented(key).is_none(),
+            "{key} still shows after {trigger}"
+        );
+    }
     let first: Vec<_> = keys.iter().map(|k| rt.presented(k)).collect();
     for _ in 0..60 {
         rt.frame(1. / 60.);
@@ -28,13 +34,15 @@ fn switching_between_mail_calendar_and_contacts_should_not_animate() {
         &mut rt,
         "context-calendar",
         &["calendar-view", "context-rail"],
+        &[],
     );
     switches_at_once(
         &mut rt,
         "context-contacts",
         &["contacts-view", "context-rail"],
+        &[],
     );
-    switches_at_once(&mut rt, "context-mail", &["context-rail"]);
+    switches_at_once(&mut rt, "context-mail", &["context-rail"], &[]);
 }
 
 #[test]
@@ -46,15 +54,30 @@ fn opening_settings_and_changing_pages_should_not_animate() {
         &mut rt,
         "open-settings",
         &["settings-dialog", "settings-scroll"],
+        &[],
     );
     switches_at_once(
         &mut rt,
         "settings-appearance",
         &["settings-dialog", "settings-scroll"],
+        &[],
     );
     switches_at_once(
         &mut rt,
         "settings-accounts",
         &["settings-dialog", "settings-scroll"],
+        &[],
+    );
+}
+
+#[test]
+fn account_setup_steps_should_switch_without_morphing() {
+    let mut rt = runtime(State::default(), 1180.);
+    press(&mut rt, "manual-setup");
+    switches_at_once(
+        &mut rt,
+        "icloud",
+        &["account-card"],
+        &["google", "exchange"],
     );
 }

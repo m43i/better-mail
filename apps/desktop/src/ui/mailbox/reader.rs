@@ -320,57 +320,76 @@ fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> E
     } else {
         bar = bar.child(el().grow(1.));
     }
-    bar = bar.child(
-        icon_button(p, "more-mail-actions", L::MoreActions, &OPTIONS, |s| {
-            s.more_mail_actions = !s.more_mail_actions
-        })
-        .expanded(s.more_mail_actions)
-        .fill(if s.more_mail_actions {
-            p.selected
-        } else {
-            Color::TRANSPARENT
-        }),
-    );
-    if !s.more_mail_actions {
-        return bar;
-    }
-    let read = item.read;
-    col().child(bar).child(
-        row()
-            .key("secondary-mail-actions")
-            .w_full()
-            .px(12.)
-            .pb(6.)
-            .gap(4.)
-            .center_y()
-            .child(el().grow(1.))
-            .child(icon_button(
+    let open = s.more_mail_actions;
+    if open {
+        let read = item.read;
+        let trash = s
+            .selected_key
+            .as_ref()
+            .map_or(L::Trash, |k| s.delete_label(k.account));
+        let menu = col()
+            .gap(2.)
+            .child(menu_item(
                 p,
                 "read-flag",
                 if read { L::MarkUnread } else { L::MarkRead },
                 &MAIL,
-                move |s| {
-                    s.more_mail_actions = false;
-                    s.change(Action::Read(!read));
-                },
+                move |s| s.change(Action::Read(!read)),
             ))
-            .child(icon_button(p, "move", L::Move, &FOLDER, |s| {
-                s.more_mail_actions = false;
-                s.screen = Screen::Move;
+            .child(menu_item(p, "move", L::Move, &FOLDER, |s| {
+                s.screen = Screen::Move
             }))
-            .child(icon_button(
-                p,
-                "trash",
-                s.selected_key
-                    .as_ref()
-                    .map_or(L::Trash, |k| s.delete_label(k.account)),
-                &TRASH,
-                |s| {
-                    s.more_mail_actions = false;
-                    s.change(Action::Trash);
-                },
-            )),
+            .child(menu_item(p, "trash", trash, &TRASH, |s| {
+                s.change(Action::Trash)
+            }));
+        crate::ui::select::float(
+            crate::ui::select::popover("more-mail-actions", rune::Align::End, 280., menu, p, |s| {
+                s.more_mail_actions = false
+            })
+            .role("menu")
+            .label(L::MoreActions.get())
+            .focus_group(),
+        );
+    }
+    bar.child(
+        icon_button(p, "more-mail-actions", L::MoreActions, &OPTIONS, |s| {
+            s.more_mail_actions = !s.more_mail_actions
+        })
+        .has_popup(rune::HasPopup::Menu)
+        .controls("more-mail-actions-list")
+        .expanded(open)
+        .fill(if open { p.selected } else { Color::TRANSPARENT }),
     )
+}
+
+/// One action of the reader's More menu; choosing it closes the menu.
+fn menu_item(
+    p: Palette,
+    key: &str,
+    name: L,
+    glyph: &'static rune::Icon,
+    act: impl Fn(&mut State) + 'static,
+) -> El {
+    press(
+        row()
+            .w_full()
+            .min_h(30.)
+            .px(10.)
+            .gap(9.)
+            .center_y()
+            .radius(5.)
+            .focus_highlight(p.hover)
+            .hover(p.hover)
+            .child(icon(glyph, 15.).color(p.muted))
+            .child(label(name.get(), NAV, p.ink).grow(1.).min_w(0.).wrap()),
+        key,
+        name.get(),
+        move |s| {
+            s.more_mail_actions = false;
+            act(s);
+        },
+    )
+    .role("menuitem")
 }
 
 fn sender(s: &State, p: Palette, item: &mail_core::Summary, letter: &mail_core::Letter) -> El {

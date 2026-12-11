@@ -147,18 +147,25 @@ pub fn tag_field(s: &State, p: Palette, target: &TagTarget, key: &str) -> El {
                 };
             },
         )
+        .has_popup(rune::HasPopup::Dialog)
+        .controls(format!("{key}-tags-list"))
         .expanded(open)
         .help(L::Tags.get()),
     );
     if open {
         let anchor = format!("{key}-tags");
-        super::select::float(super::select::popover(
-            &anchor,
-            320.,
-            picker(s, p, target, key).padding(6.),
-            p,
-            |s| s.tags.picker = None,
-        ));
+        super::select::float(
+            super::select::popover(
+                &anchor,
+                rune::Align::Start,
+                320.,
+                picker(s, p, target, key).padding(6.),
+                p,
+                |s| s.tags.picker = None,
+            )
+            .role("dialog")
+            .label(L::Tags.get()),
+        );
     }
     line
 }

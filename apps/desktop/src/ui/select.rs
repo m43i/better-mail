@@ -3,31 +3,50 @@
 //! ([`State::open_select`]); Escape or a press outside closes it.
 use super::components::*;
 use crate::state::State;
-use rune::{Align, Color, El, Key, KeyEvent, Side, Tx, col, icon, row};
-use std::{cell::RefCell, rc::Rc};
+use rune::{Align, Color, El, HasPopup, Key, KeyEvent, Side, Tx, col, icon, row};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 glyph!(CHECK, "m5 12 5 5 9-10");
 
 thread_local! {
-    static FLOATING: RefCell<Vec<El>> = const { RefCell::new(Vec::new()) };
+    static FLOATING: RefCell<Vec<(El, bool)>> = const { RefCell::new(Vec::new()) };
+    static SHOWING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Floats `overlay` over the window. The view attaches it at its root once it's built, outside
 /// every container that would clip it.
 pub fn float(overlay: El) {
-    FLOATING.with_borrow_mut(|f| f.push(overlay));
+    FLOATING.with_borrow_mut(|f| f.push((overlay, true)));
+}
+
+/// Floats `overlay` like [`float`], for a list that leaves the keyboard with the field it
+/// suggests for, such as recipient suggestions.
+pub fn float_beside(overlay: El) {
+    FLOATING.with_borrow_mut(|f| f.push((overlay, false)));
 }
 
 /// The overlays floated while building this view, to attach at its root.
 pub(super) fn floating() -> Vec<El> {
-    FLOATING.with_borrow_mut(std::mem::take)
+    let overlays = FLOATING.with_borrow_mut(std::mem::take);
+    SHOWING.set(overlays.iter().any(|(_, modal)| *modal));
+    overlays.into_iter().map(|(overlay, _)| overlay).collect()
 }
 
-/// A card floating below the element keyed `anchor`, keyed `{anchor}-list`, holding `content`.
-/// Escape or a press outside runs `close`, and focus returns to the anchor. Float it with
-/// [`float`].
+/// Whether the window shows a floating list. It owns the keyboard until it closes, so app
+/// shortcuts wait.
+pub fn showing() -> bool {
+    SHOWING.get()
+}
+
+/// A card floating below the element keyed `anchor`, aligned to its `align` edge, keyed `{anchor}-list`, holding `content`
+/// and scrolling it past 320 points. Escape or a press outside runs `close`, and focus returns to
+/// the anchor. Give it the role and name of what it lists, and float it with [`float`].
 pub fn popover(
     anchor: &str,
+    align: Align,
     width: f32,
     content: El,
     p: Palette,
@@ -44,10 +63,10 @@ pub fn popover(
         .shadow(4., 15., Color::BLACK.alpha(0.25))
         .padding(4.)
         .hit()
-        .child(content.w_full().min_h(0.).shrink())
+        .child(scroll(content.w_full()).max_h(320.).shrink().min_h(0.))
         .modal(true, close)
         .focus_return(anchor.to_string())
-        .anchored_fit(anchor.to_string(), Side::Bottom, Align::Start, 4.)
+        .anchored_fit(anchor.to_string(), Side::Bottom, align, 4.)
 }
 
 /// One choice of a [`Select`].
@@ -145,6 +164,8 @@ impl Select {
             move |s| s.open_select = (!open).then(|| toggle.clone()),
         )
         .role("combobox")
+        .has_popup(HasPopup::Listbox)
+        .controls(format!("{}-list", self.key))
         .expanded(open)
         .help(&self.name)
         // A select opens on Return and the arrows; Return doesn't reach a dialog's default button.
@@ -212,12 +233,11 @@ impl Select {
                 .focus_selected(choice.selected),
             );
         }
-        let list = col()
-            .role("listbox")
-            .label(&self.name)
-            .focus_group()
-            .items_stretch()
-            .child(scroll(rows).max_h(320.).shrink().min_h(0.));
-        popover(&self.key, 280., list, p, |s| s.open_select = None)
+        popover(&self.key, Align::Start, 280., rows, p, |s| {
+            s.open_select = None
+        })
+        .role("listbox")
+        .label(&self.name)
+        .focus_group()
     }
 }

@@ -3,7 +3,7 @@ use super::super::{
     select::{Choice, Select},
 };
 use super::{L, State, divider, recipients};
-use rune::{Cursor, El, TextEdit, col, el, icon, row};
+use rune::{Cursor, El, TextEdit, col, icon, row};
 
 const LABEL_WIDTH: f32 = 49.;
 const FIELD_GAP: f32 = 6.;
@@ -169,20 +169,21 @@ pub(super) fn view(s: &State, p: Palette, account: mail_core::Uuid, cx: &rune::C
     if !c.show_bcc {
         to = to.child(reveal("show-bcc", "bcc", L::Bcc, p));
     }
+    // Suggestions float below the address field while it keeps the keyboard.
     let with_choices = |field: &'static str, line: El| {
         if let Some(picker) = c.recipient_picker.filter(|picker| picker.field == field)
             && cx.caret(field).is_some()
             && let Some(matches) = recipients::list(s, p, picker)
         {
-            col().w_full().child(line).child(
-                row()
-                    .w_full()
-                    .child(el().w(LABEL_WIDTH + FIELD_GAP))
-                    .child(matches.grow(1.).min_w(0.)),
-            )
-        } else {
-            line
+            let width = cx.layout_size(field).map_or(320., |[w, _]| w.max(240.));
+            crate::ui::select::float_beside(matches.w(width).anchored_fit(
+                field,
+                rune::Side::Bottom,
+                rune::Align::Start,
+                4.,
+            ));
         }
+        line
     };
     let mut fields = col()
         .w_full()

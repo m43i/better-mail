@@ -155,10 +155,14 @@ pub(super) fn list(s: &State, p: Palette, picker: RecipientPicker) -> Option<El>
         return None;
     }
     let mut list = col()
-        .w_full()
-        .padding(3.)
-        .radius(6.)
-        .fill(p.side)
+        .key("recipient-choices")
+        .padding(4.)
+        .gap(2.)
+        .radius(8.)
+        .border(1., p.line)
+        .fill(p.card)
+        .shadow(4., 15., rune::Color::BLACK.alpha(0.25))
+        .hit()
         .role("listbox");
     for (i, c) in contacts.into_iter().enumerate() {
         let address = c.recipient();

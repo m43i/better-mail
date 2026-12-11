@@ -31,3 +31,68 @@ fn the_compact_settings_navigation_should_list_its_pages_over_the_page() {
     assert!(rt.find("settings-navigation-list").is_some());
     assert_eq!(rt.find("settings-scroll"), page);
 }
+
+fn reader() -> Runtime<State> {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    runtime(s, 1180.)
+}
+
+fn command(key: char) -> rune::KeyEvent {
+    rune::KeyEvent {
+        key: rune::Key::Command(key),
+        mods: rune::Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn app_shortcuts_should_wait_while_a_popover_is_open() {
+    let mut rt = reader();
+    press(&mut rt, "more-mail-actions");
+    rt.update(|s, tx| assert!(!crate::shortcut(s, &command('n'), tx)));
+    assert!(rt.state.draft_window.is_none());
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Escape,
+        mods: Default::default(),
+    });
+    rt.frame(1. / 60.);
+    assert!(!rt.state.more_mail_actions);
+    rt.update(|s, tx| assert!(crate::shortcut(s, &command('n'), tx)));
+    assert!(rt.state.draft_window.is_some());
+}
+
+#[test]
+fn more_actions_should_open_over_the_letter_and_close_once_one_is_chosen() {
+    let mut rt = reader();
+    let letter = rt.find("message-details");
+    press(&mut rt, "more-mail-actions");
+    assert!(rt.find("more-mail-actions-list").is_some());
+    assert_eq!(rt.find("message-details"), letter);
+    press(&mut rt, "read-flag");
+    assert!(!rt.state.more_mail_actions);
+    assert!(rt.find("more-mail-actions-list").is_none());
+}
+
+#[test]
+fn the_compact_settings_navigation_should_open_a_page_from_the_keyboard() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 375.);
+    press(&mut rt, "open-settings");
+    press(&mut rt, "settings-navigation");
+    for key in [rune::Key::Down, rune::Key::Enter] {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        rt.frame(1. / 60.);
+    }
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.state.settings.tab == crate::settings::Tab::Appearance);
+    assert!(!rt.state.settings.navigation_open);
+}
