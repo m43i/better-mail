@@ -244,3 +244,31 @@ fn the_compact_settings_navigation_should_show_which_page_has_focus() {
     }
     assert_eq!(highlight(&rt), 1., "Notifications shows it has focus");
 }
+
+#[test]
+fn a_resting_pointer_should_not_change_which_option_the_keyboard_picks() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    s.preferences.sync_interval = SyncInterval::OneMinute;
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "open-settings");
+    press(&mut rt, "settings-sync-interval");
+    let (x, y) = rt.find("settings-sync-interval-4").expect("30 min");
+    rt.pointer_move(x, y);
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    for key in [rune::Key::Down, rune::Key::Enter] {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        for _ in 0..10 {
+            rt.frame(1. / 60.);
+        }
+    }
+    assert_eq!(
+        rt.state.preferences.sync_interval,
+        SyncInterval::FiveMinutes
+    );
+}

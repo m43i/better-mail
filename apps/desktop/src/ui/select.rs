@@ -251,7 +251,7 @@ impl Select {
                         } else {
                             Color::TRANSPARENT
                         })
-                        .focus_highlight(p.hover)
+                        .focus_fill(p.hover)
                         .hover(p.hover)
                         .children(choice.swatch.map(|c| dot(c, 7.)))
                         .child(label(&choice.label, NAV, ink).grow(1.).min_w(0.).wrap())
