@@ -1,4 +1,4 @@
-use crate::ui::select::LightDismiss;
+use crate::ui::select::{LightDismiss, backdrop};
 mod filing_rules;
 mod info;
 mod language;
@@ -7,7 +7,7 @@ mod pages;
 mod preferences;
 use super::{accounts, appearance, components::*};
 use crate::{i18n::Label as L, settings::Tab, state::State};
-use rune::{Color, El, Icon, col, el, icon, row};
+use rune::{Color, El, Icon, col, icon, row};
 
 glyph!(
     GEAR,
@@ -235,6 +235,10 @@ pub(super) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
                 .h_full()
                 .padding(inset)
                 .center_y()
+                .on_scroll_offset({
+                    let scrolled = s.settings.scrolled.clone();
+                    move |at| scrolled.set(at.offset[1])
+                })
                 .child(inner),
         )
     };
@@ -323,12 +327,5 @@ pub(super) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
         .light_dismiss(State::close_settings)
         .focus_return("open-settings")
         .child(body);
-    super::switches_at_once(
-        el().absolute(0., 0.)
-            .size(width, height)
-            .center()
-            .fill(Color::BLACK.alpha(0.38))
-            .hit()
-            .child(dialog),
-    )
+    super::switches_at_once(backdrop(0.38).hit().child(dialog))
 }

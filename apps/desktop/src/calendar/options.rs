@@ -1,6 +1,6 @@
 use super::{Period, State};
 use crate::i18n::calendar_locale;
-use crate::ui::select::LightDismiss;
+use crate::ui::select::{LightDismiss, backdrop};
 use crate::{i18n::Label as L, ui::components::*};
 use chrono::{Datelike, Days};
 use mail_core::Uuid;
@@ -286,21 +286,14 @@ pub(super) fn view(s: &State, p: Palette, prefs: &CalendarPreferences) -> El {
     if !s.notice.is_empty() || s.busy.is_some() {
         card = card.child(notice(s, p));
     }
-    col()
-        .absolute(0., 0.)
-        .w_full()
-        .h_full()
-        .padding(10.)
-        .center()
-        .fill(Color::BLACK.alpha(0.24))
-        .child(
-            card.light_dismiss(|s: &mut State| {
-                if s.busy.is_none() {
-                    s.calendar.options = None;
-                }
-            })
-            .focus_return("calendar-options"),
-        )
+    backdrop(0.24).padding(10.).child(
+        card.light_dismiss(|s: &mut State| {
+            if s.busy.is_none() {
+                s.calendar.options = None;
+            }
+        })
+        .focus_return("calendar-options"),
+    )
 }
 
 impl State {

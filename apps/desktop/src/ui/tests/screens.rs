@@ -157,3 +157,64 @@ fn a_narrow_window_should_switch_from_a_contact_to_the_directory_at_once() {
         &["contact-back"],
     );
 }
+
+#[test]
+fn an_open_composer_should_leave_with_the_mail_screen_at_once() {
+    let mut s = State::default();
+    crate::scenes::compose(&mut s);
+    let mut rt = runtime(s, 1180.);
+    switches_at_once(
+        &mut rt,
+        "context-calendar",
+        &["calendar-view"],
+        &["compose-window", "draft-dock"],
+    );
+}
+
+#[test]
+fn a_dialog_should_close_with_its_backdrop_at_once() {
+    let mut s = State::default();
+    crate::scenes::calendar(&mut s);
+    s.calendar.period = crate::calendar::Period::Week;
+    s.new_tag(None, "calendar-new-tag");
+    let mut rt = runtime(s, 1180.);
+    switches_at_once(
+        &mut rt,
+        "cancel-tag",
+        &["calendar-view"],
+        &["tag-dialog", "tag-dialog-backdrop"],
+    );
+}
+
+#[test]
+fn switching_from_week_to_day_should_keep_the_hours_in_view() {
+    let mut s = State::default();
+    crate::scenes::calendar(&mut s);
+    s.calendar.period = crate::calendar::Period::Week;
+    let mut rt = runtime(s, 1180.);
+    rt.update(|_, tx| tx.scroll_to_instant("calendar-time-scroll", 0., 600.));
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    let before = rt.find("calendar-hour-14").expect("14:00 shows");
+    press(&mut rt, "view-day");
+    assert_eq!(rt.find("calendar-hour-14"), Some(before));
+}
+
+#[test]
+fn cancelling_a_new_theme_should_return_to_the_same_place_in_appearance() {
+    let mut s = State::default();
+    crate::scenes::settings(&mut s, crate::settings::Tab::Appearance);
+    let mut rt = Runtime::new(s, view, (1180., 440.), Env::new(true, 1.));
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0., 10_000.));
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    let before = rt.find("theme-create").expect("the create tile shows");
+    press(&mut rt, "theme-create");
+    press(&mut rt, "theme-cancel");
+    assert_eq!(rt.find("theme-create"), Some(before));
+}

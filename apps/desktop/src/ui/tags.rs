@@ -1,6 +1,6 @@
 //! Tag chips, the tag picker shared by mail and calendar, and the tag editor dialog.
 use super::components::*;
-use crate::ui::select::LightDismiss;
+use crate::ui::select::{LightDismiss, backdrop};
 use crate::{i18n::Label as L, state::State, tags::TagEditor};
 use mail_engine::tags::{Tag, TagColor, TagTarget};
 use rune::{Color, Cursor, El, col, el, icon, oklch, row};
@@ -350,13 +350,9 @@ pub fn dialog(s: &State, p: Palette, root: El) -> El {
         card = card.child(notice(s, p));
     }
     root.child(
-        col()
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
+        backdrop(0.24)
+            .key("tag-dialog-backdrop")
             .padding(12.)
-            .center()
-            .fill(Color::BLACK.alpha(0.24))
             .child(
                 card.light_dismiss(|s: &mut State| {
                     if s.busy.is_none() {

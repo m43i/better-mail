@@ -83,14 +83,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         crate::selection::Place::Window,
     );
     let root = if s.screen == Screen::Mail {
-        root.children(compose::dock(s, p, bounds))
+        root.children(
+            compose::dock(s, p, bounds).map(|dock| dock.transition(rune::Transition::none())),
+        )
     } else {
         root
     };
     let root = if s.screen == Screen::Mail
         && let Some(window) = s.draft_window
     {
-        root.child(compose::compose(s, p, bounds, window, cx))
+        root.child(compose::compose(s, p, bounds, window, cx).transition(rune::Transition::none()))
     } else {
         root
     };
@@ -124,13 +126,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     selection::drag_overlay(s, p, root)
 }
 
-/// What's on screen as one page: a screen, a calendar period, a settings page. A page switches
+/// What's on screen as one page: a screen or a settings page. A page switches
 /// at once: it shows whole the frame it opens, and nothing fades, slides or morphs from the page
 /// it replaces, because it shares no element with it.
 fn page_key(s: &State) -> String {
     let name = match s.settings.origin.unwrap_or(s.screen) {
         Screen::Mail => "mail",
-        Screen::Calendar => return format!("page-calendar-{:?}", s.calendar.period),
+        Screen::Calendar => "calendar",
         Screen::Contacts => "contacts",
         Screen::Organize => "organize",
         Screen::Remove | Screen::Move => "mail-dialog",

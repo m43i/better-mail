@@ -36,6 +36,10 @@ pub struct Settings {
     pub selected_license: Option<usize>,
     pub license_search: TextEdit,
     pub license_limit: usize,
+    /// How far the open settings page is scrolled.
+    pub scrolled: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Where Appearance was scrolled when the theme editor opened, to return there.
+    pub library_offset: f32,
 }
 
 impl State {
@@ -81,6 +85,7 @@ impl State {
     pub fn settings_tab(&mut self, tab: Tab) {
         self.cancel_settings_setup();
         self.settings.tab = tab;
+        self.settings.library_offset = 0.;
         if tab == Tab::Rules {
             self.load_rules();
         }

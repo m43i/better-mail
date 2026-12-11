@@ -1,6 +1,7 @@
 mod headers;
 mod recipients;
 use super::components::*;
+use crate::ui::select::backdrop;
 use crate::{
     forms::Composer,
     i18n::Label as L,
@@ -151,11 +152,8 @@ pub fn compose(
             .child(editor(s, p, window.account, padding, cx));
     }
     let layer = if maximized {
-        el().key("compose-modal")
-            .absolute(0., 0.)
-            .size(width, height)
-            .center()
-            .fill(Color::BLACK.alpha(0.42))
+        backdrop(0.42)
+            .key("compose-modal")
             .hit()
             .modal(false, |s: &mut State| s.size_composer(ComposeSize::Popover))
             .child(card)
@@ -171,20 +169,14 @@ pub fn compose(
         .size(width, height)
         .child(layer);
     if let Some(pending) = s.pending_send {
-        surface = surface.child(delivery_status(s, p, width, height, pending));
+        surface = surface.child(delivery_status(s, p, width, pending));
     } else if s.composer.confirm_close {
-        surface = surface.child(close_confirmation(s, p, width, height));
+        surface = surface.child(close_confirmation(s, p, width));
     }
     surface
 }
 
-fn delivery_status(
-    s: &State,
-    p: Palette,
-    width: f32,
-    height: f32,
-    pending: crate::drafts::PendingSend,
-) -> El {
+fn delivery_status(s: &State, p: Palette, width: f32, pending: crate::drafts::PendingSend) -> El {
     let title = if pending.saved {
         L::SendingInSeconds
             .get()
@@ -222,15 +214,10 @@ fn delivery_status(
     if !s.composer.subject.text.is_empty() {
         card = card.child(label(&s.composer.subject.text, BODY, p.muted).truncate());
     }
-    el().absolute(0., 0.)
-        .size(width, height)
-        .center()
-        .fill(Color::BLACK.alpha(0.28))
-        .hit()
-        .child(card.child(actions.child(undo)))
+    backdrop(0.28).hit().child(card.child(actions.child(undo)))
 }
 
-fn close_confirmation(s: &State, p: Palette, width: f32, height: f32) -> El {
+fn close_confirmation(s: &State, p: Palette, width: f32) -> El {
     let cancel = |s: &mut State| {
         if s.busy.is_none() {
             s.composer.confirm_close = false;
@@ -279,12 +266,7 @@ fn close_confirmation(s: &State, p: Palette, width: f32, height: f32) -> El {
             .autofocus()
             .disabled(busy),
         );
-    el().absolute(0., 0.)
-        .size(width, height)
-        .center()
-        .fill(Color::BLACK.alpha(0.35))
-        .hit()
-        .child(card.child(actions))
+    backdrop(0.35).hit().child(card.child(actions))
 }
 fn divider(p: Palette) -> El {
     el().w_full().h(1.).fill(p.line)

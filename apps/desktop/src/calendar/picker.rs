@@ -1,7 +1,7 @@
 //! Month chooser shared by forms that also accept a typed calendar date.
 use super::Calendar;
 use crate::i18n::calendar_locale;
-use crate::ui::select::LightDismiss;
+use crate::ui::select::{LightDismiss, backdrop};
 use crate::{i18n::Label, state::State, ui::components::*};
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use rune::{Color, El, Icon, col, el, row};
@@ -195,17 +195,10 @@ impl DatePicker {
             }
             card = card.child(days);
         }
-        col()
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .padding(8.)
-            .center()
-            .fill(Color::BLACK.alpha(0.22))
-            .child(
-                card.light_dismiss(move |s: &mut State| action(s, PickerAction::Dismiss))
-                    .focus_return(trigger),
-            )
+        backdrop(0.22).padding(8.).child(
+            card.light_dismiss(move |s: &mut State| action(s, PickerAction::Dismiss))
+                .focus_return(trigger),
+        )
     }
 }
 

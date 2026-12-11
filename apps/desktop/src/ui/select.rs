@@ -39,6 +39,18 @@ pub fn modal_open() -> bool {
     MODAL.get()
 }
 
+/// The dimmed layer over the window that centres a dialog. It shows and leaves with its dialog
+/// at once, so closing the dialog leaves nothing fading over the page.
+pub fn backdrop(dim: f32) -> El {
+    col()
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .center()
+        .fill(Color::BLACK.alpha(dim))
+        .transition(rune::Transition::none())
+}
+
 /// A menu, popover or dialog that closes on Escape or a press outside.
 pub trait LightDismiss {
     /// Makes this element modal, running `dismiss` on Escape or a press outside, and holds app
