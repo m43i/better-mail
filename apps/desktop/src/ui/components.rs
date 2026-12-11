@@ -74,6 +74,12 @@ impl Palette {
         }
     }
 
+    /// The selection fill as it shows on the sidebar, made opaque, so it pairs with
+    /// `sidebar_selected_text` on any surface, such as a popover's card.
+    pub fn selection(self) -> Color {
+        self.side.mix(self.selected.alpha(1.), self.selected.a)
+    }
+
     pub fn sidebar(self) -> Self {
         Self {
             ink: self.sidebar_text,

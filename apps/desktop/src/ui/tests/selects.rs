@@ -96,17 +96,22 @@ fn the_compact_settings_navigation_should_open_a_page_from_the_keyboard() {
     let mut rt = runtime(s, 375.);
     press(&mut rt, "open-settings");
     press(&mut rt, "settings-navigation");
-    for key in [rune::Key::Down, rune::Key::Enter] {
+    let mut press_key = |key| {
         rt.key(rune::KeyEvent {
             key,
             mods: Default::default(),
         });
-        rt.frame(1. / 60.);
-    }
+        for _ in 0..10 {
+            rt.frame(1. / 60.);
+        }
+    };
+    press_key(rune::Key::Down);
+    press_key(rune::Key::Down);
+    press_key(rune::Key::Enter);
     for _ in 0..30 {
         rt.frame(1. / 60.);
     }
-    assert!(rt.state.settings.tab == crate::settings::Tab::Appearance);
+    assert!(rt.state.settings.tab == crate::settings::Tab::Sync);
     assert!(!rt.state.settings.navigation_open);
 }
 
@@ -198,4 +203,18 @@ fn a_selects_chosen_option_should_read_in_the_selection_text_colour() {
         .filter(|e| e.text.is_some())
         .find(|e| e.text_color == Some(p.sidebar_selected_text));
     assert!(chosen.is_some(), "the chosen option reads on its selection");
+}
+
+#[test]
+fn a_translucent_selection_should_show_as_it_does_on_the_sidebar() {
+    let mut p = Palette::from_colors(&State::default().appearance.colors(false, None, false));
+    p.side = rune::Color::BLACK;
+    p.card = rune::Color::WHITE;
+    p.selected = rune::Color::WHITE.alpha(0.05);
+    let fill = p.selection();
+    assert_eq!(fill.a, 1.);
+    assert!(
+        fill.r < 0.1,
+        "the selection stays dark under white text: {fill:?}"
+    );
 }

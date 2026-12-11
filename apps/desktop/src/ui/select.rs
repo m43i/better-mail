@@ -247,7 +247,7 @@ impl Select {
                         .center_y()
                         .radius(5.)
                         .fill(if choice.selected {
-                            p.selected
+                            p.selection()
                         } else {
                             Color::TRANSPARENT
                         })

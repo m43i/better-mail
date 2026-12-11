@@ -119,9 +119,15 @@ fn nav(s: &State, p: Palette, compact: bool) -> El {
                     .grow(1.)
                     .wrap(),
             );
-        let control = press(tile, key, title.get(), move |s| s.settings_tab(tab))
-            .role("tab")
-            .focus_selected(active);
+        // A narrow window lists the pages as options of a popover, where the arrows move
+        // between them and Return opens one; beside the page they're tabs.
+        let control =
+            press(tile, key, title.get(), move |s| s.settings_tab(tab)).focus_selected(active);
+        let control = if compact {
+            control.role("option").checked(active)
+        } else {
+            control.role("tab")
+        };
         if tab == Tab::Info && !compact {
             info = Some(control);
         } else {
@@ -177,7 +183,7 @@ fn compact_nav(s: &State, p: Palette, list: El) -> El {
             // The pages are listed in the sidebar's colours, as in a wide window.
             .fill(p.side)
             .border(1., p.rule)
-            .role("tablist")
+            .role("listbox")
             .label(L::Preferences.get())
             .focus_group(),
         );
@@ -194,6 +200,7 @@ fn compact_nav(s: &State, p: Palette, list: El) -> El {
                 L::Preferences.get(),
                 move |s| s.settings.navigation_open = !open,
             )
+            .has_popup(rune::HasPopup::Listbox)
             .controls("settings-navigation-list")
             .expanded(open),
         )
