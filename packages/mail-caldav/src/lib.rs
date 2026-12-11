@@ -265,12 +265,11 @@ fn calendar_collections(
             } else {
                 owned
             },
-            // Adding an appointment adds a resource to the collection: RFC 3744 `bind`.
-            creatable: Some(if prop((DAV, "current-user-privilege-set")).is_some() {
-                allows(&["bind", "write", "all"])
-            } else {
-                owned
-            }),
+            // Adding an appointment adds a resource to the collection: RFC 3744 `bind`. Without
+            // the privilege set, owning the collection doesn't say.
+            creatable: prop((DAV, "current-user-privilege-set"))
+                .is_some()
+                .then(|| allows(&["bind", "write", "all"])),
         };
         calendars.push((url, collection));
     }
@@ -397,6 +396,15 @@ mod tests {
             .map(|(_, c)| (c.name.is_empty(), c.writable, c.accepts_new()))
             .collect::<Vec<_>>();
         assert_eq!(permissions, [(true, true, false), (true, false, true)]);
+    }
+
+    #[test]
+    fn an_owned_calendar_without_its_privileges_should_leave_creation_unknown() {
+        let principal = Url::parse("https://dav.example/1/principal/").unwrap();
+        let xml = r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/1/calendars/home/</d:href><d:propstat><d:prop><d:resourcetype><c:calendar/></d:resourcetype><d:owner><d:href>/1/principal/</d:href></d:owner></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+        let found = calendar_collections(&principal, &principal, xml, false).unwrap();
+        assert!(found[0].1.writable);
+        assert_eq!(found[0].1.creatable, None);
     }
 
     #[test]
