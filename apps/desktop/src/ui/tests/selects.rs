@@ -217,3 +217,30 @@ fn a_translucent_selection_should_show_as_it_does_on_the_sidebar() {
     let expected = rune::color::srgb_decode(0.4);
     assert!((fill.r - expected).abs() < 0.001, "{fill:?}");
 }
+
+#[test]
+fn the_compact_settings_navigation_should_show_which_page_has_focus() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 375.);
+    press(&mut rt, "open-settings");
+    press(&mut rt, "settings-navigation");
+    // Rune reports a painted focus fill as the element's highlight.
+    let highlight = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("settings-notifications"))
+            .map_or(0., |e| e.hover)
+    };
+    assert_eq!(highlight(&rt), 0.);
+    for _ in 0..2 {
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Down,
+            mods: Default::default(),
+        });
+        for _ in 0..20 {
+            rt.frame(1. / 60.);
+        }
+    }
+    assert_eq!(highlight(&rt), 1., "Notifications shows it has focus");
+}

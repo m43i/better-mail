@@ -124,7 +124,7 @@ fn nav(s: &State, p: Palette, compact: bool) -> El {
         let control =
             press(tile, key, title.get(), move |s| s.settings_tab(tab)).focus_selected(active);
         let control = if compact {
-            control.role("option").checked(active)
+            control.role("option").checked(active).focus_fill(p.hover)
         } else {
             control.role("tab")
         };
