@@ -17,9 +17,15 @@ keep going into the next one so that glyphs straddle the boundary between both t
 <div style="position:fixed;top:0;right:0;width:20px;height:20px;background:#00aa00"></div>
 </body>"#;
 
-fn whole(width: u32, scale: f32) -> (Vec<u8>, u32) {
+/// Page backgrounds are drawn per tile against the tile's clip.
+const GRADIENT_PAGES: [&str; 2] = [
+    r#"<body style="margin:0;background:linear-gradient(#ff0000,#0000ff)"><div style="height:400px"></div></body>"#,
+    r#"<body style="margin:0;background:radial-gradient(circle,#ffcc00,#003366)"><div style="height:400px"></div></body>"#,
+];
+
+fn whole(page: &str, width: u32, scale: f32) -> (Vec<u8>, u32) {
     let mut canvas = PixbufContainer::new_with_scale(width, 1, scale);
-    let mut document = OwnedDocument::from_html(PAGE, canvas, None, None)
+    let mut document = OwnedDocument::from_html(page, canvas, None, None)
         .ok()
         .unwrap();
     let _ = document.render(width as f32);
@@ -28,7 +34,7 @@ fn whole(width: u32, scale: f32) -> (Vec<u8>, u32) {
     canvas.resize_with_scale(width, height as u32, scale);
     canvas.set_viewport(width as f32, 800.);
     canvas.fill(WHITE);
-    let mut document = OwnedDocument::from_html(PAGE, canvas, None, None)
+    let mut document = OwnedDocument::from_html(page, canvas, None, None)
         .ok()
         .unwrap();
     let _ = document.render(width as f32);
@@ -39,21 +45,23 @@ fn whole(width: u32, scale: f32) -> (Vec<u8>, u32) {
 
 #[test]
 fn tiles_drawn_at_an_offset_match_the_whole_page() {
-    for scale in [1., 1.5, 2., 1.25] {
-        compare(scale);
+    for page in [PAGE].into_iter().chain(GRADIENT_PAGES) {
+        for scale in [1., 1.5, 2., 1.25] {
+            compare(page, scale);
+        }
     }
 }
 
-fn compare(scale: f32) {
+fn compare(page: &str, scale: f32) {
     let (width, tile_rows) = (300, 64_u32);
-    let (expected, stride) = whole(width, scale);
+    let (expected, stride) = whole(page, width, scale);
     let stride = stride as usize * 4;
     let total_rows = expected.len() / stride;
 
     let surface = (tile_rows as f32 / scale).ceil() as u32;
     let mut canvas = PixbufContainer::new_with_scale(width, surface, scale);
     canvas.set_viewport(width as f32, 800.);
-    let mut document = OwnedDocument::from_html(PAGE, canvas, None, None)
+    let mut document = OwnedDocument::from_html(page, canvas, None, None)
         .ok()
         .unwrap();
     let _ = document.render(width as f32);
@@ -84,7 +92,9 @@ fn compare(scale: f32) {
     let differing = expected
         .chunks(4)
         .zip(tiled.chunks(4))
-        .filter(|(a, b)| a != b)
+        // Gradients may round a channel differently under the tile's translation; seams and
+        // restarted backgrounds differ by far more.
+        .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 2))
         .count();
     assert_eq!(
         differing, 0,

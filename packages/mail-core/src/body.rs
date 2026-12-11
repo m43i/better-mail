@@ -205,6 +205,13 @@ impl Body {
         {
             return;
         }
+        if let Some(value) = declared(style, "white-space") {
+            ctx.white_space = match value.as_str() {
+                "pre" | "pre-wrap" | "break-spaces" => WhiteSpace::Preserve,
+                "pre-line" => WhiteSpace::Lines,
+                _ => WhiteSpace::Collapse,
+            }
+        }
         for declaration in style.split(';') {
             let Some((key, value)) = declaration.split_once(':') else {
                 continue;
@@ -219,13 +226,6 @@ impl Body {
                     ctx.style.bold = value == "bold" || value.parse::<u16>().is_ok_and(|w| w >= 600)
                 }
                 "font-style" => ctx.style.italic = matches!(value.as_str(), "italic" | "oblique"),
-                "white-space" => {
-                    ctx.white_space = match value.as_str() {
-                        "pre" | "pre-wrap" | "break-spaces" => WhiteSpace::Preserve,
-                        "pre-line" => WhiteSpace::Lines,
-                        _ => WhiteSpace::Collapse,
-                    }
-                }
                 _ => {}
             }
         }
@@ -373,30 +373,45 @@ fn hidden(node: ElementRef<'_>) -> bool {
 
 fn designed(node: ElementRef<'_>) -> bool {
     let el = node.value();
+    let style = el.attr("style").unwrap_or_default();
     match el.name() {
         "style" => return node.text().any(designed_stylesheet),
         "table" | "center" | "button" => return true,
         // Inline images belong to the text, and tracking pixels draw nothing.
         "img" => {
-            let style = el.attr("style").unwrap_or_default().replace(' ', "");
             let spacer = ["width", "height"].iter().any(|a| {
                 el.attr(a)
-                    .and_then(|v| v.trim().trim_end_matches("px").parse::<u32>().ok())
-                    .is_some_and(|v| v <= 1)
-                    || style.contains(&format!("{a}:1px"))
+                    .or(declared(style, a).as_deref())
+                    .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+                    .is_some_and(|v| v <= 1.)
             });
             let inline = el
                 .attr("src")
                 .is_some_and(|src| crate::InlineImage::content_id(src).is_some());
             return !spacer && !inline;
         }
-        // Quotes and rules are drawn by the reader itself, whatever their border and indent.
-        "blockquote" | "hr" => return false,
         _ => {}
     }
+    // The structured reader leaves out text hidden from assistive technology; the page shows it.
+    if el.attr("aria-hidden") == Some("true") && node.text().any(|t| !t.trim().is_empty()) {
+        return true;
+    }
+    // Quotes and rules are drawn by the reader itself, whatever their border and indent.
+    let style = match el.name() {
+        "blockquote" | "hr" => style
+            .split(';')
+            .filter(|d| {
+                !["border", "padding", "margin"]
+                    .iter()
+                    .any(|p| d.trim_start().starts_with(p))
+            })
+            .collect::<Vec<_>>()
+            .join(";"),
+        _ => style.to_owned(),
+    };
     el.attr("bgcolor").is_some_and(|color| !plain_paper(color))
         || el.attr("background").is_some()
-        || designed_declarations(el.attr("style").unwrap_or_default(), true)
+        || designed_declarations(&style, true)
 }
 
 /// Whether a stylesheet has a rule giving the page a layout or surface. Font definitions and

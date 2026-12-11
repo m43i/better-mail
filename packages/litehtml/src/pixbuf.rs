@@ -1172,8 +1172,9 @@ impl DocumentContainer for PixbufContainer {
         let transform = self.transform();
 
         let shader = tiny_skia::LinearGradient::new(
-            tiny_skia::Point::from_xy(border.x + start.x, border.y + start.y),
-            tiny_skia::Point::from_xy(border.x + end.x, border.y + end.y),
+            // Better Mail: litehtml places the endpoints in document coordinates already.
+            tiny_skia::Point::from_xy(start.x, start.y),
+            tiny_skia::Point::from_xy(end.x, end.y),
             stops,
             SpreadMode::Pad,
             // Better Mail: the fill below maps document to surface coordinates for the shader
@@ -1225,13 +1226,13 @@ impl DocumentContainer for PixbufContainer {
         let radius = gradient.radius();
         let transform = self.transform();
 
-        let cx = border.x + center.x;
-        let cy = border.y + center.y;
+        // Better Mail: litehtml places the center in document coordinates already.
+        let center = tiny_skia::Point::from_xy(center.x, center.y);
         let r = radius.x.max(radius.y).max(0.001);
 
         let shader = tiny_skia::RadialGradient::new(
-            tiny_skia::Point::from_xy(cx, cy),
-            tiny_skia::Point::from_xy(cx, cy),
+            center,
+            center,
             r,
             stops,
             SpreadMode::Pad,

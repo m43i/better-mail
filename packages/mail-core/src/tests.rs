@@ -308,6 +308,9 @@ fn html_with_its_own_design_should_be_drawn_as_authored() {
         r#"<style>.preview { display: none }</style><p class="preview">Preheader</p><p>Hi</p>"#,
         r#"<style>.preview { visibility: hidden }</style><p class="preview">Preheader</p><p>Hi</p>"#,
         r#"<style>.message { white-space: pre-wrap }</style><div class="message">Hi</div>"#,
+        r#"<p>Receipt</p><img style="border-width: 1px" src="https://example.org/receipt.png">"#,
+        r#"<blockquote style="background: #1459bc; color: white">Banner</blockquote>"#,
+        r#"<p>Rating: <span aria-hidden="true">★★★★★</span></p>"#,
         r#"<table width="600"><tr><td>Newsletter</td></tr></table>"#,
         r##"<div bgcolor="#000000">Dark</div>"##,
         r##"<div style="background-color:#001a2e;color:white">Banner</div>"##,
@@ -368,4 +371,11 @@ fn a_display_none_overridden_later_in_the_style_should_keep_its_content() {
 fn fallback_content_of_embedded_media_should_stay_hidden() {
     let html = r#"<p>Hi</p><video><a href="https://example.org/clip.mp4">Download</a></video>"#;
     assert!(!structured(html).contains("Download"));
+}
+
+#[test]
+fn an_important_white_space_should_outrank_a_later_one() {
+    let html =
+        "<div style=\"white-space: pre-wrap !important; white-space: normal\">One\nTwo</div>";
+    assert_eq!(structured(html), "One\nTwo");
 }
