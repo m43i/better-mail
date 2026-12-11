@@ -1,4 +1,5 @@
 use super::views::{clock, title_of};
+use crate::ui::select::{LightDismiss, backdrop};
 use crate::{
     i18n::{Label as L, calendar_locale},
     state::State,
@@ -10,7 +11,7 @@ use mail_core::{
     invitations::{Invitation, Rsvp},
 };
 use mail_engine::Engine;
-use rune::{Color, El, col, row};
+use rune::{El, col, row};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -264,19 +265,11 @@ pub(crate) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2], root: El
         .border(1., p.line)
         .fill(p.card)
         .hit()
-        .modal(true, close)
+        .light_dismiss(close)
         .focus_return("calendar-inbox")
         .child(header)
         .child(scroll(content));
-    root.child(
-        col()
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .center()
-            .fill(Color::BLACK.alpha(0.35))
-            .child(card),
-    )
+    root.child(backdrop(0.35).child(card))
 }
 
 pub(crate) fn scene(s: &mut State) {

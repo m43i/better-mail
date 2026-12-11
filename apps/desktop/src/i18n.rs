@@ -355,6 +355,8 @@ catalog! {
     RuleNotStarts: "doesn’t start with","beginnt nicht mit","ne commence pas par";
     RuleNotEnds: "doesn’t end with","endet nicht mit","ne se termine pas par";
     RuleValue: "Text to match","Vergleichstext","Texte à rechercher";
+    RuleField: "Field","Feld","Champ";
+    RuleComparison: "Comparison","Vergleich","Comparaison";
     RuleAnd: "AND","UND","ET";
     RuleOr: "OR","ODER","OU";
     RuleAddAnd: "Add AND condition","UND-Bedingung hinzufügen","Ajouter une condition ET";

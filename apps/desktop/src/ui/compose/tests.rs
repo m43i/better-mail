@@ -99,8 +99,14 @@ fn recipient_completion_replaces_one_mailbox_and_respects_the_keyboard_selection
     settle(&mut rt);
     press(&mut rt, "to");
     key(&mut rt, Key::End);
+    let subject = rt.find("subject");
     key(&mut rt, Key::Text("Ave".into()));
     assert!(rt.find("recipient-choice-1").is_some());
+    assert_eq!(
+        rt.find("subject"),
+        subject,
+        "suggestions float over the fields below"
+    );
     key(&mut rt, Key::Down);
     key(&mut rt, Key::Down);
     key(&mut rt, Key::Enter);

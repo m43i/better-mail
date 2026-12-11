@@ -1,5 +1,6 @@
 use super::{EventForm, Period, agenda, editor, sidebar};
 use crate::i18n::calendar_locale;
+use crate::ui::select::{LightDismiss, backdrop};
 use crate::{
     i18n::Label as L,
     state::State,
@@ -457,14 +458,16 @@ const DIALOG_W: f32 = 440.;
 /// beside the time it proposes on the grid, so the proposal stays in sight; otherwise it's
 /// centred.
 fn editor_modal(s: &State, p: Palette, form: &EventForm, left: Option<f32>) -> El {
-    let scrim = row()
-        .key("event-dialog-scrim")
-        .absolute(0., 0.)
-        .w_full()
-        .h_full()
-        .padding(16.)
-        .center_y()
-        .fill(Color::BLACK.alpha(if left.is_some() { 0.12 } else { 0.3 }));
+    let scrim = crate::ui::appears_at_once(
+        row()
+            .key("event-dialog-scrim")
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .padding(16.)
+            .center_y()
+            .fill(Color::BLACK.alpha(if left.is_some() { 0.12 } else { 0.3 })),
+    );
     match left {
         Some(x) => scrim.pl(x).child(
             col()
@@ -512,14 +515,9 @@ fn dialog_left(s: &State, form: &EventForm, layout: (f32, f32, f32)) -> Option<f
 
 /// An appointment's details, centred over the calendar; a click outside closes them.
 fn detail_modal(s: &State, p: Palette, source: Option<mail_core::Uuid>, event: &Appointment) -> El {
-    col()
+    backdrop(0.22)
         .key("event-details-scrim")
-        .absolute(0., 0.)
-        .w_full()
-        .h_full()
         .padding(12.)
-        .center()
-        .fill(Color::BLACK.alpha(0.22))
         .child(
             scroll(super::details::view(s, p, source, event))
                 .key("event-details")
@@ -528,7 +526,7 @@ fn detail_modal(s: &State, p: Palette, source: Option<mail_core::Uuid>, event: &
                 .w_full()
                 .max_w(448.)
                 .shadow(8., 24., Color::BLACK.alpha(0.22))
-                .modal(true, |s: &mut State| {
+                .light_dismiss(|s: &mut State| {
                     s.calendar.detail = None;
                     s.calendar.delete_prompt = None;
                     s.notice.clear();

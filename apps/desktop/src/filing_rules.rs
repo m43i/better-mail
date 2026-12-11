@@ -3,19 +3,10 @@ use mail_core::Uuid;
 use mail_engine::rules::{Condition, Destination, FilingRule};
 use rune::TextEdit;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Picker {
-    Account,
-    Destination,
-    Field(Uuid),
-    Comparison(Uuid),
-}
-
 #[derive(Default)]
 pub struct Rules {
     pub items: Vec<FilingRule>,
     pub editor: Option<RuleForm>,
-    pub picker: Option<Picker>,
     pub deleting: Option<Uuid>,
     detached_input: TextEdit,
 }
@@ -108,7 +99,7 @@ impl State {
     }
     pub fn edit_rule(&mut self, rule: FilingRule) {
         self.rules.editor = Some(rule.into());
-        self.rules.picker = None;
+        self.open_select = None;
         self.rules.deleting = None;
         self.notice.clear();
     }
@@ -119,13 +110,13 @@ impl State {
         let rule = form.values();
         if rule.groups.iter().flatten().any(|t| t.value.is_empty()) {
             form.actions_tab = false;
-            self.rules.picker = None;
+            self.open_select = None;
             self.notice = Label::RuleNeedText.get().into();
             return;
         }
         if rule.tag_only && rule.tags.is_empty() {
             form.actions_tab = true;
-            self.rules.picker = None;
+            self.open_select = None;
             self.notice = Label::RuleNeedAction.get().into();
             return;
         }
@@ -163,7 +154,7 @@ impl State {
     }
     pub fn rules_back(&mut self) {
         self.rules.editor = None;
-        self.rules.picker = None;
+        self.open_select = None;
         self.rules.deleting = None;
         self.notice.clear();
     }

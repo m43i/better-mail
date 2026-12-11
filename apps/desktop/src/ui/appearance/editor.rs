@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     i18n::Label,
     themes::{EditMode, ThemeEditor, ThemeField},
+    ui::select::{Choice, Select},
 };
 
 pub(super) fn view(s: &State, editor: &ThemeEditor, p: Palette, width: f32) -> El {
@@ -49,73 +50,41 @@ pub(super) fn view(s: &State, editor: &ThemeEditor, p: Palette, width: f32) -> E
         .on_edit(|s: &mut State| s.theme_input(ThemeField::Name))
         .on_submit(|s: &mut State, _| s.save_theme_draft());
     let based = tr(["Based on", "Vorlage", "Thème de base"]);
-    let mut base = col().w_full().gap(4.).child(
-        press(
-            row()
-                .w_full()
-                .h(38.)
-                .px(10.)
-                .center_y()
-                .radius(7.)
-                .fill(p.card)
-                .border(1., p.line)
-                .child(
-                    label(s.appearance.theme_name(editor.base), NAV, p.ink)
-                        .min_w(0.)
-                        .grow(1.)
-                        .truncate(),
-                )
-                .child(icon(&DOWN, 14.).color(p.muted)),
-            "theme-base",
-            based,
-            |s| {
-                if let Some(e) = &mut s.theme_editor {
-                    e.base_open = !e.base_open;
-                }
-            },
+    let trigger = row()
+        .w_full()
+        .h(38.)
+        .px(10.)
+        .center_y()
+        .radius(7.)
+        .fill(p.card)
+        .border(1., p.line)
+        .child(
+            label(s.appearance.theme_name(editor.base), NAV, p.ink)
+                .min_w(0.)
+                .grow(1.)
+                .truncate(),
         )
-        .expanded(editor.base_open),
-    );
-    if editor.base_open {
-        let mut options = col()
-            .w_full()
-            .padding(3.)
-            .radius(7.)
-            .fill(p.card)
-            .border(1., p.line);
-        for id in s.appearance.themes() {
+        .child(icon(&DOWN, 14.).color(p.muted));
+    let base = Select::new("theme-base", based)
+        .trigger(trigger)
+        .choices(s.appearance.themes().into_iter().map(|id| {
             let name = s.appearance.theme_name(id);
-            let selected = id == editor.base;
-            options = options.child(
-                press(
-                    row()
-                        .w_full()
-                        .h(30.)
-                        .center_y()
-                        .px(7.)
-                        .radius(5.)
-                        .fill(if selected { p.selected } else { p.card })
-                        .hover(p.hover)
-                        .child(label(&name, NAV, p.ink)),
-                    format!("theme-base-{}", id.id()),
-                    &name,
-                    move |s| {
-                        if let Some(e) = &mut s.theme_editor {
-                            e.fill(
-                                id,
-                                &s.appearance.colors_of(id, false),
-                                &s.appearance.colors_of(id, true),
-                            );
-                            e.base_open = false;
-                        }
-                    },
-                )
-                .role("radio")
-                .checked(selected),
-            );
-        }
-        base = base.child(options);
-    }
+            Choice::new(
+                format!("theme-base-{}", id.id()),
+                name,
+                id == editor.base,
+                move |s| {
+                    if let Some(e) = &mut s.theme_editor {
+                        e.fill(
+                            id,
+                            &s.appearance.colors_of(id, false),
+                            &s.appearance.colors_of(id, true),
+                        );
+                    }
+                },
+            )
+        }))
+        .view(s, p);
     let identity = if width >= 480. {
         row()
             .w_full()

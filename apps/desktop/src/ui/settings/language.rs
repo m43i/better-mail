@@ -1,13 +1,13 @@
-use super::{
-    CHECK,
-    pages::{card, group, select_width},
-};
+use super::pages::{card, group, select_width};
 use crate::{
     i18n::{Language, localized},
     state::State,
-    ui::components::{DOWN, NAV, Palette, glyph, label, press},
+    ui::{
+        components::{Palette, glyph},
+        select::{Choice, Select},
+    },
 };
-use rune::{El, col, icon, row};
+use rune::El;
 
 glyph!(
     LANGUAGE,
@@ -27,69 +27,31 @@ pub(super) fn view(s: &State, p: Palette) -> El {
     const KEY: &str = "settings-language";
     let title = localized(["Language", "Sprache", "Langue"]);
     let selected = s.appearance.language;
-    let open = s.settings.picking_option == Some(KEY);
-    let picker_label = format!("{} · {}", title, native_name(selected));
-    let selector = press(
-        row()
-            .w_full()
-            .min_h(34.)
-            .center_y()
-            .gap(8.)
-            .px(9.)
-            .radius(6.)
-            .hover(p.hover)
-            .child(
-                label(native_name(selected), NAV, p.ink)
-                    .grow(1.)
-                    .min_w(0.)
-                    .truncate(),
-            )
-            .child(icon(&DOWN, 15.).color(p.muted)),
-        KEY,
-        &picker_label,
-        move |s| {
-            s.settings.picking_option = (!open).then_some(KEY);
-            s.settings.picking_account = false;
-        },
-    )
-    .expanded(open);
-    let mut chooser = select_width(group(p).padding(3.).child(selector));
-    if open {
-        let mut options = col().w_full().role("radiogroup").label(title);
-        for (language, key) in [
-            (Language::System, "system"),
-            (Language::English, "en"),
-            (Language::German, "de"),
-            (Language::French, "fr"),
-        ] {
-            let on = selected == language;
-            let name = native_name(language);
-            let option = row()
-                .w_full()
-                .min_h(32.)
-                .center_y()
-                .px(9.)
-                .gap(8.)
-                .radius(5.)
-                .hover(p.hover)
-                .child(label(name, NAV, p.ink).min_w(0.).grow(1.).truncate())
-                .children(on.then(|| icon(&CHECK, 15.).color(p.accent)));
-            options = options.child(
-                press(option, format!("settings-language-{key}"), name, move |s| {
-                    s.update_look(|prefs| prefs.language = language);
-                    s.appearance.language.activate();
-                    s.restore_unread_indicator();
-                    if let Some(tray) = &s.tray {
-                        tray.set_menu(crate::tray::menu());
-                    }
-                    s.settings.picking_option = None;
-                })
-                .role("radio")
-                .checked(on),
-            );
-        }
-        chooser = chooser.child(options);
-    }
+    let chooser = select_width(
+        group(p).padding(3.).child(
+            Select::new(KEY, title)
+                .choices(
+                    [
+                        (Language::System, "system"),
+                        (Language::English, "en"),
+                        (Language::German, "de"),
+                        (Language::French, "fr"),
+                    ]
+                    .map(|(language, key)| {
+                        let key = format!("{KEY}-{key}");
+                        Choice::new(key, native_name(language), selected == language, move |s| {
+                            s.update_look(|prefs| prefs.language = language);
+                            s.appearance.language.activate();
+                            s.restore_unread_indicator();
+                            if let Some(tray) = &s.tray {
+                                tray.set_menu(crate::tray::menu());
+                            }
+                        })
+                    }),
+                )
+                .view(s, p),
+        ),
+    );
     let description = localized([
         "The language of the app. Messages appear as they were sent.",
         "Die Sprache der App. Nachrichten erscheinen so, wie sie gesendet wurden.",

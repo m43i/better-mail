@@ -1,11 +1,15 @@
-use super::{
-    CHECK,
-    pages::{PAD, group},
+use super::pages::{PAD, group};
+use crate::{
+    i18n::Label as L,
+    state::State,
+    ui::{
+        components::*,
+        select::{Choice, Select},
+    },
 };
-use crate::{i18n::Label as L, state::State, ui::components::*};
 use mail_core::{Account, Provider};
 use mail_engine::{DeleteBehavior, DraftDestination};
-use rune::{El, col, icon, row};
+use rune::{El, col};
 
 pub(super) fn controls(s: &State, p: Palette, account: &Account) -> El {
     let id = account.id;
@@ -44,6 +48,7 @@ pub(super) fn controls(s: &State, p: Palette, account: &Account) -> El {
             s,
             p,
             "draft-location",
+            L::DraftLocation,
             destinations,
             &settings.drafts,
             move |s, v| {
@@ -57,6 +62,7 @@ pub(super) fn controls(s: &State, p: Palette, account: &Account) -> El {
             s,
             p,
             "delete-behavior",
+            L::OnDelete,
             deletes,
             &settings.delete,
             move |s, v| {
@@ -81,56 +87,19 @@ fn picker<T: PartialEq + Clone + 'static>(
     s: &State,
     p: Palette,
     key: &'static str,
+    name: L,
     options: Vec<(T, String)>,
     selected: &T,
     change: impl Fn(&mut State, T) + Copy + 'static,
 ) -> El {
-    let active = s.settings.picking_option == Some(key);
-    let name = options
-        .iter()
-        .find(|(v, _)| v == selected)
-        .map(|(_, n)| n.as_str())
-        .unwrap_or("—");
-    let mut control = group(p).padding(3.).child(
-        press(
-            row()
-                .w_full()
-                .min_h(34.)
-                .center_y()
-                .px(8.)
-                .gap(6.)
-                .radius(6.)
-                .hover(p.hover)
-                .child(label(name, NAV, p.ink).grow(1.).min_w(0.).wrap())
-                .child(icon(&DOWN, 14.).color(p.muted)),
-            key,
-            name,
-            move |s| s.settings.picking_option = (!active).then_some(key),
-        )
-        .expanded(active),
-    );
-    if active {
-        for (i, (v, name)) in options.into_iter().enumerate() {
-            let on = &v == selected;
-            control = control.child(
-                press(
-                    row()
-                        .w_full()
-                        .min_h(32.)
-                        .center_y()
-                        .px(8.)
-                        .radius(5.)
-                        .hover(p.hover)
-                        .child(label(&name, NAV, p.ink).grow(1.).min_w(0.).wrap())
-                        .children(on.then(|| icon(&CHECK, 15.).color(p.accent))),
-                    format!("{key}-{i}"),
-                    &name,
-                    move |s| change(s, v.clone()),
-                )
-                .role("radio")
-                .checked(on),
-            );
-        }
-    }
-    control
+    group(p).padding(3.).child(
+        Select::new(key, name.get())
+            .choices(options.into_iter().enumerate().map(|(i, (v, title))| {
+                let on = &v == selected;
+                Choice::new(format!("{key}-{i}"), title, on, move |s| {
+                    change(s, v.clone())
+                })
+            }))
+            .view(s, p),
+    )
 }

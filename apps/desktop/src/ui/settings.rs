@@ -1,3 +1,4 @@
+use crate::ui::select::{LightDismiss, backdrop};
 mod filing_rules;
 mod info;
 mod language;
@@ -6,7 +7,7 @@ mod pages;
 mod preferences;
 use super::{accounts, appearance, components::*};
 use crate::{i18n::Label as L, settings::Tab, state::State};
-use rune::{Color, El, Icon, col, el, icon, row};
+use rune::{Color, El, Icon, col, icon, row};
 
 glyph!(
     GEAR,
@@ -71,9 +72,9 @@ const SECTIONS: &[(Tab, L, &Icon, &str)] = &[
 ];
 
 fn nav(s: &State, p: Palette, compact: bool) -> El {
-    let mut list = col().w_full().padding(10.).gap(2.).fill(p.side);
+    let mut list = col().w_full().gap(2.);
     if !compact {
-        list = list.child(
+        list = list.padding(10.).fill(p.side).child(
             label(L::Preferences.get(), HEADING, p.ink)
                 .px(10.)
                 .mt(6.)
@@ -83,33 +84,6 @@ fn nav(s: &State, p: Palette, compact: bool) -> El {
     let mut info = None;
     for &(tab, title, glyph, key) in SECTIONS {
         let active = s.settings.tab == tab;
-        if compact && !s.settings.navigation_open {
-            if active {
-                let trigger = row()
-                    .w_full()
-                    .min_h(34.)
-                    .px(8.)
-                    .gap(9.)
-                    .center_y()
-                    .hover(p.hover)
-                    .radius(6.)
-                    .child(icon(glyph, 16.).color(p.muted))
-                    .child(
-                        label(title.get(), NAV_ON, p.ink)
-                            .grow(1.)
-                            .min_w(0.)
-                            .truncate(),
-                    )
-                    .child(icon(&DOWN, 15.).color(p.muted));
-                list = list.child(
-                    press(trigger, "settings-navigation", L::Preferences.get(), |s| {
-                        s.settings.navigation_open = true
-                    })
-                    .expanded(false),
-                );
-            }
-            continue;
-        }
         let group = match tab {
             Tab::General => Some(L::AppSettings),
             Tab::Accounts => Some(L::YourMail),
@@ -145,9 +119,15 @@ fn nav(s: &State, p: Palette, compact: bool) -> El {
                     .grow(1.)
                     .wrap(),
             );
-        let control = press(tile, key, title.get(), move |s| s.settings_tab(tab))
-            .role("tab")
-            .focus_selected(active);
+        // A narrow window lists the pages as options of a popover, where the arrows move
+        // between them and Return opens one; beside the page they're tabs.
+        let control =
+            press(tile, key, title.get(), move |s| s.settings_tab(tab)).focus_selected(active);
+        let control = if compact {
+            control.role("option").checked(active).focus_fill(p.hover)
+        } else {
+            control.role("tab")
+        };
         if tab == Tab::Info && !compact {
             info = Some(control);
         } else {
@@ -155,14 +135,12 @@ fn nav(s: &State, p: Palette, compact: bool) -> El {
         }
     }
     if compact {
-        return scroll(list.max_h(if s.settings.navigation_open {
-            275.
-        } else {
-            54.
-        }))
-        .border_sides([0., 0., 1., 0.], p.rule);
+        return compact_nav(s, p, list);
     }
     col()
+        .key("settings-tabs")
+        // The sidebar replaces the compact page list, which stays closed when it returns.
+        .on_mount(|s: &mut State, _| s.settings.navigation_open = false)
         .h_full()
         .w(NAV_WIDTH)
         .fill(p.side)
@@ -171,6 +149,67 @@ fn nav(s: &State, p: Palette, compact: bool) -> El {
         .border_sides([0., 1., 0., 0.], p.rule)
         .child(scroll(list).grow(1.))
         .child(col().w_full().px(10.).pb(10.).children(info))
+}
+
+/// A narrow window shows the open page's name; pressing it lists the pages in a popover.
+fn compact_nav(s: &State, p: Palette, list: El) -> El {
+    let open = s.settings.navigation_open;
+    let Some(&(_, title, glyph, current)) = SECTIONS.iter().find(|x| x.0 == s.settings.tab) else {
+        return list;
+    };
+    let trigger = row()
+        .w_full()
+        .min_h(34.)
+        .px(8.)
+        .gap(9.)
+        .center_y()
+        .hover(p.hover)
+        .radius(6.)
+        .child(icon(glyph, 16.).color(p.muted))
+        .child(
+            label(title.get(), NAV_ON, p.ink)
+                .grow(1.)
+                .min_w(0.)
+                .truncate(),
+        )
+        .child(icon(&DOWN, 15.).color(p.muted));
+    if open {
+        super::select::float(
+            super::select::popover(
+                "settings-navigation",
+                rune::Align::Start,
+                260.,
+                list,
+                p,
+                Some(current.to_owned()),
+                |s| s.settings.navigation_open = false,
+            )
+            // The pages are listed in the sidebar's colours, as in a wide window.
+            .fill(p.side)
+            .border(1., p.rule)
+            .role("listbox")
+            .label(L::Preferences.get())
+            .focus_group(),
+        );
+    }
+    col()
+        .w_full()
+        .padding(10.)
+        .fill(p.side)
+        .border_sides([0., 0., 1., 0.], p.rule)
+        .child(
+            press(
+                trigger,
+                "settings-navigation",
+                &format!("{}: {}", L::Preferences.get(), title.get()),
+                move |s| s.settings.navigation_open = !open,
+            )
+            // Return opens the pages rather than submitting a form on the page below.
+            .press_on_return()
+            .has_popup(rune::HasPopup::Listbox)
+            .controls("settings-navigation-list")
+            .expanded(open),
+        )
 }
 
 const NAV_WIDTH: f32 = 195.;
@@ -212,6 +251,10 @@ pub(super) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
                 .h_full()
                 .padding(inset)
                 .center_y()
+                .on_scroll_offset({
+                    let scrolled = s.settings.scrolled.clone();
+                    move |at| scrolled.set(at.offset[1])
+                })
                 .child(inner),
         )
     };
@@ -257,7 +300,18 @@ pub(super) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
             &CLOSE,
             State::close_settings,
         ));
-    let body_content = col().grow(1.).min_h(0.).min_w(0.).child(pane);
+    let body_content = super::switches_at_once(
+        col()
+            .key(if s.settings.connecting {
+                "settings-connect".into()
+            } else {
+                format!("settings-page-{}", s.settings.tab as u8)
+            })
+            .grow(1.)
+            .min_h(0.)
+            .min_w(0.)
+            .child(pane),
+    );
     let body = if compact {
         col()
             .w_full()
@@ -286,13 +340,8 @@ pub(super) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
         .role("dialog")
         .label(L::Preferences.get())
         .hit()
-        .modal(true, State::close_settings)
+        .light_dismiss(State::close_settings)
         .focus_return("open-settings")
         .child(body);
-    el().absolute(0., 0.)
-        .size(width, height)
-        .center()
-        .fill(Color::BLACK.alpha(0.38))
-        .hit()
-        .child(dialog)
+    super::switches_at_once(backdrop(0.38).hit().child(dialog))
 }

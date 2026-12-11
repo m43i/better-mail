@@ -14,6 +14,7 @@ pub(crate) mod inline_media;
 pub(crate) mod link_prompt;
 mod mail_search;
 mod mailbox;
+pub(crate) mod select;
 mod selection;
 mod sync_status;
 pub(crate) mod tags;
@@ -22,6 +23,7 @@ use crate::state::{Screen, State};
 use components::*;
 use rune::{Cx, El, col, row};
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    select::begin();
     s.appearance.language.activate();
     let accent = cx.accent();
     let default = rune::SystemAccent::DEFAULT.accent(cx.system_dark());
@@ -77,27 +79,23 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Remove | Screen::Move => mail_dialogs::view(s, p, bounds),
     };
     let root = selection::drag_area(
-        col().key("window").w_full().h_full().child(body),
+        col().key("window").w_full().h_full().child(page(s, body)),
         crate::selection::Place::Window,
     );
     let root = if s.screen == Screen::Mail {
-        root.children(compose::dock(s, p, bounds))
+        root.children(compose::dock(s, p, bounds).map(appears_at_once))
     } else {
         root
     };
     let root = if s.screen == Screen::Mail
         && let Some(window) = s.draft_window
     {
-        root.child(compose::compose(s, p, bounds, window, cx))
+        root.child(appears_at_once(compose::compose(s, p, bounds, window, cx)))
     } else {
         root
     };
     let root = if s.screen == Screen::Calendar {
-        crate::calendar::destination_overlay(
-            s,
-            p,
-            crate::calendar::invites::overlay(s, p, bounds, root),
-        )
+        crate::calendar::invites::overlay(s, p, bounds, root)
     } else {
         root
     };
@@ -122,8 +120,47 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         root
     };
-    let root = tags::dialog(s, p, root);
+    let root = tags::dialog(s, p, root.children(select::floating()));
     selection::drag_overlay(s, p, root)
+}
+
+/// What's on screen as one page: a screen or a settings page. A page switches
+/// at once: it shows whole the frame it opens, and nothing fades, slides or morphs from the page
+/// it replaces, because it shares no element with it.
+fn page_key(s: &State) -> String {
+    let name = match s.settings.origin.unwrap_or(s.screen) {
+        Screen::Mail => "mail",
+        Screen::Calendar => "calendar",
+        Screen::Contacts => "contacts",
+        Screen::Organize => "organize",
+        Screen::Remove | Screen::Move => "mail-dialog",
+        Screen::Accounts
+        | Screen::Preset(_)
+        | Screen::Password
+        | Screen::OAuth(_)
+        | Screen::Servers
+        | Screen::Ews => "setup",
+    };
+    format!("page-{name}")
+}
+
+/// Wraps a page so it switches at once; see [`page_key`].
+fn page(s: &State, content: El) -> El {
+    switches_at_once(col().key(page_key(s)).w_full().h_full().child(content))
+}
+
+/// Shows `element` and everything it gains whole, and removes it at once. Its layout keeps its
+/// motion, so a window inside it still resizes smoothly.
+pub(crate) fn appears_at_once(element: El) -> El {
+    element
+        .transition(rune::Transition::none())
+        .instant_entrances()
+}
+
+/// Like [`appears_at_once`], and lands every change inside `element` at once too: what it
+/// gains or loses, its layout, opacity and transforms. Colours keep their springs.
+pub(crate) fn switches_at_once(element: El) -> El {
+    appears_at_once(element).instant_changes()
 }
 
 /// A pile's name, for notices outside the UI.

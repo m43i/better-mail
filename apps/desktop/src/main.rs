@@ -56,6 +56,14 @@ fn main() {
         scenes: &[
             ("manual-setup", |s| s.login.manual_open = true),
             ("mailbox", scenes::mailbox),
+            ("mailbox-letters", |s| {
+                scenes::mailbox(s);
+                s.expanded_thread = s.current_thread().map(|t| t.id);
+            }),
+            ("mailbox-more-actions", |s| {
+                scenes::mailbox(s);
+                s.more_mail_actions = true;
+            }),
             ("html-mail", scenes::html_mail),
             ("mailbox-syncing", scenes::syncing),
             ("mailbox-catch-up", |s| {
@@ -69,6 +77,10 @@ fn main() {
                     });
             }),
             ("settings", |s| scenes::settings(s, settings::Tab::General)),
+            ("settings-select", |s| {
+                scenes::settings(s, settings::Tab::General);
+                s.open_select = Some("settings-sync-interval".into());
+            }),
             ("settings-reading", |s| {
                 scenes::settings(s, settings::Tab::Mail)
             }),
@@ -171,7 +183,7 @@ fn main() {
                 let mut form = calendar::EventForm::slot(s.calendar.date, 16 * 60, 17 * 60 + 30);
                 form.source = Some(s.accounts[1].id);
                 form.calendar = Some("travel".into());
-                s.calendar.choosing_destination = Some(form.id.clone());
+                s.open_select = Some("event-destination".into());
                 s.calendar.editor = Some(form);
             }),
             ("calendar-drag", |s| {
@@ -303,9 +315,11 @@ fn main() {
 fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     use rune::Key;
     use state::Screen;
+    // A prompt or popover owns the keyboard until it closes.
     if s.link_prompt.is_some()
         || s.delete_prompt.is_some()
         || s.selection.confirm_permanent.is_some()
+        || ui::select::modal_open()
     {
         return false;
     }

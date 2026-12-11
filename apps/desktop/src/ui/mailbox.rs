@@ -13,17 +13,17 @@ use rune::{Color, El, TextStyle, col, el, icon, row};
 glyph!(BOLT, "M13 3 5 14h6l-1 7 8-11h-6z");
 
 pub fn workspace(s: &State, p: Palette, width: f32) -> El {
-    let mut panes = row().key("mail-panes").w_full().grow(1.).min_h(0.);
     let compact = width < 870.;
+    let show_folders = !compact || s.show_folders;
+    let reading = (s.reader.pending.is_some() || s.selected.is_some()) && !s.reader_leaving()
+        || s.triage.is_some();
+    let mut panes = row().key("mail-panes").w_full().grow(1.).min_h(0.);
     if compact {
         panes = reader::measure_reader(panes, true);
     }
-    let show_folders = !compact || s.show_folders;
     if show_folders {
         panes = panes.child(sidebar(s, p.sidebar(), compact));
     }
-    let reading = (s.reader.pending.is_some() || s.selected.is_some()) && !s.reader_leaving()
-        || s.triage.is_some();
     if !compact || (!show_folders && !reading) {
         panes = panes.child(message_list(s, p, compact));
     }

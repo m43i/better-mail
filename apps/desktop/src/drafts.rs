@@ -139,7 +139,7 @@ impl State {
             return;
         }
         let Some(w) = self.draft_window else { return };
-        self.choose_sender = false;
+        self.open_select = None;
         if w.account == to {
             return;
         }

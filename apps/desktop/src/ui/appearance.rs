@@ -63,7 +63,7 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
             .child(label(create, NAV_ON, p.ink)),
         "theme-create",
         create,
-        |s| s.theme_editor = Some(s.appearance.editor("", ThemeId::default())),
+        |s| s.open_theme_editor(s.appearance.editor("", ThemeId::default())),
     ));
     let mut library = col().w_full().gap(12.);
     let mut cards = tiles.into_iter().peekable();
@@ -89,7 +89,10 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
         },
     );
     col()
-        .key("appearance-settings").max_w(784.)
+        .key("appearance-settings")
+        .on_mount(|s: &mut State, tx| {
+            tx.scroll_to_instant("settings-scroll", 0., s.settings.library_offset);
+        }).max_w(784.)
         .w_full()
         .min_w(0.)
         .gap(20.)
@@ -123,7 +126,9 @@ fn theme_card(s: &State, p: Palette, id: ThemeId, available: &[ThemeId]) -> El {
             &format!("{edit} · {name}"),
             &PEN,
             move |s| {
-                s.theme_editor = s.appearance.edit(custom);
+                if let Some(editor) = s.appearance.edit(custom) {
+                    s.open_theme_editor(editor);
+                }
             },
         ));
     }
@@ -137,9 +142,7 @@ fn theme_card(s: &State, p: Palette, id: ThemeId, available: &[ThemeId]) -> El {
         &format!("theme-{key}-duplicate"),
         &format!("{duplicate} · {name}"),
         &COPY,
-        move |s| {
-            s.theme_editor = Some(s.appearance.duplicate(id));
-        },
+        move |s| s.open_theme_editor(s.appearance.duplicate(id)),
     ));
     let mut swatches = row().w_full().center().gap(12.);
     for dark in [false, true] {

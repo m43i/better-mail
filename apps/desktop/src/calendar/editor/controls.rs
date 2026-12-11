@@ -312,6 +312,6 @@ pub(crate) fn view(s: &State, p: Palette, f: &EventForm) -> El {
 /// Closes the form; an edit returns to the appointment's details.
 fn cancel(s: &mut State) {
     s.calendar.editor = None;
-    s.calendar.choosing_destination = None;
+    s.open_select = None;
     s.notice.clear();
 }

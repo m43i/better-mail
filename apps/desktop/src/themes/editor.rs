@@ -32,7 +32,6 @@ pub enum ThemeField {
 /// per colour in each mode, until Save keeps them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeEditor {
-    pub base_open: bool,
     pub confirm_delete: bool,
     /// The theme being changed; None for a new one.
     pub editing: Option<u64>,
@@ -59,7 +58,6 @@ impl ThemeEditor {
     pub fn new(name: &str, base: ThemeId, light: &Colors, dark: &Colors) -> Self {
         let mut editor = Self {
             editing: None,
-            base_open: false,
             confirm_delete: false,
             name: rune::TextEdit::new(name),
             base,
@@ -202,17 +200,7 @@ impl ThemeEditor {
         if !self.hand_set.contains(&(mode, Role::SidebarSelectedText)) {
             // A translucent selection is seen over the sidebar, blended as Rune paints it: in
             // gamma-encoded sRGB.
-            let (fill, under) = (c[Role::SidebarSelected], c[Role::Sidebar]);
-            let blend = |top: f32, bottom: f32| {
-                use rune::color::{srgb_decode, srgb_encode};
-                srgb_decode(srgb_encode(bottom) + (srgb_encode(top) - srgb_encode(bottom)) * fill.a)
-            };
-            let seen = Color {
-                r: blend(fill.r, under.r),
-                g: blend(fill.g, under.g),
-                b: blend(fill.b, under.b),
-                a: 1.0,
-            };
+            let seen = super::seen_over(c[Role::SidebarSelected], c[Role::Sidebar]);
             c[Role::SidebarSelectedText] = readable(seen, c[Role::SidebarText]);
         }
     }

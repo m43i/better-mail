@@ -1,4 +1,7 @@
-use super::components::*;
+use super::{
+    components::*,
+    select::{Choice, Select},
+};
 use crate::{contacts::ContactPage, i18n::Label as L, state::State};
 use mail_engine::contacts::Contact;
 use rune::{Color, El, col, el, icon, row};
@@ -212,7 +215,7 @@ fn details(s: &State, p: Palette, compact: bool) -> El {
             &CONTACT_BACK,
             |s| {
                 s.contacts.selected = None;
-                s.contacts.choose_sender = false;
+                s.open_select = None;
                 s.notice.clear();
             },
         ));
@@ -376,15 +379,23 @@ fn contact_card(s: &State, p: Palette, person: &Contact) -> El {
             .child(dot(account_tint(sender.id), 6.))
             .child(label(&sender.email, NAV, p.ink).min_w(0.).truncate());
         if s.accounts.len() > 1 {
-            account = press(
-                account
-                    .hover(p.hover)
-                    .child(icon(&DOWN, 14.).color(p.muted)),
-                "contact-select-sender",
-                L::From.get(),
-                |s| s.contacts.choose_sender = !s.contacts.choose_sender,
-            )
-            .expanded(s.contacts.choose_sender);
+            account = Select::new("contact-select-sender", L::From.get())
+                .trigger(
+                    account
+                        .hover(p.hover)
+                        .child(icon(&DOWN, 14.).color(p.muted)),
+                )
+                .choices(s.accounts.iter().map(|a| {
+                    let id = a.id;
+                    Choice::new(
+                        format!("contact-sender-{id}"),
+                        &a.email,
+                        sender.id == id,
+                        move |s| s.contacts.sender = Some(id),
+                    )
+                    .swatch(account_tint(id))
+                }))
+                .view(s, p);
         }
         card = card.child(
             row()
@@ -400,35 +411,6 @@ fn contact_card(s: &State, p: Palette, person: &Contact) -> El {
                     State::write_to_contact,
                 )),
         );
-        if s.contacts.choose_sender {
-            let mut list = col()
-                .gap(2.)
-                .radius(7.)
-                .padding(4.)
-                .fill(p.card)
-                .border(1., p.line);
-            for a in &s.accounts {
-                let id = a.id;
-                list = list.child(press(
-                    row()
-                        .h(34.)
-                        .px(8.)
-                        .gap(8.)
-                        .center_y()
-                        .radius(5.)
-                        .hover(p.hover)
-                        .child(dot(account_tint(id), 6.))
-                        .child(label(&a.email, NAV, p.ink).truncate()),
-                    format!("contact-sender-{id}"),
-                    &a.email,
-                    move |s| {
-                        s.contacts.sender = Some(id);
-                        s.contacts.choose_sender = false;
-                    },
-                ));
-            }
-            card = card.child(list);
-        }
     }
     if !s.contacts.recent.is_empty() {
         let mut recent = col()

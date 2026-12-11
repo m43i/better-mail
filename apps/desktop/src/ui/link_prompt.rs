@@ -1,4 +1,5 @@
 use super::components::*;
+use crate::ui::select::{LightDismiss, backdrop};
 use crate::{i18n::Label as L, state::State};
 use rune::{Color, El, Tx, col, row};
 use url::{Position, Url};
@@ -90,20 +91,12 @@ pub(super) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2], root: El
         .fill(p.card)
         .shadow(8., 24., Color::BLACK.alpha(0.20))
         .hit()
-        .modal(true, cancel)
+        .light_dismiss(cancel)
         .focus_return("reader")
         .child(label(title, HEADING, p.ink).wrap())
         .child(scroll(details))
         .child(buttons);
-    root.child(
-        col()
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .center()
-            .fill(Color::BLACK.alpha(0.26))
-            .child(card),
-    )
+    root.child(backdrop(0.26).child(card))
 }
 
 #[cfg(test)]

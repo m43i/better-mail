@@ -100,7 +100,8 @@ pub struct State {
     pub draft_write: crate::drafts::DraftWriter,
     pub pending_send: Option<crate::drafts::PendingSend>,
     pub dirty: bool,
-    pub choose_sender: bool,
+    /// The select whose list is open, by its key; see [`crate::ui::select`].
+    pub open_select: Option<String>,
     pub marks: Option<crate::ui::ProviderMarks>,
     pub busy: Option<Label>,
     pub notice: String,
@@ -656,7 +657,7 @@ impl State {
         self.update_collection_draft(account, id, Some(draft.subject.clone()));
         self.composer = Composer::from(draft);
         self.dirty = false;
-        self.choose_sender = false;
+        self.open_select = None;
         self.draft_window = Some(DraftWindow {
             account,
             id,
@@ -732,7 +733,7 @@ impl State {
                 window.size = ComposeSize::Popover;
                 s.draft_window = Some(window);
                 s.composer = composer;
-                s.choose_sender = false;
+                s.open_select = None;
                 s.screen = Screen::Mail;
                 return;
             }

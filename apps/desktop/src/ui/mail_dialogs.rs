@@ -1,9 +1,10 @@
 use super::{components::*, mailbox};
+use crate::ui::select::{LightDismiss, backdrop};
 use crate::{
     i18n::Label as L,
     state::{Action, Screen, State},
 };
-use rune::{Color, El, Icon, col, el, icon, row};
+use rune::{Color, El, Icon, col, icon, row};
 
 fn dismiss(s: &mut State) {
     if s.busy.is_none() {
@@ -77,7 +78,7 @@ pub(super) fn view(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
         .role("dialog")
         .label(heading.get())
         .hit()
-        .modal(true, dismiss)
+        .light_dismiss(dismiss)
         .child(head)
         .child(scroll(body));
     if s.busy.is_some() || !s.notice.is_empty() {
@@ -87,14 +88,7 @@ pub(super) fn view(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
         .w_full()
         .h_full()
         .child(mailbox::workspace(s, p, width))
-        .child(
-            el().absolute(0., 0.)
-                .size(width, height)
-                .center()
-                .fill(Color::BLACK.alpha(0.32))
-                .hit()
-                .child(card),
-        )
+        .child(backdrop(0.32).hit().child(card))
 }
 
 fn choice(
@@ -122,9 +116,9 @@ fn choice(
     )
 }
 
-pub(super) fn confirm_delete(s: &State, p: Palette, [width, height]: [f32; 2], root: El) -> El {
+pub(super) fn confirm_delete(s: &State, p: Palette, [width, _]: [f32; 2], root: El) -> El {
     if s.selection.confirm_permanent.is_some() {
-        return confirm_bulk_delete(s, p, [width, height], root);
+        return confirm_bulk_delete(s, p, width, root);
     }
     let Some(key) = &s.delete_prompt else {
         return root;
@@ -141,7 +135,7 @@ pub(super) fn confirm_delete(s: &State, p: Palette, [width, height]: [f32; 2], r
         .fill(p.card)
         .border(1., p.line)
         .hit()
-        .modal(true, cancel)
+        .light_dismiss(cancel)
         .child(label(L::ConfirmPermanent.get(), HEADING, p.ink).wrap());
     if let Some(account) = s.accounts.iter().find(|a| a.id == key.account) {
         card = card.child(label(&account.email, META, p.muted).wrap());
@@ -163,18 +157,11 @@ pub(super) fn confirm_delete(s: &State, p: Palette, [width, height]: [f32; 2], r
                 }
             })),
     );
-    root.child(
-        el().absolute(0., 0.)
-            .size(width, height)
-            .center()
-            .fill(Color::BLACK.alpha(0.35))
-            .hit()
-            .child(card),
-    )
+    root.child(backdrop(0.35).hit().child(card))
 }
 
 /// Asks before chosen rows are deleted permanently from accounts that delete that way.
-fn confirm_bulk_delete(s: &State, p: Palette, [width, height]: [f32; 2], root: El) -> El {
+fn confirm_bulk_delete(s: &State, p: Palette, width: f32, root: El) -> El {
     let Some(rows) = &s.selection.confirm_permanent else {
         return root;
     };
@@ -190,7 +177,7 @@ fn confirm_bulk_delete(s: &State, p: Palette, [width, height]: [f32; 2], root: E
         .fill(p.card)
         .border(1., p.line)
         .hit()
-        .modal(true, cancel)
+        .light_dismiss(cancel)
         .child(label(L::ConfirmPermanentMany.get(), HEADING, p.ink).wrap())
         .child(label(
             format!("{} {}", rows.len(), L::Selected.get()),
@@ -223,12 +210,5 @@ fn confirm_bulk_delete(s: &State, p: Palette, [width, height]: [f32; 2], root: E
                 |s| s.confirm_permanent_delete(),
             )),
     );
-    root.child(
-        el().absolute(0., 0.)
-            .size(width, height)
-            .center()
-            .fill(Color::BLACK.alpha(0.35))
-            .hit()
-            .child(card),
-    )
+    root.child(backdrop(0.35).hit().child(card))
 }

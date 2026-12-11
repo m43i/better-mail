@@ -1,7 +1,9 @@
 mod form_layout;
 mod reading_preferences;
 mod screening;
+mod screens;
 mod selection;
+mod selects;
 mod settings;
 mod tags;
 use super::*;
@@ -502,10 +504,10 @@ fn return_and_the_arrows_on_the_calendar_select_should_open_it_rather_than_save(
     for opener in [rune::Key::Enter, rune::Key::Down, rune::Key::Up] {
         press(&mut rt, "event-destination");
         key(&mut rt, rune::Key::Escape);
-        assert!(rt.find("calendar-destination-list").is_none());
+        assert!(rt.find("event-destination-list").is_none());
         key(&mut rt, opener.clone());
         assert!(
-            rt.find("calendar-destination-list").is_some(),
+            rt.find("event-destination-list").is_some(),
             "{opener:?} left the select closed"
         );
         assert!(

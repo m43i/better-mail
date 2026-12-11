@@ -1,3 +1,4 @@
+use crate::ui::select::{LightDismiss, backdrop};
 mod members;
 use super::components::*;
 use crate::{
@@ -156,7 +157,7 @@ pub fn organizer(s: &State, p: Palette, bounds: [f32; 2]) -> El {
         .border(1., p.line)
         .fill(p.card)
         .shadow(8., 28., Color::BLACK.alpha(0.25))
-        .modal(true, State::dismiss_organizer)
+        .light_dismiss(State::dismiss_organizer)
         .padding(18.)
         .gap(12.)
         .child(header);
@@ -174,15 +175,7 @@ pub fn organizer(s: &State, p: Palette, bounds: [f32; 2]) -> El {
         .w_full()
         .h_full()
         .child(super::mailbox::workspace(s, p, bounds[0]))
-        .child(
-            el().key("organizer-backdrop")
-                .absolute(0., 0.)
-                .size(bounds[0], bounds[1])
-                .center()
-                .fill(Color::BLACK.alpha(0.32))
-                .hit()
-                .child(card),
-        )
+        .child(backdrop(0.32).key("organizer-backdrop").hit().child(card))
 }
 
 fn actions(s: &State, p: Palette, thread: &Conversation) -> El {

@@ -1,5 +1,6 @@
 //! Tag chips, the tag picker shared by mail and calendar, and the tag editor dialog.
 use super::components::*;
+use crate::ui::select::{LightDismiss, backdrop};
 use crate::{i18n::Label as L, state::State, tags::TagEditor};
 use mail_engine::tags::{Tag, TagColor, TagTarget};
 use rune::{Color, Cursor, El, col, el, icon, oklch, row};
@@ -147,14 +148,28 @@ pub fn tag_field(s: &State, p: Palette, target: &TagTarget, key: &str) -> El {
                 };
             },
         )
+        .has_popup(rune::HasPopup::Dialog)
+        .controls(format!("{key}-tags-list"))
         .expanded(open)
         .help(L::Tags.get()),
     );
-    let mut field = col().w_full().gap(6.).child(line);
     if open {
-        field = field.child(picker(s, p, target, key));
+        let anchor = format!("{key}-tags");
+        super::select::float(
+            super::select::popover(
+                &anchor,
+                rune::Align::Start,
+                320.,
+                picker(s, p, target, key).padding(6.),
+                p,
+                None,
+                |s| s.tags.picker = None,
+            )
+            .role("dialog")
+            .label(L::Tags.get()),
+        );
     }
-    field
+    line
 }
 
 /// Every tag as a checkable chip, followed by "New tag".
@@ -199,7 +214,10 @@ pub fn picker(s: &State, p: Palette, target: &TagTarget, key: &str) -> El {
             .child(label(L::NewTag.get(), META, p.muted)),
         format!("{key}-new-tag"),
         L::NewTag.get(),
-        move |s| s.new_tag(Some(assign.clone()), &return_to),
+        move |s| {
+            s.tags.picker = None;
+            s.new_tag(Some(assign.clone()), &return_to)
+        },
     ))
 }
 
@@ -333,15 +351,11 @@ pub fn dialog(s: &State, p: Palette, root: El) -> El {
         card = card.child(notice(s, p));
     }
     root.child(
-        col()
-            .absolute(0., 0.)
-            .w_full()
-            .h_full()
+        backdrop(0.24)
+            .key("tag-dialog-backdrop")
             .padding(12.)
-            .center()
-            .fill(Color::BLACK.alpha(0.24))
             .child(
-                card.modal(true, |s: &mut State| {
+                card.light_dismiss(|s: &mut State| {
                     if s.busy.is_none() {
                         s.tags.editor = None;
                     }
@@ -367,7 +381,6 @@ pub(super) fn menu_overlay(s: &State, p: Palette, root: El) -> El {
             .center_y()
             .radius(5.)
             .focus_highlight(p.hover)
-            .hover(p.hover)
             .cursor(Cursor::Pointer)
             .label(name.get())
             .role("menuitem")
@@ -407,7 +420,7 @@ pub(super) fn menu_overlay(s: &State, p: Palette, root: El) -> El {
             .hit()
             .child(item("tag-menu-edit", L::EditTag, &PEN, false))
             .child(item("tag-menu-delete", L::DeleteTag, &TRASH, true))
-            .modal(true, |s: &mut State| s.tags.menu = None)
+            .light_dismiss(|s: &mut State| s.tags.menu = None)
             .focus_return(menu.return_to.clone())
             .anchored_fit("tag-menu-point", rune::Side::Bottom, rune::Align::Start, 0.),
     )

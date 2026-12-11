@@ -76,7 +76,7 @@ pub(super) fn tabs(form: &RuleForm, p: Palette) -> El {
                 if let Some(f) = &mut s.rules.editor {
                     f.actions_tab = actions;
                 }
-                s.rules.picker = None;
+                s.open_select = None;
             })
             .role("tab")
             .focus_selected(active),
@@ -95,8 +95,8 @@ pub(super) fn conditions(s: &State, p: Palette, f: &RuleForm) -> El {
         picker(
             s,
             p,
-            Picker::Account,
             "rule-account",
+            L::RuleScope,
             f.rule.account,
             accounts,
             |f, id| f.rule.account = id,
@@ -133,7 +133,7 @@ pub(super) fn conditions(s: &State, p: Palette, f: &RuleForm) -> El {
                 {
                     g.push(Condition::default().into());
                 }
-                s.rules.picker = None;
+                s.open_select = None;
             },
         );
         body = body.child(block.child(row().child(add)));
@@ -142,7 +142,7 @@ pub(super) fn conditions(s: &State, p: Palette, f: &RuleForm) -> El {
         if let Some(f) = &mut s.rules.editor {
             f.groups.push(vec![Condition::default().into()]);
         }
-        s.rules.picker = None;
+        s.open_select = None;
     })))
 }
 fn join_label(p: Palette, join: L) -> El {
@@ -159,8 +159,8 @@ fn condition(s: &State, p: Palette, t: &EditableCondition, removable: bool) -> E
     let field = picker(
         s,
         p,
-        Picker::Field(id),
         &format!("rule-field-{id}"),
+        L::RuleField,
         t.term.field,
         FIELDS
             .into_iter()
@@ -175,8 +175,8 @@ fn condition(s: &State, p: Palette, t: &EditableCondition, removable: bool) -> E
     let operator = picker(
         s,
         p,
-        Picker::Comparison(id),
         &format!("rule-op-{id}"),
+        L::RuleComparison,
         (t.term.comparison, t.term.negated),
         OPERATORS
             .into_iter()
@@ -218,7 +218,7 @@ fn condition(s: &State, p: Palette, t: &EditableCondition, removable: bool) -> E
                     }
                     f.groups.retain(|g| !g.is_empty());
                 }
-                s.rules.picker = None;
+                s.open_select = None;
             },
         ));
     }
@@ -238,8 +238,8 @@ pub(super) fn actions(s: &State, p: Palette, f: &RuleForm) -> El {
     let location = picker(
         s,
         p,
-        Picker::Destination,
         "rule-destination",
+        L::RuleDestination,
         (!f.rule.tag_only).then_some(f.rule.destination),
         choices,
         |f, d| {

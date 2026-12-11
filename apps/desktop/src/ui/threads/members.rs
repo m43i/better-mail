@@ -38,7 +38,6 @@ pub fn thread_header(s: &State, p: Palette) -> El {
     let count = format!("{} {}", visible.len(), L::Messages.get());
     let summary = people.join(", ");
     let disclosure_label = format!("{} · {count} · {summary}", L::Conversation.get());
-    let mut header = col().w_full().gap(2.);
     let disclosure = row()
         .w_full()
         .h(32.)
@@ -51,29 +50,59 @@ pub fn thread_header(s: &State, p: Palette) -> El {
         .child(label(&count, META, p.ink))
         .child(label(summary, META, p.muted).grow(1.).min_w(0.).truncate())
         .child(icon(if open { &DOWN } else { &ARROW }, 13.).color(p.muted));
-    header = header.child(
-        press(disclosure, "thread-members", &disclosure_label, move |s| {
-            s.expanded_thread = (!open).then_some(id)
-        })
-        .expanded(open),
-    );
+    // The conversation's letters float below it as a list to pick from.
     if open {
         let cross_account = t
             .members
             .iter()
             .any(|m| m.key.account != t.members[0].key.account);
-        let mut members = col()
-            .w_full()
-            .gap(2.)
-            .role("listbox")
-            .label(L::Conversation.get())
-            .focus_group();
+        let mut members = col().w_full().gap(2.);
         for member in &visible {
             members = members.child(member_row(s, p, t, member, cross_account));
         }
-        header = header.child(scroll(members).max_h(224.));
+        crate::ui::select::float(
+            crate::ui::select::popover(
+                "thread-members",
+                rune::Align::Start,
+                380.,
+                members,
+                p,
+                visible
+                    .iter()
+                    .find(|m| is_open(s, m))
+                    .map(|m| member_key(&m.key)),
+                |s| s.expanded_thread = None,
+            )
+            .role("listbox")
+            .label(L::Conversation.get())
+            .focus_group(),
+        );
     }
-    header
+    press(disclosure, "thread-members", &disclosure_label, move |s| {
+        s.expanded_thread = (!open).then_some(id)
+    })
+    .has_popup(rune::HasPopup::Listbox)
+    .controls("thread-members-list")
+    .expanded(open)
+}
+
+/// Whether `member` is the letter open in the reader: the same row, or the same letter in
+/// another folder of the account, as the conversation keeps one row per letter.
+fn is_open(s: &State, member: &Member) -> bool {
+    let key = &member.key;
+    let mail = s.edits.visible(key, &member.mail).unwrap_or(&member.mail);
+    s.selected_key.as_ref().is_some_and(|selected| {
+        selected == key
+            || (selected.account == key.account
+                && mail.internet_id.is_some()
+                && s.selected
+                    .as_ref()
+                    .is_some_and(|(m, _)| m.internet_id == mail.internet_id))
+    })
+}
+
+fn member_key(key: &mail_engine::threads::MessageKey) -> String {
+    format!("member-{}-{}-{}", key.account, key.folder, key.id)
 }
 
 fn member_row(
@@ -85,14 +114,7 @@ fn member_row(
 ) -> El {
     let key = member.key.clone();
     let mail = s.edits.visible(&key, &member.mail).unwrap_or(&member.mail);
-    let active = s.selected_key.as_ref().is_some_and(|selected| {
-        selected == &key
-            || (selected.account == key.account
-                && mail.internet_id.is_some()
-                && s.selected
-                    .as_ref()
-                    .is_some_and(|(m, _)| m.internet_id == mail.internet_id))
-    });
+    let active = is_open(s, member);
     let date = message_date(s, member);
     let mut detail = Vec::new();
     if mail.subject != s.shown_title(thread) {
@@ -157,17 +179,14 @@ fn member_row(
         }))
         .child(content);
     let message = mail.clone();
-    press(
-        line,
-        format!("member-{}-{}-{}", key.account, key.folder, key.id),
-        &description,
-        move |s| {
-            if !active {
-                s.open_mail_at(key.clone(), message.clone());
-            }
-        },
-    )
+    press(line, member_key(&key), &description, move |s| {
+        s.expanded_thread = None;
+        if !active {
+            s.open_mail_at(key.clone(), message.clone());
+        }
+    })
     .role("option")
     .focus_selected(active)
+    .focus_fill(p.hover)
     .help(description)
 }

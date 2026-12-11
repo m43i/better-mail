@@ -31,13 +31,15 @@ pub struct Settings {
     pub remove_confirmation: Option<Uuid>,
     pub signature_account: Option<Uuid>,
     pub signature_edits: BTreeMap<Uuid, TextEdit>,
-    pub picking_account: bool,
-    pub picking_option: Option<&'static str>,
     pub navigation_open: bool,
     pub show_licenses: bool,
     pub selected_license: Option<usize>,
     pub license_search: TextEdit,
     pub license_limit: usize,
+    /// How far the open settings page is scrolled.
+    pub scrolled: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Where Appearance was scrolled when the theme editor opened, to return there.
+    pub library_offset: f32,
 }
 
 impl State {
@@ -83,6 +85,7 @@ impl State {
     pub fn settings_tab(&mut self, tab: Tab) {
         self.cancel_settings_setup();
         self.settings.tab = tab;
+        self.settings.library_offset = 0.;
         if tab == Tab::Rules {
             self.load_rules();
         }
@@ -91,9 +94,8 @@ impl State {
         self.settings.license_search = TextEdit::default();
         self.settings.license_limit = 60;
         self.settings.navigation_open = false;
-        self.settings.picking_option = None;
+        self.open_select = None;
         self.settings.remove_confirmation = None;
-        self.settings.picking_account = false;
         self.theme_editor = None;
         self.notice.clear();
     }
@@ -157,7 +159,7 @@ impl State {
     }
 
     pub fn set_default_sender(&mut self, sender: Option<Uuid>) {
-        self.settings.picking_account = false;
+        self.open_select = None;
         let mut preferences = self.edited_preferences();
         preferences.default_sender = sender.map(|id| id.to_string());
         self.persist_mail_settings(preferences, false);
@@ -166,7 +168,7 @@ impl State {
     pub fn change_mail_preferences(&mut self, update: impl FnOnce(&mut MailPreferences)) {
         let mut prefs = self.edited_preferences();
         update(&mut prefs);
-        self.settings.picking_option = None;
+        self.open_select = None;
         self.persist_mail_settings(prefs, false);
     }
 

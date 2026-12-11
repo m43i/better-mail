@@ -1,15 +1,12 @@
-use super::super::components::*;
+use super::super::{
+    components::*,
+    select::{Choice, Select},
+};
 use super::{L, State, divider, recipients};
-use rune::{Cursor, El, Icon, TextEdit, col, el, icon, row};
+use rune::{Cursor, El, TextEdit, col, icon, row};
 
 const LABEL_WIDTH: f32 = 49.;
 const FIELD_GAP: f32 = 6.;
-
-static CHECK: Icon = Icon {
-    name: "selected-sender",
-    view: 24.,
-    body: r#"<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m5 12 4 4L19 6"/>"#,
-};
 
 fn field_line(name: L, control: El, p: Palette) -> El {
     row()
@@ -121,62 +118,28 @@ fn sender_fields(s: &State, account: mail_core::Uuid, p: Palette) -> El {
         .unwrap_or_default();
     let address = label(email, BODY, p.ink).truncate().shrink();
     let sender = if s.accounts.len() > 1 {
-        press(
-            row()
-                .h(30.)
-                .min_w(0.)
-                .radius(4.)
-                .gap(6.)
-                .center_y()
-                .hover(p.hover)
-                .child(address)
-                .child(icon(&DOWN, 13.).color(p.muted)),
-            "choose-sender",
-            &format!("{} · {email}", L::From.get()),
-            |s| s.choose_sender = !s.choose_sender,
-        )
-        .expanded(s.choose_sender)
+        let trigger = row()
+            .h(30.)
+            .min_w(0.)
+            .radius(4.)
+            .gap(6.)
+            .center_y()
+            .hover(p.hover)
+            .child(address)
+            .child(icon(&DOWN, 13.).color(p.muted));
+        Select::new("choose-sender", L::From.get())
+            .trigger(trigger)
+            .choices(s.accounts.iter().map(|a| {
+                let id = a.id;
+                Choice::new(format!("from-{id}"), &a.email, account == id, move |s| {
+                    s.select_sender(id)
+                })
+            }))
+            .view(s, p)
     } else {
         address
     };
-    let mut from = col().w_full().child(field_line(L::From, sender, p));
-    if s.choose_sender {
-        let mut choices = col()
-            .w_full()
-            .role("radiogroup")
-            .label(L::From.get())
-            .padding(3.)
-            .radius(6.)
-            .fill(p.side);
-        for a in &s.accounts {
-            let id = a.id;
-            let mut choice = row()
-                .w_full()
-                .h(30.)
-                .px(8.)
-                .radius(4.)
-                .center_y()
-                .hover(p.hover)
-                .child(label(&a.email, BODY, p.ink).truncate().grow(1.).min_w(0.));
-            if account == id {
-                choice = choice.child(icon(&CHECK, 14.).color(p.accent));
-            }
-            choices = choices.child(
-                press(choice, format!("from-{id}"), &a.email, move |s| {
-                    s.select_sender(id)
-                })
-                .role("radio")
-                .checked(account == id),
-            );
-        }
-        from = from.child(
-            row()
-                .w_full()
-                .child(el().w(LABEL_WIDTH + FIELD_GAP))
-                .child(choices.grow(1.).min_w(0.)),
-        );
-    }
-    from
+    field_line(L::From, sender, p)
 }
 
 pub(super) fn view(s: &State, p: Palette, account: mail_core::Uuid, cx: &rune::Cx<State>) -> El {
@@ -206,20 +169,21 @@ pub(super) fn view(s: &State, p: Palette, account: mail_core::Uuid, cx: &rune::C
     if !c.show_bcc {
         to = to.child(reveal("show-bcc", "bcc", L::Bcc, p));
     }
+    // Suggestions float below the address field while it keeps the keyboard.
     let with_choices = |field: &'static str, line: El| {
         if let Some(picker) = c.recipient_picker.filter(|picker| picker.field == field)
             && cx.caret(field).is_some()
             && let Some(matches) = recipients::list(s, p, picker)
         {
-            col().w_full().child(line).child(
-                row()
-                    .w_full()
-                    .child(el().w(LABEL_WIDTH + FIELD_GAP))
-                    .child(matches.grow(1.).min_w(0.)),
-            )
-        } else {
-            line
+            let width = cx.layout_size(field).map_or(320., |[w, _]| w.max(240.));
+            crate::ui::select::float(matches.w(width).anchored_fit(
+                field,
+                rune::Side::Bottom,
+                rune::Align::Start,
+                4.,
+            ));
         }
+        line
     };
     let mut fields = col()
         .w_full()

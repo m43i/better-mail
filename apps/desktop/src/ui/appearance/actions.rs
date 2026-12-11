@@ -4,6 +4,13 @@ use rune::TextEdit;
 use std::path::Path;
 
 impl State {
+    /// Opens the theme editor in place of the theme library, remembering where the library was
+    /// scrolled so closing the editor returns there.
+    pub(in crate::ui) fn open_theme_editor(&mut self, editor: crate::themes::ThemeEditor) {
+        self.settings.library_offset = self.settings.scrolled.get();
+        self.theme_editor = Some(editor);
+    }
+
     pub(in crate::ui) fn update_look(&mut self, update: impl FnOnce(&mut Appearance)) {
         let mut next = self.appearance.clone();
         update(&mut next);
@@ -109,7 +116,7 @@ impl State {
         let mut editor = self.appearance.editor(name, ThemeId::default());
         editor.css_open = true;
         editor.css = TextEdit::new(css);
-        self.theme_editor = Some(editor);
+        self.open_theme_editor(editor);
         self.apply_theme_css();
     }
 }
