@@ -339,6 +339,9 @@ fn a_tracking_pixel_sized_by_its_style_should_not_give_plain_mail_a_design() {
     assert!(!designed(
         r#"<p>Hello</p><img width="600" style="width:1px" src="https://example.org/open.gif">"#
     ));
+    assert!(!designed(
+        r#"<p>Hello</p><img width="1" style="width:0.75pt" src="https://example.org/open.gif">"#
+    ));
 }
 
 #[test]
@@ -352,7 +355,8 @@ fn a_quote_border_in_capitals_should_read_as_plain_text() {
 fn hidden_markup_should_not_give_plain_mail_a_design() {
     let personal = r#"<p>See you tomorrow.</p><div style="display: none"><img src="https://example.org/t.gif"></div>
         <input type="hidden" name="campaign" value="1"><div hidden><table><tr><td>Old</td></tr></table></div>
-        <span aria-hidden="true"><span hidden>Preview</span></span>"#;
+        <span aria-hidden="true"><span hidden>Preview</span></span>
+        <span aria-hidden="true"><span style="visibility: hidden">Preview</span></span>"#;
     assert!(!designed(personal));
 }
 
@@ -406,4 +410,15 @@ fn a_spaced_important_white_space_should_outrank_a_later_one() {
 fn inherited_white_space_should_keep_line_breaks() {
     let html = "<div style=\"white-space: pre-wrap\"><span style=\"white-space: inherit\">One\nTwo</span></div>";
     assert_eq!(structured(html), "One\nTwo");
+}
+
+#[test]
+fn deeply_nested_hidden_text_should_classify_without_overflowing_the_stack() {
+    let depth = 200_000;
+    let html = format!(
+        "<p>Hello</p><div aria-hidden=\"true\">{}Preview{}</div>",
+        "<span>".repeat(depth),
+        "</span>".repeat(depth)
+    );
+    assert!(designed(&html));
 }

@@ -364,28 +364,53 @@ pub fn designed_html(html: &Html) -> bool {
     false
 }
 
-/// Whether an image is a spacer or tracking pixel: one pixel or less across or high, with an
-/// inline style overriding the attribute.
+/// Whether an image is a spacer or tracking pixel: one CSS pixel or less across or high, with an
+/// inline style in pixels or points overriding the attribute.
 pub fn spacer_image(el: &scraper::node::Element) -> bool {
+    let pixels = |v: &str| {
+        let v = v.trim();
+        let (number, scale) = match v.strip_suffix("pt") {
+            Some(points) => (points, 4. / 3.),
+            None => (v.strip_suffix("px").unwrap_or(v), 1.),
+        };
+        number.trim().parse::<f32>().ok().map(|n| n * scale)
+    };
     let style = el.attr("style").unwrap_or_default();
     ["width", "height"].iter().any(|a| {
         declared(style, a)
             .as_deref()
-            .or(el.attr(a))
-            .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+            .and_then(pixels)
+            .or_else(|| el.attr(a).and_then(pixels))
             .is_some_and(|v| v <= 1.)
     })
 }
 
-/// Whether an element shows any text, leaving out hidden descendants.
+/// Whether an element shows any text, leaving out hidden and invisible descendants.
 fn shows_text(node: ElementRef<'_>) -> bool {
-    node.children().any(|child| match ElementRef::wrap(child) {
-        Some(element) => !hidden(element) && shows_text(element),
-        None => child
-            .value()
-            .as_text()
-            .is_some_and(|t| !t.trim().is_empty()),
-    })
+    let mut pending = vec![node];
+    while let Some(node) = pending.pop() {
+        for child in node.children() {
+            match ElementRef::wrap(child) {
+                Some(element) => {
+                    let style = element.value().attr("style").unwrap_or_default();
+                    if !hidden(element)
+                        && declared(style, "visibility").is_none_or(|v| v != "hidden")
+                    {
+                        pending.push(element);
+                    }
+                }
+                None if child
+                    .value()
+                    .as_text()
+                    .is_some_and(|t| !t.trim().is_empty()) =>
+                {
+                    return true;
+                }
+                None => {}
+            }
+        }
+    }
+    false
 }
 
 /// Markup neither reader shows.
