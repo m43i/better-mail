@@ -174,6 +174,9 @@ fn compact_nav(s: &State, p: Palette, list: El) -> El {
                 p,
                 |s| s.settings.navigation_open = false,
             )
+            // The pages are listed in the sidebar's colours, as in a wide window.
+            .fill(p.side)
+            .border(1., p.rule)
             .role("tablist")
             .label(L::Preferences.get())
             .focus_group(),

@@ -165,3 +165,20 @@ fn a_select_whose_value_is_no_longer_offered_should_show_a_dash() {
     assert_eq!(spoken(&rt, "pick").as_deref(), Some("Calendar: —"));
     assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("—")));
 }
+
+#[test]
+fn the_compact_settings_navigation_should_keep_the_sidebar_colours() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let p = Palette::from_colors(&s.appearance.colors(true, None, false));
+    assert_ne!(p.side, p.card, "the default theme tells the two apart");
+    let mut rt = runtime(s, 375.);
+    press(&mut rt, "open-settings");
+    press(&mut rt, "settings-navigation");
+    let list = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("settings-navigation-list"))
+        .expect("the navigation lists its pages");
+    assert_eq!(list.fill, p.side);
+}
