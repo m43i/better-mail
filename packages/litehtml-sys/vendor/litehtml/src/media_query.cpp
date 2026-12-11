@@ -77,7 +77,7 @@ bool media_feature::check(const media_features& feat) const
 trilean media_condition::check(const media_features& features) const
 {
 	if (op == _not_)
-		return not m_conditions[0].check(features);
+		return !m_conditions[0].check(features);
 
 	if (op == _and_)
 	{
@@ -140,7 +140,7 @@ trilean media_query::check(const media_features& features) const
 		}
 	}
 
-	if (m_not) result = not result;
+	if (m_not) result = !result;
 
 	return result;
 }

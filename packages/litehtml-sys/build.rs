@@ -28,9 +28,11 @@ fn build_vendored(manifest_dir: &Path, out_dir: &Path, csrc_dir: &Path) {
     let litehtml_src = vendor_dir.join("src");
     let litehtml_include = vendor_dir.join("include");
 
+    let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+
     // Gumbo ships its POSIX compatibility headers for MSVC.
     let mut gumbo = cc::Build::new();
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+    if msvc {
         gumbo.include(gumbo_src.join("visualc/include"));
     }
     gumbo
@@ -58,8 +60,12 @@ fn build_vendored(manifest_dir: &Path, out_dir: &Path, csrc_dir: &Path) {
         .warnings(false)
         .compile("gumbo");
 
-    // litehtml (C++17)
-    cc::Build::new()
+    // The vendored C++ sources contain Unicode CSS operators and counter symbols.
+    let mut litehtml = cc::Build::new();
+    if msvc {
+        litehtml.flag("/utf-8");
+    }
+    litehtml
         .cargo_metadata(false)
         .cpp(true)
         .files(

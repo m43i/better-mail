@@ -1419,7 +1419,7 @@ void style::parse_flex(const css_token_vector& tokens, bool important)
 		// unitless_zero_allowed enforces the rule "A unitless zero that is not already preceded by two flex factors must be interpreted as a flex factor."
 		bool basis(const css_token& tok, bool unitless_zero_allowed = false)
 		{
-			if (!unitless_zero_allowed and tok.type == NUMBER and tok.n.number == 0)
+			if (!unitless_zero_allowed && tok.type == NUMBER && tok.n.number == 0)
 				return false;
 			return m_basis.from_token(tok, f_length_percentage | f_positive, flex_basis_strings);
 		}
