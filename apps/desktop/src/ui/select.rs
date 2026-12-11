@@ -23,9 +23,10 @@ pub(super) fn begin() {
 }
 
 /// Floats `overlay` over the window. The view attaches it at its root once it's built, outside
-/// every container that would clip it.
+/// every container that would clip it. It shows whole and leaves at once, with the screen
+/// that floated it.
 pub fn float(overlay: El) {
-    FLOATING.with_borrow_mut(|f| f.push(overlay));
+    FLOATING.with_borrow_mut(|f| f.push(super::appears_at_once(overlay)));
 }
 
 /// The overlays floated while building this view, to attach at its root.
@@ -42,13 +43,14 @@ pub fn modal_open() -> bool {
 /// The dimmed layer over the window that centres a dialog. It shows and leaves with its dialog
 /// at once, so closing the dialog leaves nothing fading over the page.
 pub fn backdrop(dim: f32) -> El {
-    col()
-        .absolute(0., 0.)
-        .w_full()
-        .h_full()
-        .center()
-        .fill(Color::BLACK.alpha(dim))
-        .transition(rune::Transition::none())
+    super::appears_at_once(
+        col()
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .center()
+            .fill(Color::BLACK.alpha(dim)),
+    )
 }
 
 /// A menu, popover or dialog that closes on Escape or a press outside.

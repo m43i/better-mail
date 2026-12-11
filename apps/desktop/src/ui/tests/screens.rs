@@ -218,3 +218,50 @@ fn cancelling_a_new_theme_should_return_to_the_same_place_in_appearance() {
     press(&mut rt, "theme-cancel");
     assert_eq!(rt.find("theme-create"), Some(before));
 }
+
+#[test]
+fn an_open_composer_should_return_with_the_mail_screen_at_once() {
+    let mut s = State::default();
+    crate::scenes::compose(&mut s);
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "context-calendar");
+    switches_at_once(&mut rt, "context-mail", &["compose-window"], &[]);
+}
+
+#[test]
+fn recipient_suggestions_should_leave_with_the_mail_screen_at_once() {
+    let mut s = State::default();
+    crate::scenes::compose(&mut s);
+    s.composer.to = rune::TextEdit::default();
+    s.contacts.people = [mail_engine::contacts::Contact {
+        name: "Avery Chen".into(),
+        email: "avery@example.org".into(),
+        ..Default::default()
+    }]
+    .into_iter()
+    .collect();
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "to");
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Text("Ave".into()),
+        mods: Default::default(),
+    });
+    for _ in 0..30 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.find("recipient-choices").is_some());
+    switches_at_once(
+        &mut rt,
+        "context-calendar",
+        &["calendar-view"],
+        &["recipient-choices"],
+    );
+}
+
+#[test]
+fn asking_to_close_a_draft_should_show_the_question_whole_at_once() {
+    let mut s = State::default();
+    crate::scenes::compose(&mut s);
+    let mut rt = runtime(s, 1180.);
+    switches_at_once(&mut rt, "compose-close", &["close-draft-confirmation"], &[]);
+}

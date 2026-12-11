@@ -458,15 +458,16 @@ const DIALOG_W: f32 = 440.;
 /// beside the time it proposes on the grid, so the proposal stays in sight; otherwise it's
 /// centred.
 fn editor_modal(s: &State, p: Palette, form: &EventForm, left: Option<f32>) -> El {
-    let scrim = row()
-        .key("event-dialog-scrim")
-        .absolute(0., 0.)
-        .w_full()
-        .h_full()
-        .padding(16.)
-        .center_y()
-        .fill(Color::BLACK.alpha(if left.is_some() { 0.12 } else { 0.3 }))
-        .transition(rune::Transition::none());
+    let scrim = crate::ui::appears_at_once(
+        row()
+            .key("event-dialog-scrim")
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .padding(16.)
+            .center_y()
+            .fill(Color::BLACK.alpha(if left.is_some() { 0.12 } else { 0.3 })),
+    );
     match left {
         Some(x) => scrim.pl(x).child(
             col()

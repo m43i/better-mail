@@ -83,16 +83,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         crate::selection::Place::Window,
     );
     let root = if s.screen == Screen::Mail {
-        root.children(
-            compose::dock(s, p, bounds).map(|dock| dock.transition(rune::Transition::none())),
-        )
+        root.children(compose::dock(s, p, bounds).map(appears_at_once))
     } else {
         root
     };
     let root = if s.screen == Screen::Mail
         && let Some(window) = s.draft_window
     {
-        root.child(compose::compose(s, p, bounds, window, cx).transition(rune::Transition::none()))
+        root.child(appears_at_once(compose::compose(s, p, bounds, window, cx)))
     } else {
         root
     };
@@ -151,13 +149,18 @@ fn page(s: &State, content: El) -> El {
     switches_at_once(col().key(page_key(s)).w_full().h_full().child(content))
 }
 
-/// Shows `element` whole and removes it at once, and lands every change inside it at once:
-/// what it gains or loses, its layout, opacity and transforms. Colours keep their springs.
-pub(crate) fn switches_at_once(element: El) -> El {
+/// Shows `element` and everything it gains whole, and removes it at once. Its layout keeps its
+/// motion, so a window inside it still resizes smoothly.
+pub(crate) fn appears_at_once(element: El) -> El {
     element
         .transition(rune::Transition::none())
         .instant_entrances()
-        .instant_changes()
+}
+
+/// Like [`appears_at_once`], and lands every change inside `element` at once too: what it
+/// gains or loses, its layout, opacity and transforms. Colours keep their springs.
+pub(crate) fn switches_at_once(element: El) -> El {
+    appears_at_once(element).instant_changes()
 }
 
 /// A pile's name, for notices outside the UI.
