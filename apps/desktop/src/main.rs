@@ -165,6 +165,15 @@ fn main() {
                 let day = s.calendar.date;
                 s.calendar.editor = Some(calendar::EventForm::slot(day, 16 * 60, 17 * 60 + 30));
             }),
+            ("calendar-destination", |s| {
+                scenes::calendar(s);
+                s.calendar.period = calendar::Period::Week;
+                let mut form = calendar::EventForm::slot(s.calendar.date, 16 * 60, 17 * 60 + 30);
+                form.source = Some(s.accounts[1].id);
+                form.calendar = Some("travel".into());
+                s.calendar.choosing_destination = Some(form.id.clone());
+                s.calendar.editor = Some(form);
+            }),
             ("calendar-drag", |s| {
                 scenes::calendar(s);
                 s.calendar.period = calendar::Period::Week;

@@ -276,6 +276,7 @@ catalog! {
     NativeCalendarHandedOff: "Confirm the subscription in your calendar app.","Bestätige das Abonnement in deiner Kalender-App.","Confirmez l’abonnement dans votre application de calendrier.";
     NativeCalendarCopyHint: "Copy the subscription link and add it in a calendar app on this device.","Kopiere den Abo-Link und füge ihn in einer Kalender-App auf diesem Gerät hinzu.","Copiez le lien d’abonnement dans une application de calendrier de cet appareil.";
     UnnamedCalendar: "Unnamed calendar","Unbenannter Kalender","Calendrier sans nom";
+    DefaultCalendar: "Default calendar","Standardkalender","Calendrier par défaut";
     FullDayTimeline: "Start the time grid at midnight","Zeitraster um Mitternacht beginnen","Commencer la grille horaire à minuit";
     CalendarZoomOut: "Zoom out of time grid","Zeitraster verkleinern","Réduire le zoom de la grille horaire";
     CalendarZoomIn: "Zoom in on time grid","Zeitraster vergrößern","Agrandir la grille horaire";

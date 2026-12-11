@@ -436,6 +436,52 @@ fn appointment_destination_picker_targets_the_selected_cloud_account_and_omits_r
     );
 }
 
+#[test]
+fn new_appointments_should_choose_among_an_accounts_writable_calendars_rather_than_the_account() {
+    use mail_core::calendar::CalendarCollection;
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let account = s.accounts[1].id;
+    let calendar = |id: &str, writable| CalendarCollection {
+        id: id.into(),
+        name: id.into(),
+        color: None,
+        writable,
+    };
+    s.calendar.collections.insert(
+        account,
+        vec![
+            calendar("private", true),
+            calendar("family", true),
+            calendar("holidays", false),
+        ],
+    );
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "context-calendar");
+    press(&mut rt, "new-event");
+    let start = rt.find("event-start-date");
+    press(&mut rt, "event-destination");
+    assert_eq!(
+        rt.find("event-start-date"),
+        start,
+        "the open select moved the form"
+    );
+    assert!(
+        rt.find(&format!("calendar-destination-{account}"))
+            .is_none()
+    );
+    assert!(
+        rt.find(&format!("calendar-destination-{account}-holidays"))
+            .is_none()
+    );
+    press(&mut rt, &format!("calendar-destination-{account}-family"));
+    let form = rt.state.calendar.editor.as_ref().unwrap();
+    assert_eq!(
+        (form.source, form.calendar.as_deref()),
+        (Some(account), Some("family"))
+    );
+}
+
 mod reply_preferences;
 
 #[test]

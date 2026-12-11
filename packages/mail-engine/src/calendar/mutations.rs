@@ -70,7 +70,10 @@ impl Engine {
         let writer = self.calendar_writer(account)?;
         let id = writer.create(request, event)?;
         let saved = Appointment {
-            calendar_id: writer.created_collection(&id),
+            calendar_id: event
+                .calendar_id
+                .clone()
+                .or_else(|| writer.created_collection(&id)),
             id,
             ..event.clone()
         };

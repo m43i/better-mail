@@ -20,19 +20,40 @@ fn moments(when: &When) -> (Value, Value) {
     }
 }
 
+impl GoogleCalendar {
+    fn is_primary(&self, calendar: &str) -> Result<bool> {
+        let listed: super::ListedCalendar = execute(
+            self.0
+                .request(Method::GET, &["users", "me", "calendarList", calendar])?,
+        )?
+        .json()
+        .map_err(service("Google calendars"))?;
+        Ok(listed.primary == Some(true))
+    }
+}
+
 impl CalendarWriter for GoogleCalendar {
     fn create(&self, request: Uuid, event: &Appointment) -> Result<String> {
         // UUID hex is a valid base32hex Google event ID. A retry addresses the same event.
         let id = request.simple().to_string();
+        let calendar = event.calendar_id.as_deref().unwrap_or("primary");
         let (start, end) = moments(&event.when);
-        let response = self.0.request(Method::POST,&["calendars","primary","events"])?
+        let response = self.0.request(Method::POST,&["calendars",calendar,"events"])?
             .json(&json!({"id":id,"summary":event.title,"location":event.location,"start":start,"end":end}))
             .send().map_err(|e| service("Google Calendar")(e.without_url()))?;
+        // Appointments outside the primary calendar name their calendar, as the agenda reads them.
+        let identity = |id: String| -> Result<String> {
+            Ok(if calendar == "primary" || self.is_primary(calendar)? {
+                id
+            } else {
+                format!("{id}|{calendar}")
+            })
+        };
         if response.status() == StatusCode::CONFLICT {
             // Recover only our original insertion, never overwrite a conflicting event.
             let prior: super::Event = execute(
                 self.0
-                    .request(Method::GET, &["calendars", "primary", "events", &id])?,
+                    .request(Method::GET, &["calendars", calendar, "events", &id])?,
             )?
             .json()
             .map_err(service("Google Calendar"))?;
@@ -42,19 +63,23 @@ impl CalendarWriter for GoogleCalendar {
                 && saved.location == event.location
                 && saved.when == event.when
             {
-                return Ok(id);
+                return identity(id);
             }
             return Err(MailError::Invalid(
                 "This appointment already exists with different details. Refresh the calendar."
                     .into(),
             ));
         }
-        let identity: Identity = response
+        let created: Identity = response
             .error_for_status()
             .map_err(|e| service("Google Calendar")(e.without_url()))?
             .json()
             .map_err(service("Google Calendar"))?;
-        Ok(identity.id)
+        identity(created.id)
+    }
+
+    fn created_collection(&self, id: &str) -> Option<String> {
+        id.split_once('|').map(|(_, calendar)| calendar.to_owned())
     }
 
     fn update(&self, original: &Appointment, event: &Appointment) -> Result<()> {
@@ -178,5 +203,64 @@ mod tests {
         let get=server.mock("GET",path.as_str()).with_body(json!({"id":id,"summary":"Trip","start":{"date":"2026-04-04"},"end":{"date":"2026-04-06"}}).to_string()).create();
         assert_eq!(source.create(request, &event).unwrap(), id);
         get.assert();
+    }
+    #[test]
+    fn an_appointment_in_a_secondary_calendar_should_carry_that_calendar_in_its_id() {
+        let mut server = mockito::Server::new();
+        let source = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap(), true);
+        let request = Uuid::new_v4();
+        let id = request.simple().to_string();
+        let event = Appointment {
+            calendar_id: Some("family@group.calendar.google.com".into()),
+            id: request.to_string(),
+            title: "Dinner".into(),
+            location: String::new(),
+            meeting: None,
+            when: When::from_provider("2026-04-04", "2026-04-05", true).unwrap(),
+        };
+        let add = server
+            .mock("POST", "/calendars/family@group.calendar.google.com/events")
+            .with_status(200)
+            .with_body(json!({"id":id}).to_string())
+            .create();
+        let listed = server
+            .mock(
+                "GET",
+                "/users/me/calendarList/family@group.calendar.google.com",
+            )
+            .with_body(json!({"id":"family@group.calendar.google.com"}).to_string())
+            .create();
+        let saved = source.create(request, &event).unwrap();
+        assert_eq!(saved, format!("{id}|family@group.calendar.google.com"));
+        assert_eq!(
+            source.created_collection(&saved).as_deref(),
+            Some("family@group.calendar.google.com")
+        );
+        add.assert();
+        listed.assert();
+    }
+    #[test]
+    fn an_appointment_in_the_primary_calendar_should_keep_its_plain_id() {
+        let mut server = mockito::Server::new();
+        let source = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap(), true);
+        let request = Uuid::new_v4();
+        let id = request.simple().to_string();
+        let event = Appointment {
+            calendar_id: Some("me@example.com".into()),
+            id: request.to_string(),
+            title: "Dinner".into(),
+            location: String::new(),
+            meeting: None,
+            when: When::from_provider("2026-04-04", "2026-04-05", true).unwrap(),
+        };
+        server
+            .mock("POST", "/calendars/me@example.com/events")
+            .with_body(json!({"id":id}).to_string())
+            .create();
+        server
+            .mock("GET", "/users/me/calendarList/me@example.com")
+            .with_body(json!({"id":"me@example.com","primary":true}).to_string())
+            .create();
+        assert_eq!(source.create(request, &event).unwrap(), id);
     }
 }

@@ -114,6 +114,13 @@ impl CalDav {
     }
 }
 
+/// The collection an agenda names by its path, which may have lost its trailing slash.
+fn collection_named(collections: Vec<Url>, id: &str) -> Result<Url> {
+    collections
+        .into_iter()
+        .find(|u| u.path().trim_end_matches('/') == id)
+        .ok_or(MailError::StaleMailbox)
+}
 fn series() -> MailError {
     MailError::Invalid("Edit this recurring series in its calendar service.".into())
 }
@@ -143,7 +150,10 @@ fn event_fields(uid: &str, event: &Appointment) -> Event {
 }
 impl CalendarWriter for CalDav {
     fn create(&self, request: Uuid, event: &Appointment) -> Result<String> {
-        let folder = self.default_calendar()?;
+        let folder = match event.calendar_id.as_deref() {
+            Some(id) => collection_named(self.collections()?, id)?,
+            None => self.default_calendar()?,
+        };
         let mut url = folder.clone();
         url.path_segments_mut()
             .map_err(|_| invalid())?
@@ -338,6 +348,25 @@ mod tests {
         create.assert();
         update.assert();
         delete.assert();
+    }
+    #[test]
+    fn a_new_appointment_should_go_to_the_collection_the_agenda_named() {
+        let collections = [
+            "https://dav.example/1/calendars/home/",
+            "https://dav.example/1/calendars/family/",
+        ]
+        .map(|u| Url::parse(u).unwrap())
+        .to_vec();
+        assert_eq!(
+            collection_named(collections.clone(), "/1/calendars/family")
+                .unwrap()
+                .as_str(),
+            "https://dav.example/1/calendars/family/"
+        );
+        assert!(matches!(
+            collection_named(collections, "/1/calendars/gone"),
+            Err(MailError::StaleMailbox)
+        ));
     }
     #[test]
     fn moving_a_personal_appointment_preserves_its_alarm_notes_and_existing_tag_id() {

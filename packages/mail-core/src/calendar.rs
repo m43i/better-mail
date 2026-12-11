@@ -191,8 +191,10 @@ pub trait CalendarSource {
     }
 }
 
-/// Reuse the create request ID on a retry. New appointments use the default calendar.
+/// Reuse the create request ID on a retry.
 pub trait CalendarWriter {
+    /// Creates the appointment in the collection its `calendar_id` names, one of the
+    /// account's agenda collections, or in the default calendar when it names none.
     fn create(&self, request: crate::Uuid, event: &Appointment) -> Result<String>;
     /// The collection when the server includes it in a newly created appointment's identity.
     fn created_collection(&self, _id: &str) -> Option<String> {
