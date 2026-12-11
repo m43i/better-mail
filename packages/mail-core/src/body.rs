@@ -44,6 +44,8 @@ struct Context {
     kind: BodyKind,
     quote_depth: u8,
     list_depth: u8,
+    /// Inside `white-space: pre-wrap` and its relatives, which keep line breaks and spaces.
+    preserve: bool,
 }
 
 #[derive(Default)]
@@ -113,7 +115,7 @@ impl Body {
     }
 
     fn prose(&mut self, text: &str, ctx: &Context) {
-        if ctx.kind == BodyKind::Preformatted {
+        if ctx.kind == BodyKind::Preformatted || ctx.preserve {
             self.append(text, ctx);
             return;
         }
@@ -182,6 +184,12 @@ impl Body {
                     ctx.style.bold = value == "bold" || value.parse::<u16>().is_ok_and(|w| w >= 600)
                 }
                 "font-style" => ctx.style.italic = matches!(value.as_str(), "italic" | "oblique"),
+                "white-space" => {
+                    ctx.preserve = matches!(
+                        value.as_str(),
+                        "pre" | "pre-wrap" | "pre-line" | "break-spaces"
+                    )
+                }
                 _ => {}
             }
         }
@@ -302,17 +310,181 @@ impl Body {
     }
 }
 
+/// Whether an HTML body has a visual design of its own and should be drawn as authored. HTML
+/// that only marks up text (paragraphs, emphasis, text colors and sizes, links, lists, quotes and
+/// inline images) reads as plain text in the app's theme instead. Hidden markup does not count.
+pub fn designed_html(html: &Html) -> bool {
+    let mut pending = vec![html.root_element()];
+    while let Some(node) = pending.pop() {
+        if hidden(node) {
+            continue;
+        }
+        if designed(node) {
+            return true;
+        }
+        pending.extend(node.child_elements());
+    }
+    false
+}
+
+/// Markup neither reader shows: hidden elements and the embedded content the renderer strips.
+fn hidden(node: ElementRef<'_>) -> bool {
+    let el = node.value();
+    el.attr("hidden").is_some()
+        || matches!(
+            el.name(),
+            "script"
+                | "template"
+                | "noscript"
+                | "iframe"
+                | "object"
+                | "embed"
+                | "svg"
+                | "audio"
+                | "video"
+                | "input"
+        )
+        || el.attr("style").unwrap_or_default().split(';').any(|d| {
+            d.split_once(':').is_some_and(|(property, value)| {
+                property.trim().eq_ignore_ascii_case("display")
+                    && value
+                        .trim()
+                        .trim_end_matches("!important")
+                        .trim()
+                        .eq_ignore_ascii_case("none")
+            })
+        })
+}
+
+fn designed(node: ElementRef<'_>) -> bool {
+    let el = node.value();
+    match el.name() {
+        "style" => return node.text().any(designed_stylesheet),
+        "table" | "center" | "button" => return true,
+        // Inline images belong to the text, and tracking pixels draw nothing.
+        "img" => {
+            let style = el.attr("style").unwrap_or_default().replace(' ', "");
+            let spacer = ["width", "height"].iter().any(|a| {
+                el.attr(a)
+                    .and_then(|v| v.trim().trim_end_matches("px").parse::<u32>().ok())
+                    .is_some_and(|v| v <= 1)
+                    || style.contains(&format!("{a}:1px"))
+            });
+            let inline = el
+                .attr("src")
+                .is_some_and(|src| crate::InlineImage::content_id(src).is_some());
+            return !spacer && !inline;
+        }
+        // Quotes and rules are drawn by the reader itself, whatever their border and indent.
+        "blockquote" | "hr" => return false,
+        _ => {}
+    }
+    el.attr("bgcolor").is_some_and(|color| !plain_paper(color))
+        || el.attr("background").is_some()
+        || designed_declarations(el.attr("style").unwrap_or_default(), true)
+}
+
+/// Whether a stylesheet has a rule giving the page a layout or surface. Font definitions and
+/// Outlook's page setup are not part of the message's appearance in a reader.
+fn designed_stylesheet(css: &str) -> bool {
+    let css = css.replace("<!--", "").replace("-->", "");
+    let mut rules = String::with_capacity(css.len());
+    let mut rest = css.as_str();
+    while let Some(start) = rest.find("/*") {
+        rules.push_str(&rest[..start]);
+        rest = rest[start + 2..]
+            .split_once("*/")
+            .map_or("", |(_, after)| after);
+    }
+    rules.push_str(rest);
+    rules.split('}').any(|rule| {
+        let Some((head, body)) = rule.rsplit_once('{') else {
+            return false;
+        };
+        let selector = head.rsplit('{').next().unwrap_or_default().trim();
+        !selector.starts_with("@font-face")
+            && !selector.starts_with("@page")
+            && designed_declarations(body, false)
+    })
+}
+
+/// Whether declarations go beyond styling text. An inline `display: none` hides its element from
+/// both readers; in a stylesheet only the authored layout would apply it.
+fn designed_declarations(css: &str, inline: bool) -> bool {
+    css.split(';').any(|declaration| {
+        let Some((property, value)) = declaration.split_once(':') else {
+            return false;
+        };
+        let property = property.trim().to_ascii_lowercase();
+        let value = value.trim().trim_end_matches("!important").trim();
+        !(text_property(&property)
+            || (inline && property == "display" && value.eq_ignore_ascii_case("none"))
+            || (matches!(property.as_str(), "background" | "background-color")
+                && plain_paper(value)))
+    })
+}
+
+/// A background that is the page itself: none, or the white that mail is written on.
+fn plain_paper(value: &str) -> bool {
+    let value = value.trim().to_ascii_lowercase().replace(' ', "");
+    matches!(
+        value.as_str(),
+        "none" | "transparent" | "white" | "window" | "#fff" | "#ffffff" | "rgb(255,255,255)"
+    )
+}
+
+/// CSS properties that style text without giving the page a layout or a surface of its own.
+fn text_property(property: &str) -> bool {
+    property.starts_with("font")
+        || property.starts_with("text-")
+        || property.starts_with("margin")
+        || property.starts_with("padding")
+        || property.starts_with('-')
+        || property.starts_with("mso-")
+        || matches!(
+            property,
+            "color"
+                | "line-height"
+                | "letter-spacing"
+                | "word-spacing"
+                | "white-space"
+                | "word-wrap"
+                | "overflow-wrap"
+                | "word-break"
+                | "direction"
+                | "unicode-bidi"
+                | "vertical-align"
+                | "caret-color"
+                | "orphans"
+                | "widows"
+                | "visibility"
+                | "list-style"
+                | "list-style-type"
+                | "line-break"
+                | "hyphens"
+                | "tab-size"
+                | "behavior"
+                | "page"
+                | "panose-1"
+        )
+}
+
+/// The structured body of an HTML message: its text, inline styles and blocks.
+pub fn html_body(html: &str) -> (String, Vec<BodySpan>, Vec<BodyBlock>) {
+    let body = Body::html(Html::parse_document(html).root_element());
+    (body.text, body.spans, body.blocks)
+}
+
 pub(crate) fn read(message: &Message<'_>) -> (String, Vec<BodySpan>, Vec<BodyBlock>) {
     if let Some(PartType::Html(html)) = message.html_part(0).map(|p| &p.body) {
-        let doc = Html::parse_document(html);
-        let body = Body::html(doc.root_element());
-        if !body.blocks.is_empty()
+        let body = html_body(html);
+        if !body.2.is_empty()
             || !matches!(
                 message.text_part(0).map(|p| &p.body),
                 Some(PartType::Text(_))
             )
         {
-            return (body.text, body.spans, body.blocks);
+            return body;
         }
     }
     let text = message.body_text(0).unwrap_or_default().into_owned();

@@ -24,12 +24,14 @@ fn escaped(s: &str) -> String {
 }
 
 impl Source {
+    /// None when the letter is too large, or is not a designed letter and reads in the
+    /// structured reader instead.
     pub fn parse(raw: &str, images: &mut ReaderImages) -> Option<Self> {
-        if raw.len() > 2 * 1024 * 1024 {
+        if raw.len() > super::MAX_HTML_BYTES {
             return None;
         }
         let doc = Html::parse_document(raw);
-        if doc.tree.nodes().take(12001).count() > 12000 {
+        if doc.tree.nodes().take(12001).count() > 12000 || !mail_core::designed_html(&doc) {
             return None;
         }
         let mut source = Self {

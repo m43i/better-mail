@@ -2387,6 +2387,96 @@ impl Drop for Document<'_> {
     }
 }
 
+/// Better Mail: a document that owns its container, so a laid-out document can be kept and
+/// drawn again later (a tile at a time) without parsing or laying it out again. Neither `Send`
+/// nor `Sync`, like [`Document`]. The document itself is only lent out shared, so it cannot be
+/// separated from its container:
+///
+/// ```compile_fail
+/// fn swap<C: litehtml::DocumentContainer>(
+///     a: &mut litehtml::OwnedDocument<C>,
+///     b: &mut litehtml::OwnedDocument<C>,
+/// ) {
+///     std::mem::swap(a.document(), b.document());
+/// }
+/// ```
+pub struct OwnedDocument<C: DocumentContainer + 'static> {
+    document: std::mem::ManuallyDrop<Document<'static>>,
+    /// The boxed container, freed only after the document is destroyed. While the document
+    /// lives, the container is reached through the document's bridge.
+    container: *mut C,
+}
+
+impl<C: DocumentContainer + 'static> OwnedDocument<C> {
+    /// [`Document::from_html`], keeping `container` alive for as long as the document. On
+    /// failure the container is handed back.
+    pub fn from_html(
+        html: &str,
+        container: C,
+        master_css: Option<&str>,
+        user_styles: Option<&str>,
+    ) -> Result<Self, (CreateError, C)> {
+        let container = Box::into_raw(Box::new(container));
+        // SAFETY: the box is freed only after the document is destroyed (in `drop` or
+        // `into_container`), so the container outlives every use of this reference.
+        let document =
+            Document::from_html(html, unsafe { &mut *container }, master_css, user_styles);
+        match document {
+            Ok(document) => Ok(Self {
+                document: std::mem::ManuallyDrop::new(document),
+                container,
+            }),
+            // SAFETY: the failed document is gone, so this is the only reference left.
+            Err(error) => Err((error, *unsafe { Box::from_raw(container) })),
+        }
+    }
+
+    /// The document, for measurements and element queries.
+    pub fn document(&self) -> &Document<'static> {
+        &self.document
+    }
+
+    /// [`Document::render`].
+    pub fn render(&mut self, max_width: f32) -> f32 {
+        self.document.render(max_width)
+    }
+
+    /// [`Document::draw`].
+    pub fn draw(&mut self, hdc: DrawContext, x: f32, y: f32, clip: Option<Position>) {
+        self.document.draw(hdc, x, y, clip)
+    }
+
+    /// The container, reborrowed through the document's bridge.
+    pub fn container(&mut self) -> &mut C {
+        let container: *mut dyn DocumentContainer = self.document.container_mut();
+        // SAFETY: the bridge holds the `C` boxed in `from_html`, so the cast restores its type,
+        // and `&mut self` excludes any other use of the document or the container.
+        unsafe { &mut *container.cast::<C>() }
+    }
+
+    /// Destroy the document and return its container, for example to build the document again
+    /// at another scale with the same loaded images and fonts.
+    pub fn into_container(self) -> C {
+        let mut this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so the document and the box are each released once,
+        // the document first.
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut this.document);
+            *Box::from_raw(this.container)
+        }
+    }
+}
+
+impl<C: DocumentContainer + 'static> Drop for OwnedDocument<C> {
+    fn drop(&mut self) {
+        // SAFETY: the document refers to the container, so it goes first; both are released once.
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut self.document);
+            drop(Box::from_raw(self.container));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Optional pixbuf rendering backend
 // ---------------------------------------------------------------------------

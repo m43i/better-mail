@@ -274,3 +274,68 @@ fn the_automatic_blind_copy_uses_the_submission_identity_without_changing_the_sa
             .is_err()
     );
 }
+
+fn designed(html: &str) -> bool {
+    crate::designed_html(&scraper::Html::parse_document(html))
+}
+
+#[test]
+fn html_that_only_marks_up_text_should_read_as_plain_text() {
+    let assistant = r##"<div style="white-space: pre-wrap">Hi,<br><br>Reply here or forward me a thread.
+        <a href="mailto:someone@example.org">someone@example.org</a>.<br><br>Bob</div>
+        <p style="margin: 24px 0 0; font-size: smaller; font-weight: 600; color: #858585; line-height: 20px;">
+        Sent by a <a href="https://example.org/dots" style="color: #858585;">dot</a>.</p>"##;
+    assert!(!designed(assistant));
+}
+
+#[test]
+fn a_quoted_reply_should_read_as_plain_text() {
+    let reply = r##"<div dir="ltr">Sounds good.<img src="cid:photo@example.org"></div>
+        <blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex">
+        Earlier message<img width="1" height="1" src="https://example.org/open.gif"></blockquote>"##;
+    assert!(!designed(reply));
+}
+
+#[test]
+fn html_with_its_own_design_should_be_drawn_as_authored() {
+    for html in [
+        r#"<html><head><style>.card { border: 1px solid; width: 600px }</style></head><body><p class="card">Terms</p></body></html>"#,
+        r#"<style>@media (max-width: 480px) { #background { background-color: #202124 !important } }</style><p>Hi</p>"#,
+        r#"<style>.preview { display: none }</style><p class="preview">Preheader</p><p>Hi</p>"#,
+        r#"<table width="600"><tr><td>Newsletter</td></tr></table>"#,
+        r##"<div bgcolor="#000000">Dark</div>"##,
+        r##"<div style="background-color:#001a2e;color:white">Banner</div>"##,
+        r#"<div style="max-width:600px;margin:0 auto">Centered column</div>"#,
+        r#"<p>Hello</p><img src="https://example.org/logo.png" alt="Logo">"#,
+    ] {
+        assert!(designed(html), "{html}");
+    }
+}
+
+#[test]
+fn an_outlook_reply_with_only_font_definitions_should_read_as_plain_text() {
+    let outlook = r#"<html><head><style><!--
+        /* Font Definitions */ @font-face {font-family:Calibri; panose-1:2 15 5 2 2 2 4 3 2 4;}
+        p.MsoNormal, li.MsoNormal {margin:0cm; font-size:11.0pt; font-family:"Calibri",sans-serif;}
+        a:link, span.MsoHyperlink {mso-style-priority:99; color:#0563C1; text-decoration:underline;}
+        @page WordSection1 {size:612.0pt 792.0pt; margin:70.85pt 70.85pt 2.0cm 70.85pt;}
+        div.WordSection1 {page:WordSection1;}
+        --></style></head><body lang="DE" style="word-wrap:break-word;line-break:after-white-space">
+        <div class="WordSection1"><p class="MsoNormal" style="background:white">Hallo,</p></div></body></html>"#;
+    assert!(!designed(outlook));
+}
+
+#[test]
+fn hidden_markup_should_not_give_plain_mail_a_design() {
+    let personal = r#"<p>See you tomorrow.</p><div style="display: none"><img src="https://example.org/t.gif"></div>
+        <input type="hidden" name="campaign" value="1"><div hidden><table><tr><td>Old</td></tr></table></div>"#;
+    assert!(!designed(personal));
+}
+
+#[test]
+fn pre_wrap_html_should_keep_its_line_breaks_and_indentation() {
+    let (body, ..) = crate::html_body(
+        "<div style=\"white-space: pre-wrap\">Line one\nLine two\n    indented<br>after</div>",
+    );
+    assert_eq!(body, "Line one\nLine two\n    indented\nafter");
+}

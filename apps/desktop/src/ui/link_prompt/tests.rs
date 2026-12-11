@@ -188,7 +188,9 @@ fn an_email_link_in_a_received_newsletter_opens_an_editable_draft() {
     let mut s = reader();
     let uri = "mailto:desk+tips@example.org?subject=News";
     s.reader.document = ui::html_mail::Document::parse(
-        &format!(r#"<p><a href="{uri}">Email the desk</a></p>"#),
+        &format!(
+            r#"<table width="100%"><tr><td><a href="{uri}">Email the desk</a></td></tr></table>"#
+        ),
         &mut s.reader_images,
     );
     let mut rt = runtime(s);

@@ -6,6 +6,7 @@ Better Mail builds the sources from litehtml 0.2.6 (MIT, https://github.com/fran
 - A clip mask is built once per clip stack, rectangular clips fill only their area, and `PixbufContainer::fill` paints an opaque page so the output needs no compositing pass.
 - Images draw into the box litehtml lays out (an `<img>` content box or a background tile after `background-size` and `background-position`), repeat per `background-repeat`, and follow rounded corners. Upstream drew decoded pixels at their natural size, which cropped any image scaled down by its markup.
 - `Document::container_mut` and `DocumentContainer::as_any_mut` let a caller grow the surface of a laid-out document instead of parsing it again.
+- `OwnedDocument` owns its container, so a laid-out document can be kept and drawn again a tile at a time (`draw` at a negative offset with a clip) without parsing or laying it out again.
 
 # litehtml
 

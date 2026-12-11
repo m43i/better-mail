@@ -126,6 +126,9 @@ pub struct PixbufContainer {
     base_url: String,
     caption: String,
     scale_factor: f32,
+    /// Physical rows above the surface: drawing lands this far up, so one laid-out document can
+    /// be drawn a tile at a time.
+    origin: f32,
     ignore_overflow_clips: bool,
     last_anchor_click: Option<String>,
     current_cursor: String,
@@ -179,6 +182,7 @@ impl PixbufContainer {
             base_url: String::new(),
             caption: String::new(),
             scale_factor,
+            origin: 0.0,
             ignore_overflow_clips: false,
             last_anchor_click: None,
             current_cursor: String::new(),
@@ -247,7 +251,7 @@ impl PixbufContainer {
             anti_alias: false,
             ..Paint::default()
         };
-        let transform = Transform::from_scale(self.scale_factor, self.scale_factor);
+        let transform = self.transform();
         for rect in rects {
             if let Some(r) = Rect::from_xywh(rect.x, rect.y, rect.width, rect.height) {
                 self.pixmap
@@ -259,6 +263,29 @@ impl PixbufContainer {
     /// Get the current display scale factor.
     pub fn scale_factor(&self) -> f32 {
         self.scale_factor
+    }
+
+    /// Better Mail: draw from `rows` physical rows down the document, so the surface holds the
+    /// tile starting there. Positions are scaled before the shift, so tiles meet without seams
+    /// and fixed-position elements stay at the top of the document.
+    pub fn set_origin(&mut self, rows: u32) {
+        self.origin = rows as f32;
+        self.cached_clip_mask = None;
+        self.clip_key.clear();
+        self.spare_clip = None;
+        self.clip_mask_dirty = !self.clip_stack.is_empty();
+    }
+
+    /// Logical document coordinates to the surface.
+    fn transform(&self) -> Transform {
+        Transform::from_row(
+            self.scale_factor,
+            0.0,
+            0.0,
+            self.scale_factor,
+            0.0,
+            -self.origin,
+        )
     }
 
     /// When enabled, CSS overflow clips (`set_clip`/`del_clip`) are ignored
@@ -355,6 +382,7 @@ impl PixbufContainer {
         let h = self.pixmap.height();
         let mut mask = tiny_skia::Mask::new(w, h)?;
         let s = self.scale_factor;
+        let o = self.origin;
         let square = |r: &BorderRadiuses| {
             [
                 r.top_left_x,
@@ -374,9 +402,9 @@ impl PixbufContainer {
             let (mut x0, mut y0, mut x1, mut y1) = (0.0f32, 0.0f32, w as f32, h as f32);
             for (pos, _) in &self.clip_stack {
                 x0 = x0.max(pos.x * s);
-                y0 = y0.max(pos.y * s);
+                y0 = y0.max(pos.y * s - o);
                 x1 = x1.min((pos.x + pos.width) * s);
-                y1 = y1.min((pos.y + pos.height) * s);
+                y1 = y1.min((pos.y + pos.height) * s - o);
             }
             if let Some(rect) = Rect::from_ltrb(x0, y0, x1, y1) {
                 mask.fill_path(
@@ -403,7 +431,7 @@ impl PixbufContainer {
             };
             let path = build_rounded_rect_path(
                 pos.x * s,
-                pos.y * s,
+                pos.y * s - o,
                 pos.width * s,
                 pos.height * s,
                 &scaled_radii,
@@ -751,7 +779,7 @@ impl DocumentContainer for PixbufContainer {
 
         // Scale logical positions from litehtml to physical pixel coords
         let draw_x = (pos.x * self.scale_factor) as i32;
-        let draw_y = (pos.y * self.scale_factor) as i32;
+        let draw_y = (pos.y * self.scale_factor) as i32 - self.origin as i32;
         let pix_w = self.pixmap.width() as i32;
         let pix_h = self.pixmap.height() as i32;
 
@@ -887,7 +915,7 @@ impl DocumentContainer for PixbufContainer {
         let pos = marker.pos();
         let color = marker.color();
         let paint = Self::solid_paint(color);
-        let transform = Transform::from_scale(self.scale_factor, self.scale_factor);
+        let transform = self.transform();
 
         match marker_type {
             ListStyleType::Disc => {
@@ -971,18 +999,19 @@ impl DocumentContainer for PixbufContainer {
             return;
         }
         let s = self.scale_factor;
+        let o = self.origin;
         let clip = layer.clip_box();
         let tile = (
             origin.x * s,
-            origin.y * s,
+            origin.y * s - o,
             (origin.x + origin.width) * s,
-            (origin.y + origin.height) * s,
+            (origin.y + origin.height) * s - o,
         );
         let mut area = (
             clip.x * s,
-            clip.y * s,
+            clip.y * s - o,
             (clip.x + clip.width) * s,
-            (clip.y + clip.height) * s,
+            (clip.y + clip.height) * s - o,
         );
         let repeat = layer.repeat();
         if matches!(
@@ -1058,7 +1087,7 @@ impl DocumentContainer for PixbufContainer {
         };
         let Some(path) = build_rounded_rect_path(
             border.x * s,
-            border.y * s,
+            border.y * s - o,
             border.width * s,
             border.height * s,
             &scaled,
@@ -1097,7 +1126,7 @@ impl DocumentContainer for PixbufContainer {
         let radii = layer.border_radius();
         let paint = Self::solid_paint(color);
         self.ensure_clip_mask();
-        let transform = Transform::from_scale(self.scale_factor, self.scale_factor);
+        let transform = self.transform();
 
         if let Some(path) =
             build_rounded_rect_path(border.x, border.y, border.width, border.height, &radii)
@@ -1133,7 +1162,7 @@ impl DocumentContainer for PixbufContainer {
         let radii = layer.border_radius();
         let start = gradient.start();
         let end = gradient.end();
-        let transform = Transform::from_scale(self.scale_factor, self.scale_factor);
+        let transform = self.transform();
 
         let shader = tiny_skia::LinearGradient::new(
             tiny_skia::Point::from_xy(border.x + start.x, border.y + start.y),
@@ -1185,7 +1214,7 @@ impl DocumentContainer for PixbufContainer {
         let radii = layer.border_radius();
         let center = gradient.position();
         let radius = gradient.radius();
-        let transform = Transform::from_scale(self.scale_factor, self.scale_factor);
+        let transform = self.transform();
 
         let cx = border.x + center.x;
         let cy = border.y + center.y;
@@ -1243,7 +1272,7 @@ impl DocumentContainer for PixbufContainer {
         _root: bool,
     ) {
         self.ensure_clip_mask();
-        let transform = Transform::from_scale(self.scale_factor, self.scale_factor);
+        let transform = self.transform();
         let x = draw_pos.x;
         let y = draw_pos.y;
         let w = draw_pos.width;
