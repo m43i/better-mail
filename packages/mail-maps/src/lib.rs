@@ -137,7 +137,9 @@ fn names(location: &str, found: &Found) -> bool {
 }
 
 /// Ways to ask for a location, most specific first: the whole text, then without its leading
-/// part ("Meeting room 2, Hauptstraße 5, Berlin" → "Hauptstraße 5, Berlin").
+/// part ("Meeting room 2, Hauptstraße 5, Berlin" → "Hauptstraße 5, Berlin"). The shorter
+/// question is asked only while it still holds a house number or postcode, so a street address
+/// never falls back to the centre of its town.
 fn queries(location: &str) -> Vec<String> {
     let parts: Vec<&str> = location
         .split([',', ';', '\n'])
@@ -145,7 +147,8 @@ fn queries(location: &str) -> Vec<String> {
         .filter(|p| !p.is_empty())
         .collect();
     let mut asked = vec![parts.join(", ")];
-    if parts.len() >= 3 {
+    let numbered = |part: &&str| part.chars().any(|c| c.is_ascii_digit());
+    if parts.len() >= 3 && parts[1..].iter().any(numbered) {
         asked.push(parts[1..].join(", "));
     }
     asked
@@ -162,7 +165,7 @@ fn without_links(location: &str) -> String {
 }
 
 /// Words that mark dial-in details. A location carrying them is never sent anywhere.
-const CONFERENCE_WORDS: [&str; 10] = [
+const CONFERENCE_WORDS: [&str; 21] = [
     "passcode",
     "password",
     "passwort",
@@ -171,8 +174,19 @@ const CONFERENCE_WORDS: [&str; 10] = [
     "zugangscode",
     "pin",
     "pwd",
+    "code",
+    "accès",
+    "acces",
     "dial",
     "einwahl",
+    "tel",
+    "tél",
+    "phone",
+    "telefon",
+    "téléphone",
+    "sip",
+    "callto",
+    "facetime",
 ];
 
 /// Whether a location carries conference details: a passcode, a meeting ID or a phone number.
@@ -378,6 +392,14 @@ mod tests {
     }
 
     #[test]
+    fn a_street_address_should_never_fall_back_to_its_town() {
+        assert_eq!(
+            queries("Hauptstraße 5, Berlin, Germany"),
+            ["Hauptstraße 5, Berlin, Germany"]
+        );
+    }
+
+    #[test]
     fn a_house_number_or_postcode_must_match_exactly() {
         let at = |display: &str| Found {
             name: String::new(),
@@ -405,6 +427,8 @@ mod tests {
             "Zoom 812 3456 7890, Passcode 123456",
             "Dial-in +49 30 1234567, PIN 9876",
             "Meeting ID 812 3456 7890",
+            "Salle Paris, code d’accès 4821",
+            "Room A, tel:555-0123",
         ] {
             assert!(lookups(location).is_empty(), "{location}");
         }

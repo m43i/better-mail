@@ -10,6 +10,11 @@ use std::{
 /// How long a map that failed to load (offline, a server error) waits before it is tried again
 /// on the next open.
 const RETRY: Duration = Duration::from_secs(60);
+/// How long "no place" holds before the engine is asked again; it keeps its own answer for
+/// 30 days, so this only lets a long-running app see that answer expire.
+const FORGET: Duration = Duration::from_secs(60 * 60);
+/// The most maps kept decoded at once (about 320 KiB each); the engine keeps them all on disk.
+const KEPT: usize = 24;
 
 /// A location's map, by location and style.
 #[derive(Default)]
@@ -20,12 +25,21 @@ impl PlaceMaps {
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Mark a location's map as loading, first forgetting every settled map once [`KEPT`] are
+    /// held; reopening one reads it back from the engine.
+    fn start(&mut self, key: (String, bool)) {
+        if self.0.len() >= KEPT {
+            self.0.retain(|_, shown| matches!(shown, Shown::Loading));
+        }
+        self.0.insert(key, Shown::Loading);
+    }
 }
 
 enum Shown {
     Loading,
-    /// The location names no place: it stays text.
-    Absent,
+    /// The location named no place when asked at this time: it stays text.
+    Absent(Instant),
     /// The lookup or drawing failed at this time; the next open after [`RETRY`] tries again.
     Failed(Instant),
     Ready {
@@ -41,12 +55,10 @@ impl State {
             return;
         };
         let key = (location.clone(), dark);
-        match self.calendar.maps.0.get(&key) {
-            Some(Shown::Failed(at)) if at.elapsed() >= RETRY => {}
-            Some(_) => return,
-            None => {}
+        if !stale(self.calendar.maps.0.get(&key)) {
+            return;
         }
-        self.calendar.maps.0.insert(key.clone(), Shown::Loading);
+        self.calendar.maps.start(key.clone());
         let language = crate::i18n::language_tag();
         std::thread::spawn(move || {
             // Ok(None): no place. An error, or a picture that won't decode: try again later.
@@ -73,12 +85,22 @@ impl State {
                         pixels.set(width, height, rgba);
                         Shown::Ready { pixels, link }
                     }
-                    Ok(None) => Shown::Absent,
+                    Ok(None) => Shown::Absent(Instant::now()),
                     Err(_) => Shown::Failed(Instant::now()),
                 };
                 s.calendar.maps.0.insert(key, shown);
             });
         });
+    }
+}
+
+/// Whether a location's map should be asked for: never asked, or an answer that has run out.
+fn stale(shown: Option<&Shown>) -> bool {
+    match shown {
+        None => true,
+        Some(Shown::Failed(at)) => at.elapsed() >= RETRY,
+        Some(Shown::Absent(at)) => at.elapsed() >= FORGET,
+        Some(Shown::Loading | Shown::Ready { .. }) => false,
     }
 }
 
@@ -89,16 +111,16 @@ pub(super) fn view(s: &State, p: Palette, location: &str) -> Option<El> {
     }
     let dark = crate::ui::tags::dark(p);
     let key = (location.to_owned(), dark);
-    match s.calendar.maps.0.get(&key) {
-        Some(Shown::Absent) => None,
-        Some(Shown::Failed(at)) if at.elapsed() < RETRY => None,
-        Some(Shown::Loading) => Some(el().key("place-map-loading")),
-        None | Some(Shown::Failed(_)) => Some(
+    let shown = s.calendar.maps.0.get(&key);
+    match shown {
+        _ if stale(shown) => Some(
             el().key(format!("place-map-request-{dark}-{location}"))
                 .on_mount(move |s: &mut State, _: &mut Tx| {
                     s.request_place_map(key.0.clone(), key.1)
                 }),
         ),
+        None | Some(Shown::Absent(_) | Shown::Failed(_)) => None,
+        Some(Shown::Loading) => Some(el().key("place-map-loading")),
         Some(Shown::Ready { pixels, link }) => {
             let (width, height) = mail_engine::places::MAP_SIZE;
             let link = link.clone();
@@ -154,12 +176,32 @@ pub(super) fn show(s: &mut State, location: &str, dark: bool, link: &str) {
 }
 
 #[cfg(test)]
-pub(super) fn fail(s: &mut State, location: &str, ago: Duration) {
+pub(super) fn settle(s: &mut State, location: &str, failed: bool, ago: Duration) {
     for dark in [false, true] {
         let at = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
-        s.calendar
-            .maps
-            .0
-            .insert((location.to_owned(), dark), Shown::Failed(at));
+        let shown = if failed {
+            Shown::Failed(at)
+        } else {
+            Shown::Absent(at)
+        };
+        s.calendar.maps.0.insert((location.to_owned(), dark), shown);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_map_cache_should_forget_settled_maps_but_keep_loading_ones() {
+        let mut maps = PlaceMaps::default();
+        maps.0.insert(("Loading".into(), false), Shown::Loading);
+        for i in 1..KEPT {
+            maps.0
+                .insert((format!("Place {i}"), false), Shown::Absent(Instant::now()));
+        }
+        maps.start(("New".into(), false));
+        assert_eq!(maps.0.len(), 2);
+        assert!(maps.0.contains_key(&("Loading".into(), false)));
     }
 }

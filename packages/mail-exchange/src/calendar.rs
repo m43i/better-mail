@@ -14,7 +14,11 @@ struct Event {
     is_all_day: bool,
     is_cancelled: bool,
     online_meeting: Option<OnlineMeeting>,
-    body_preview: Option<String>,
+    body: Option<Body>,
+}
+#[derive(Deserialize)]
+struct Body {
+    content: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,7 +60,8 @@ impl Event {
                 .and_then(|l| l.display_name)
                 .unwrap_or_default(),
             meeting: self.online_meeting.and_then(|m| m.join_url).or_else(|| {
-                find_meeting_link(self.body_preview.as_deref().unwrap_or_default()).map(|l| l.url)
+                let notes = self.body.and_then(|b| b.content).unwrap_or_default();
+                find_meeting_link(&notes).map(|l| l.url)
             }),
             when,
         })
@@ -117,10 +122,12 @@ impl Exchange {
             ("$top", "1000"),
             (
                 "$select",
-                "id,subject,location,start,end,originalStartTimeZone,isAllDay,isCancelled,onlineMeeting,bodyPreview",
+                "id,subject,location,start,end,originalStartTimeZone,isAllDay,isCancelled,onlineMeeting,body",
             ),
         ]);
-        self.collection::<Event>(req, "Exchange calendar", Some("outlook.timezone=\"UTC\""))?
+        // A text body, so a meeting link in the notes reads as written, not HTML-escaped.
+        let prefer = "outlook.timezone=\"UTC\", outlook.body-content-type=\"text\"";
+        self.collection::<Event>(req, "Exchange calendar", Some(prefer))?
             .into_iter()
             .filter(|e| !e.is_cancelled)
             .map(Event::appointment)
@@ -160,7 +167,7 @@ mod tests {
             event.appointment().unwrap().meeting.as_deref(),
             Some("https://teams.microsoft.com/l/meetup-join/abc")
         );
-        let json = r#"{"id":"2","start":{"dateTime":"2026-12-11T10:00:00"},"end":{"dateTime":"2026-12-11T11:00:00"},"isAllDay":false,"isCancelled":false,"bodyPreview":"Join Zoom https://us02web.zoom.us/j/7 today"}"#;
+        let json = r#"{"id":"2","start":{"dateTime":"2026-12-11T10:00:00"},"end":{"dateTime":"2026-12-11T11:00:00"},"isAllDay":false,"isCancelled":false,"body":{"contentType":"text","content":"Join Zoom https://us02web.zoom.us/j/7 today"}}"#;
         let event: Event = serde_json::from_str(json).unwrap();
         assert_eq!(
             event.appointment().unwrap().meeting.as_deref(),
@@ -198,7 +205,10 @@ mod tests {
         let mut server = mockito::Server::new();
         let request = server.mock("GET", "/me/calendarView")
             .match_query(mockito::Matcher::Any)
-            .match_header("Prefer", "outlook.timezone=\"UTC\"")
+            .match_header(
+                "Prefer",
+                "outlook.timezone=\"UTC\", outlook.body-content-type=\"text\"",
+            )
             .with_body(r#"{"value":[{"id":"a","subject":"Holiday","isAllDay":true,"isCancelled":false,"originalStartTimeZone":"Tokyo Standard Time","start":{"dateTime":"2026-03-31T15:00:00.0000000"},"end":{"dateTime":"2026-04-01T15:00:00.0000000"}}]}"#)
             .create();
         let source = Exchange(Api::new(&format!("{}/me/", server.url()), "test".into()).unwrap());

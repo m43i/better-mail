@@ -516,23 +516,22 @@ fn turning_maps_off_should_show_the_place_as_text_only() {
 }
 
 #[test]
-fn a_map_that_failed_to_load_should_be_asked_for_again_after_a_while() {
+fn a_map_that_failed_or_named_no_place_should_be_asked_for_again_after_a_while() {
     if !mail_engine::places::AVAILABLE {
         return;
     }
-    let requested = |rt: &Runtime<State>| {
+    let opened = |failed: bool, ago: u64| {
+        let mut rt = runtime(1280., Period::Week);
+        let ago = std::time::Duration::from_secs(ago);
+        super::place_map::settle(&mut rt.state, "Studio", failed, ago);
+        open_event(&mut rt, "Editorial stand-up");
         [false, true].iter().any(|dark| {
             rt.find(&format!("place-map-request-{dark}-Studio"))
                 .is_some()
         })
     };
-    let mut rt = runtime(1280., Period::Week);
-    super::place_map::fail(&mut rt.state, "Studio", std::time::Duration::ZERO);
-    open_event(&mut rt, "Editorial stand-up");
-    assert!(!requested(&rt), "a fresh failure waits");
-
-    let mut rt = runtime(1280., Period::Week);
-    super::place_map::fail(&mut rt.state, "Studio", std::time::Duration::from_secs(120));
-    open_event(&mut rt, "Editorial stand-up");
-    assert!(requested(&rt), "an old failure is tried again");
+    assert!(!opened(true, 0), "a fresh failure waits");
+    assert!(opened(true, 120), "an old failure is tried again");
+    assert!(!opened(false, 120), "no place holds for a while");
+    assert!(opened(false, 2 * 60 * 60), "then the engine is asked again");
 }
