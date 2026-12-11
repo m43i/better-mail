@@ -6,7 +6,9 @@ pub use snippet::{message_snippet, mime_snippet};
 mod inline_image;
 pub use inline_image::InlineImage;
 mod body;
-pub use body::{BodyBlock, BodyKind, BodySpan, StructuredBody, designed_html, html_body};
+pub use body::{
+    BodyBlock, BodyKind, BodySpan, StructuredBody, designed_html, html_body, spacer_image,
+};
 pub mod search;
 pub use search::MailSearch;
 pub mod calendar;

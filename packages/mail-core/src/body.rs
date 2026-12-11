@@ -209,6 +209,7 @@ impl Body {
             ctx.white_space = match value.as_str() {
                 "pre" | "pre-wrap" | "break-spaces" => WhiteSpace::Preserve,
                 "pre-line" => WhiteSpace::Lines,
+                "inherit" | "unset" => ctx.white_space,
                 _ => WhiteSpace::Collapse,
             }
         }
@@ -363,6 +364,30 @@ pub fn designed_html(html: &Html) -> bool {
     false
 }
 
+/// Whether an image is a spacer or tracking pixel: one pixel or less across or high, with an
+/// inline style overriding the attribute.
+pub fn spacer_image(el: &scraper::node::Element) -> bool {
+    let style = el.attr("style").unwrap_or_default();
+    ["width", "height"].iter().any(|a| {
+        declared(style, a)
+            .as_deref()
+            .or(el.attr(a))
+            .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
+            .is_some_and(|v| v <= 1.)
+    })
+}
+
+/// Whether an element shows any text, leaving out hidden descendants.
+fn shows_text(node: ElementRef<'_>) -> bool {
+    node.children().any(|child| match ElementRef::wrap(child) {
+        Some(element) => !hidden(element) && shows_text(element),
+        None => child
+            .value()
+            .as_text()
+            .is_some_and(|t| !t.trim().is_empty()),
+    })
+}
+
 /// Markup neither reader shows.
 fn hidden(node: ElementRef<'_>) -> bool {
     let el = node.value();
@@ -379,21 +404,15 @@ fn designed(node: ElementRef<'_>) -> bool {
         "table" | "center" | "button" => return true,
         // Inline images belong to the text, and tracking pixels draw nothing.
         "img" => {
-            let spacer = ["width", "height"].iter().any(|a| {
-                el.attr(a)
-                    .or(declared(style, a).as_deref())
-                    .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
-                    .is_some_and(|v| v <= 1.)
-            });
             let inline = el
                 .attr("src")
                 .is_some_and(|src| crate::InlineImage::content_id(src).is_some());
-            return !spacer && !inline;
+            return !spacer_image(el) && !inline;
         }
         _ => {}
     }
     // The structured reader leaves out text hidden from assistive technology; the page shows it.
-    if el.attr("aria-hidden") == Some("true") && node.text().any(|t| !t.trim().is_empty()) {
+    if el.attr("aria-hidden") == Some("true") && shows_text(node) {
         return true;
     }
     // Quotes and rules are drawn by the reader itself, whatever their border and indent.
@@ -403,7 +422,7 @@ fn designed(node: ElementRef<'_>) -> bool {
             .filter(|d| {
                 !["border", "padding", "margin"]
                     .iter()
-                    .any(|p| d.trim_start().starts_with(p))
+                    .any(|p| d.trim_start().to_ascii_lowercase().starts_with(p))
             })
             .collect::<Vec<_>>()
             .join(";"),
@@ -542,12 +561,14 @@ fn declared(style: &str, property: &str) -> Option<String> {
             continue;
         }
         let value = value.trim().to_ascii_lowercase();
-        let important = value.ends_with("!important");
+        let priority = value
+            .strip_suffix("important")
+            .and_then(|v| v.trim_end().strip_suffix('!'));
+        let important = priority.is_some();
         if found.as_ref().is_some_and(|(_, kept)| *kept && !important) {
             continue;
         }
-        let value = value.trim_end_matches("!important").trim().to_string();
-        found = Some((value, important));
+        found = Some((priority.unwrap_or(&value).trim().to_string(), important));
     }
     found.map(|(value, _)| value)
 }

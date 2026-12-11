@@ -91,11 +91,6 @@ impl Source {
         let mut src = None;
         let mut role = None;
         if tag == "img" {
-            let spacer = ["width", "height"].iter().any(|a| {
-                el.attr(a)
-                    .and_then(|v| v.trim_end_matches("px").parse::<u32>().ok())
-                    .is_some_and(|v| v <= 1)
-            });
             let raw = el
                 .attr("src")
                 .filter(|v| !v.trim().is_empty())
@@ -103,7 +98,7 @@ impl Source {
                 .or_else(|| el.attr("srcset")?.split_whitespace().next())
                 .unwrap_or("")
                 .trim();
-            let key = if spacer {
+            let key = if mail_core::spacer_image(el) {
                 None
             } else if let Some(cid) = mail_core::InlineImage::content_id(raw) {
                 Some(cid)
