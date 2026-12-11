@@ -15,18 +15,14 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Screening {
     Inbox,
-    Feed,
-    PaperTrail,
     Out,
 }
 
 impl Screening {
-    pub const ALL: [Self; 4] = [Self::Inbox, Self::Feed, Self::PaperTrail, Self::Out];
+    pub const ALL: [Self; 2] = [Self::Inbox, Self::Out];
     pub fn pile(self) -> Pile {
         match self {
             Self::Inbox => Pile::Inbox,
-            Self::Feed => Pile::Feed,
-            Self::PaperTrail => Pile::PaperTrail,
             Self::Out => Pile::ScreenedOut,
         }
     }
@@ -52,13 +48,7 @@ pub fn sender_address(from: &str) -> Option<String> {
 }
 
 /// Piles a sender decision may move. Reply Later and Set Aside are personal filing and stay put.
-const ROUTABLE: [Pile; 5] = [
-    Pile::Inbox,
-    Pile::Screener,
-    Pile::Feed,
-    Pile::PaperTrail,
-    Pile::ScreenedOut,
-];
+const ROUTABLE: [Pile; 3] = [Pile::Inbox, Pile::Screener, Pile::ScreenedOut];
 
 fn db(err: rusqlite::Error) -> MailError {
     service("Screener")(err)
@@ -137,7 +127,7 @@ impl Screen {
         }
         let saved: bool = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM contacts WHERE email=?)",
+                "SELECT EXISTS(SELECT 1 FROM contact_addresses WHERE email=?)",
                 [sender],
                 |r| r.get(0),
             )
@@ -234,7 +224,7 @@ impl Engine {
     }
 
     /// Remember where this sender's mail goes and move the conversations they started that are
-    /// in the inbox, Screener, Feed, Paper Trail or screened out. Returns how many moved.
+    /// in the inbox, Screener or screened out. Returns how many moved.
     pub fn screen_sender(&mut self, from: &str, screening: Screening) -> Result<usize> {
         let sender = sender_address(from)
             .ok_or_else(|| MailError::Invalid("This message has no sender address.".into()))?;
@@ -293,7 +283,7 @@ impl Engine {
             .db
             .prepare(
                 "SELECT m.remote FROM thread_messages m JOIN threads t ON t.id=m.thread
-                 WHERE m.account=? AND m.folder=? AND t.pile IN ('screener','out','feed','paper')",
+                 WHERE m.account=? AND m.folder=? AND t.pile IN ('screener','out')",
             )
             .map_err(db)?;
         let rows = stmt

@@ -356,7 +356,9 @@ fn manual_setup(s: &State, p: Palette) -> El {
         L::ManualSetup.get(),
         State::toggle_manual_setup,
     )
-    .expanded(open);
+    .expanded(open)
+    .press_on_return()
+    .controls("manual-setup-list");
     let section = col()
         .w_full()
         .gap(6.)
@@ -429,15 +431,28 @@ fn manual_setup(s: &State, p: Palette) -> El {
         icon(&SERVER, 22.).color(p.muted),
         Screen::Servers,
     ));
-    let mut section = section;
+    let mut options = col().w_full().gap(6.).padding(4.);
     let mut cards = cards.into_iter();
     while let Some(left) = cards.next() {
         let mut line = row().w_full().gap(8.).child(left);
         if let Some(right) = cards.next() {
             line = line.child(right);
         }
-        section = section.child(line);
+        options = options.child(line);
     }
+    super::select::float(
+        super::select::popover(
+            "manual-setup",
+            rune::Align::Start,
+            CARD_W - 2. * CARD_PAD,
+            options,
+            p,
+            None,
+            |s| s.login.manual_open = false,
+        )
+        .label(L::ManualSetup.get())
+        .focus_group(),
+    );
     section
 }
 fn provider(p: Palette, key: &str, title: L, hint: L, mark: El, screen: Screen) -> El {
@@ -455,6 +470,7 @@ fn provider(p: Palette, key: &str, title: L, hint: L, mark: El, screen: Screen) 
             .border(1., p.line)
             .fill(p.bg)
             .hover(p.hover)
+            .focus_fill(p.selected)
             .press(p.line.alpha(0.4))
             .child(mark)
             .child(label(title.get(), NAV_ON, p.ink).grow(1.).min_w(0.).wrap()),

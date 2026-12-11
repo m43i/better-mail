@@ -91,6 +91,7 @@ pub struct State {
     pub selected: Option<(Summary, Letter)>,
     pub filters: crate::search::Filters,
     pub search: TextEdit,
+    pub universal: crate::universal::Universal,
     pub query: String,
     pub login: LoginForm,
     pub composer: Composer,
@@ -180,8 +181,8 @@ impl State {
                 }
                 s.sync_native_calendar(true);
                 s.reload_tags();
+                s.reload_contacts();
                 if !s.accounts.is_empty() {
-                    s.reload_contacts();
                     s.sync_address_books();
                     if let Some(handle) = s.handle.clone() {
                         s.downloads.catch_up(handle);

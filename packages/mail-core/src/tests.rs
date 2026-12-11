@@ -422,3 +422,61 @@ fn deeply_nested_hidden_text_should_classify_without_overflowing_the_stack() {
     );
     assert!(designed(&html));
 }
+
+#[test]
+fn single_cell_text_wrappers_and_mailer_resets_should_use_the_readers_theme() {
+    for source in [
+        r##"<style>body { width:100% !important; height:auto; background:#fff; }
+        table { border-collapse:collapse; border-spacing:0 } * {box-sizing:border-box}</style>
+        <table role="presentation" width="100%" border="0"><tr><td>
+        <p>Hi <b>Lee</b></p><p><a href="https://example.org/">Agenda</a></p></td></tr></table>"##,
+        r#"<div style="background:rgba(255, 255, 255, 1); display:block; border:none; width:100%">Hi Lee</div>"#,
+    ] {
+        assert!(!designed(source));
+        assert!(structured(source).contains("Hi Lee"));
+    }
+}
+
+#[test]
+fn a_text_wrapper_should_keep_real_layout_and_images_inside_it() {
+    for content in [
+        "<table><tr><td>First</td><td>Second</td></tr></table>",
+        "<table><tr><td>Header</td></tr><tr><td>Next</td></tr></table>",
+        "<table border='1'><tr><td>Number</td></tr></table>",
+        "<a style='background:#30f;display:inline-block'>Open</a>",
+        "<img src='https://example.org/logo.png'>",
+        "<div style='max-width:640px'>Column</div>",
+    ] {
+        assert!(designed(&format!(
+            "<table width='100%'><tr><td>{content}</td></tr></table>"
+        )));
+    }
+}
+
+#[test]
+fn cached_text_html_should_reuse_formatted_blocks_and_keep_the_original() {
+    let parse = |source: &str| {
+        crate::Letter::parse(
+            format!("Content-Type: text/html; charset=utf-8\r\n\r\n{source}").as_bytes(),
+        )
+        .unwrap()
+    };
+    let letter = parse("<p style='white-space:pre-wrap'>Hi\n  <b>Lee</b></p>");
+    let mut stored = serde_json::to_value(&letter).unwrap();
+    let saved: crate::Letter = serde_json::from_value(stored.clone()).unwrap();
+    assert!(saved.html_for_layout().is_none());
+    assert_eq!(saved.body, "Hi\n  Lee");
+    assert!(saved.spans.iter().any(|span| span.bold));
+    assert!(saved.html.is_some());
+    stored
+        .as_object_mut()
+        .unwrap()
+        .remove("themed_html_version");
+    let old: crate::Letter = serde_json::from_value(stored).unwrap();
+    assert!(old.html_for_layout().is_some());
+    assert!(
+        parse("<p style='background:blue'>Banner</p>")
+            .html_for_layout()
+            .is_some()
+    );
+}

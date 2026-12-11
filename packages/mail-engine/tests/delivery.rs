@@ -525,7 +525,7 @@ fn delivery_and_drafts_should_remain_scoped_to_their_account() -> Result<()> {
             Condition::new(Field::Body, Comparison::Contains, "approved for payment"),
         ]],
         tags: vec![tag.id],
-        destination: Destination::PaperTrail,
+        destination: Destination::SetAside,
         ..Default::default()
     })?;
     engine.send(sender.id, &invoice)?;
@@ -533,7 +533,7 @@ fn delivery_and_drafts_should_remain_scoped_to_their_account() -> Result<()> {
     let message = result.value.messages.first().unwrap();
     let book = engine.conversations()?;
     let thread = book.containing(&address(reader.id, &message.id)).unwrap();
-    assert_eq!(thread.pile, Pile::PaperTrail);
+    assert_eq!(thread.pile, Pile::SetAside);
     assert!(
         engine
             .tag_book()?

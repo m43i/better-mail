@@ -156,6 +156,7 @@ pub fn compose(
             .key("compose-modal")
             .hit()
             .modal(false, |s: &mut State| s.size_composer(ComposeSize::Popover))
+            .modal_scope("window")
             .child(card)
     } else {
         card.absolute(

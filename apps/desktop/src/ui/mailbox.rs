@@ -307,16 +307,25 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
                 .count()
         })
         .sum();
-    let header = row()
-        .h(HEADER_H)
-        .pl(8. + ROW_INSET)
-        .pr(10.)
-        .gap(4.)
-        .center_y()
-        .child(brand(p).grow(1.))
-        .child(primary_icon_button(p, "compose", L::Compose, &PEN, |s| {
-            s.compose(Draft::default())
-        }));
+    let header = row().h(HEADER_H).px(10.).center_y().child(
+        press(
+            row()
+                .w_full()
+                .h(40.)
+                .gap(9.)
+                .radius(9.)
+                .center()
+                .fill(p.accent)
+                .hover(p.accent.mix(Color::WHITE, 0.1))
+                .press(Color::BLACK.alpha(0.1))
+                .child(icon(&PEN, 18.).color(p.on_accent))
+                .child(label(L::NewMail.get(), NAV_ON, p.on_accent)),
+            "compose",
+            L::NewMail.get(),
+            |s| s.compose(Draft::default()),
+        )
+        .press_on_return(),
+    );
     let all_active = s.unified && s.pile == Pile::Inbox && s.tags.mail.is_none();
     let sidebar = col()
         .key("sidebar")
@@ -390,9 +399,7 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
                                 ),
                             )
                             .child(pile_link(s, p, Pile::ReplyLater, "reply-later"))
-                            .child(pile_link(s, p, Pile::SetAside, "set-aside"))
-                            .child(pile_link(s, p, Pile::Feed, "feed"))
-                            .child(pile_link(s, p, Pile::PaperTrail, "paper-trail")),
+                            .child(pile_link(s, p, Pile::SetAside, "set-aside")),
                     )
                     .child(tag_links(s, p))
                     .child(
@@ -506,12 +513,10 @@ fn tag_links(s: &State, p: Palette) -> El {
 }
 fn pile_link(s: &State, p: Palette, pile: Pile, key: &str) -> El {
     let name = pile_name(pile);
-    // Feed and Paper Trail are read at leisure and show no count.
-    let counted = !matches!(pile, Pile::Feed | Pile::PaperTrail);
     let count = s
         .book
         .conversations()
-        .filter(|t| counted && s.shown_pile(t) == pile)
+        .filter(|t| s.shown_pile(t) == pile)
         .map(|t| {
             if s.preferences.group_by_conversation {
                 1
@@ -621,7 +626,7 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
     } else {
         title
     };
-    let search = super::mail_search::controls(s, p);
+
     let mut list = col().key("messages").gap(2.).px(8.).pb(12.);
     if tag_view.is_some() {
         let results = s.list_rows();
@@ -738,7 +743,7 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
         .border_sides([0., 1., 0., 0.], p.rule)
         .child(title)
         .children(selecting.then(|| super::selection::actions(s, p)))
-        .child(col().px(12.).pb(10.).child(search))
+        .children(super::mail_search::chips(s, p).map(|chips| col().px(12.).pb(10.).child(chips)))
         .child(scroll(list).grow(1.))
         .children((!compact).then(|| super::sync_status::bar(s, p)));
     if compact {

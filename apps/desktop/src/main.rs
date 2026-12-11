@@ -24,6 +24,7 @@ mod themes;
 mod tray;
 mod triage;
 mod ui;
+mod universal;
 use rune::{App, AppSpec};
 use state::State;
 fn main() {
@@ -65,6 +66,7 @@ fn main() {
                 s.more_mail_actions = true;
             }),
             ("html-mail", scenes::html_mail),
+            ("themed-mail", scenes::themed_mail),
             ("mailbox-syncing", scenes::syncing),
             ("mailbox-catch-up", |s| {
                 scenes::mailbox(s);
@@ -108,6 +110,13 @@ fn main() {
             }),
             ("appearance", |s| {
                 scenes::settings(s, settings::Tab::Appearance)
+            }),
+            ("universal-search", |s| {
+                scenes::contacts(s);
+                scenes::calendar(s);
+                s.screen = state::Screen::Mail;
+                s.search = rune::TextEdit::new("Studio");
+                s.begin_search();
             }),
             ("mail-filters", |s| {
                 scenes::mailbox(s);
@@ -319,6 +328,9 @@ fn main() {
 fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     use rune::Key;
     use state::Screen;
+    if ui::mail_search::shortcut(s, event, tx) {
+        return true;
+    }
     // A prompt or popover owns the keyboard until it closes.
     if s.link_prompt.is_some()
         || s.delete_prompt.is_some()
@@ -404,11 +416,6 @@ fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             } else {
                 s.load_page(false);
             }
-        }
-        (Screen::Mail, Key::Command('f')) => {
-            s.show_folders = false;
-            s.clear_reader();
-            tx.focus("search", true);
         }
         _ => return false,
     }

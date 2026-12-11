@@ -15,7 +15,7 @@ use mail_core::{
     calendar::{Appointment, CalendarCollection, MeetingService, When},
 };
 use mail_engine::tags::TagTarget;
-use rune::{Color, El, TextStyle, col, el, icon, row};
+use rune::{Color, El, TextStyle, col, el, row};
 
 glyph!(OPTIONS, "M3 7h8m4 0h6M3 17h3m4 0h11 M13 4v6 M8 14v6");
 glyph!(PREV, "M14.5 6l-6 6 6 6");
@@ -191,44 +191,6 @@ pub(super) fn event_link(
         &event_hint(s, source, e),
         open_event(source, e.clone()),
     )
-}
-
-/// The filter field: narrows every view to appointments whose title or place match.
-fn filter(s: &State, p: Palette) -> El {
-    let c = &s.calendar;
-    let field = edit_line(&c.filter, META.lh(16.), 30., 0.)
-        .key("calendar-filter")
-        .label(L::FilterEvents.get())
-        .placeholder(L::FilterEvents.get(), p.muted)
-        .grow(1.)
-        .min_w(0.)
-        .color(p.ink)
-        .caret(p.ink, p.selected)
-        .on_edit(|s: &mut State| &mut s.calendar.filter);
-    let mut bar = row()
-        .h(32.)
-        .pl(10.)
-        .pr(4.)
-        .gap(6.)
-        .center_y()
-        .radius(8.)
-        .border(1., p.line)
-        .fill(p.bg)
-        .child(icon(&SEARCH, 14.).color(p.muted))
-        .child(field);
-    if !c.filter.text.is_empty() {
-        bar = bar.child(glyph_button(
-            p,
-            "clear-calendar-filter",
-            L::Cancel,
-            &CLOSE,
-            24.,
-            |s| {
-                s.calendar.filter = Default::default();
-            },
-        ));
-    }
-    bar
 }
 
 fn open_new_event(s: &mut State) {
@@ -420,7 +382,6 @@ fn header(s: &State, p: Palette, fit: Fit) -> El {
             .gap(10.)
             .child(heading.shrink())
             .child(el().grow(1.))
-            .child(filter(s, p).w(220.))
             .child(nav)
             .child(modes)
             .child(actions);
@@ -430,11 +391,7 @@ fn header(s: &State, p: Palette, fit: Fit) -> El {
         .center_y()
         .gap(if tight { 4. } else { 10. })
         .child(modes);
-    controls = if tight {
-        controls.child(el().grow(1.))
-    } else {
-        controls.child(filter(s, p).w(0.).grow(1.).min_w(120.))
-    };
+    controls = controls.child(el().grow(1.));
     col()
         .w_full()
         .gap(8.)
@@ -531,6 +488,7 @@ fn detail_modal(s: &State, p: Palette, source: Option<mail_core::Uuid>, event: &
                     s.calendar.delete_prompt = None;
                     s.notice.clear();
                 })
+                .modal_scope("window")
                 .focus_return("calendar-view"),
         )
 }
@@ -555,7 +513,7 @@ pub fn view(s: &State, p: Palette, width: f32) -> El {
         tight,
         navigator,
         panel: panel_fits,
-        single_line: content >= 1040.,
+        single_line: content >= 820.,
         time_grid: c.period == Period::Day || (c.period == Period::Week && content >= 560.),
     };
     let mut shell = row()
@@ -585,9 +543,7 @@ pub fn view(s: &State, p: Palette, width: f32) -> El {
     if !s.notice.is_empty() && c.options.is_none() && c.editor.is_none() && c.detail.is_none() {
         column = column.child(notice(s, p));
     }
-    if tight {
-        column = column.child(filter(s, p).w_full());
-    }
+
     column = column.child(match c.period {
         Period::Month => month_grid(s, p, content, compact),
         Period::Year => year(s, p, content),
@@ -944,7 +900,7 @@ fn year(s: &State, p: Palette, width: f32) -> El {
     }
     let columns = if width < 520. {
         2
-    } else if width < 860. {
+    } else if width < 800. {
         3
     } else {
         4

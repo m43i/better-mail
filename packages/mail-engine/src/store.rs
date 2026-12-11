@@ -44,12 +44,12 @@ impl Engine {
             db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .map_err(service("Account store"))
         };
-        if version(&db)? != 6 {
+        if version(&db)? != 7 {
             let tx =
                 rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
                     .map_err(service("Account store"))?;
             let current = version(&tx)?;
-            if !(0..=6).contains(&current) {
+            if !(0..=7).contains(&current) {
                 return Err(MailError::Invalid(
                     "This mail store requires a newer version of Better Mail.".into(),
                 ));
@@ -94,6 +94,12 @@ impl Engine {
                         .map_err(service("Contacts"))?;
                 }
                 tx.pragma_update(None, "user_version", 6)
+                    .map_err(service("Account store"))?;
+            }
+            if current < 7 {
+                crate::contacts::migrate(&tx)?;
+                crate::rules::migrate(&tx)?;
+                tx.pragma_update(None, "user_version", 7)
                     .map_err(service("Account store"))?;
             }
             tx.commit().map_err(service("Account store"))?;
@@ -152,7 +158,6 @@ impl Engine {
             .map_err(service("Contacts"))?;
         db.execute_batch(include_str!("threads.sql"))
             .map_err(service("Conversations"))?;
-        crate::rules::migrate(db)?;
         crate::tags::migrate(db)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS filing_conditions(
             rule TEXT PRIMARY KEY REFERENCES filing_rules(id) ON DELETE CASCADE,

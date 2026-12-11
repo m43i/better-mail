@@ -230,8 +230,6 @@ pub(super) fn actions(s: &State, p: Palette, f: &RuleForm) -> El {
         (None, "rule-stay", L::RuleKeepFolder),
         (Some(Destination::ReplyLater), "rule-later", L::ReplyLater),
         (Some(Destination::SetAside), "rule-aside", L::SetAside),
-        (Some(Destination::Feed), "rule-feed", L::Feed),
-        (Some(Destination::PaperTrail), "rule-paper", L::PaperTrail),
     ]
     .into_iter()
     .map(|(v, k, l)| (v, k.to_owned(), l.get()));

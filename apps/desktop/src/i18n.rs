@@ -189,6 +189,14 @@ catalog! {
     NewMessages: "new messages","neue Nachrichten","nouveaux messages";
     ContactName: "Name","Name","Nom";
     NewContact: "New contact","Neuer Kontakt","Nouveau contact";
+    SearchEverywhere: "Search Better Mail","Better Mail durchsuchen","Rechercher dans Better Mail";
+    SearchAll: "All","Alle","Tout";
+    SearchHint: "Type to search across all accounts","Suchbegriff für alle Konten eingeben","Rechercher dans tous les comptes";
+    SearchNone: "No matches","Keine Treffer","Aucun résultat";
+    SearchSimilar: "Similar words","Ähnliche Wörter","Mots similaires";
+    SearchFailed: "Some saved results could not be loaded.","Einige gespeicherte Treffer konnten nicht geladen werden.","Certains résultats enregistrés n’ont pas pu être chargés.";
+    SearchShortcut: "Ctrl+K","Strg+K","Ctrl+K";
+    SearchShortcutMac: "⌘ K","⌘ K","⌘ K";
     SearchContacts: "Search contacts","Kontakte suchen","Rechercher un contact";
     AddressBookConsent: "Reconnect to sync this address book.","Erneut verbinden, um dieses Adressbuch zu synchronisieren.","Reconnectez le compte pour synchroniser ce carnet d’adresses.";
     NoContacts: "No contacts yet","Noch keine Kontakte","Aucun contact pour le moment";
@@ -215,7 +223,10 @@ catalog! {
     AddContactPhone: "Add phone number","Telefonnummer hinzufügen","Ajouter un numéro";
     AddContactAddress: "Add address","Adresse hinzufügen","Ajouter une adresse";
     AddContactWebsite: "Add website","Website hinzufügen","Ajouter un site web";
-    ContactEmailNeeded: "Enter an email address.","Gib eine E-Mail-Adresse ein.","Saisissez une adresse e-mail.";
+    ContactDetailsNeeded: "Enter a name, company, phone number or email address.","Gib einen Namen, eine Firma, eine Telefonnummer oder eine E-Mail-Adresse ein.","Saisissez un nom, une entreprise, un numéro de téléphone ou une adresse e-mail.";
+    EntryWorkFax: "Work fax","Fax (Arbeit)","Fax professionnel";
+    EntryHomeFax: "Home fax","Fax (privat)","Fax personnel";
+    EntryFax: "Fax","Fax","Fax";
     RemoveContactEntry: "Remove","Entfernen","Retirer";
     ContactEntryKind: "Label","Bezeichnung","Libellé";
     EntryHome: "Home","Privat","Domicile";
@@ -395,8 +406,6 @@ catalog! {
     RuleDestination: "File conversation in","Unterhaltung ablegen in","Classer la conversation dans";
     ToInbox: "Return to inbox","Zurück in den Posteingang","Remettre dans la boîte de réception";
     Screener: "Screener","Absenderprüfung","Filtrage";
-    Feed: "Feed","Feed","Flux";
-    PaperTrail: "Paper Trail","Belege","Justificatifs";
     ScreenedOut: "Screened out","Abgelehnt","Refusés";
     ScreenOut: "Screen out","Ablehnen","Refuser";
     ScreenPrompt: "New sender. Where should their mail go?","Neuer Absender. Wohin sollen diese Nachrichten gehen?","Nouvel expéditeur. Où classer ses messages ?";

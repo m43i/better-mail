@@ -7,6 +7,7 @@ mod selection;
 mod selects;
 mod settings;
 mod tags;
+mod universal;
 use super::*;
 use rune::{Env, Runtime};
 fn runtime(s: State, width: f32) -> Runtime<State> {
@@ -163,8 +164,8 @@ fn compose_resizes_without_losing_the_draft() {
     assert!((geometry(&rt)[3] - 44.).abs() < 1.);
     press(&mut rt, "compose-resize");
     let full = geometry(&rt);
-    assert!((full[2] - 1062.).abs() < 1. && (full[3] - 684.).abs() < 1.);
-    assert!((full[0] - 59.).abs() < 1. && (full[1] - 38.).abs() < 1.);
+    assert!((full[2] - 1062.).abs() < 1. && (full[3] - (760. - 48.) * 0.9).abs() < 1.);
+    assert!((full[0] - 59.).abs() < 1. && (full[1] - (48. + (760. - 48.) * 0.05)).abs() < 1.);
     press(&mut rt, "compose-resize");
     assert_eq!(rt.state.draft_window.unwrap().size, ComposeSize::Popover);
     assert_eq!(
@@ -294,8 +295,9 @@ fn contacts_can_search_edit_and_compose_from_a_chosen_account_on_a_narrow_window
     let account = s.accounts[1].id;
     let mut rt = runtime(s, 375.);
     press(&mut rt, "contact-back");
-    assert!(rt.find("contact-search").is_some());
-    press(&mut rt, "contact-search");
+    assert!(rt.find("contact-search").is_none());
+    press(&mut rt, "search");
+    press(&mut rt, "scope-contacts");
     rt.key(rune::KeyEvent {
         key: rune::Key::Text("Studio".into()),
         mods: Default::default(),
@@ -303,6 +305,7 @@ fn contacts_can_search_edit_and_compose_from_a_chosen_account_on_a_narrow_window
     for _ in 0..5 {
         rt.frame(1. / 60.);
     }
+    press(&mut rt, "search-in-view");
     assert_eq!(rt.state.contacts.query.text, "Studio");
     assert!(rt.find("contact-avery@example.org").is_none());
     press(&mut rt, "contact-hello@example.com");

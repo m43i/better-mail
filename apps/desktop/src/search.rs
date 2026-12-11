@@ -38,9 +38,13 @@ pub enum Criterion {
 }
 
 impl State {
-    fn query_from_input(&self) -> Result<MailSearch> {
+    pub(crate) fn query_from_input(&self) -> Result<MailSearch> {
         let input = MailSearch::parse(&self.search.text)?;
-        let mut q = self.filters.applied.clone();
+        let mut q = if self.screen == crate::state::Screen::Mail {
+            self.filters.applied.clone()
+        } else {
+            MailSearch::default()
+        };
         q.text = input.text;
         if !input.from.is_empty() {
             q.from = input.from;
@@ -78,8 +82,11 @@ impl State {
     pub fn toggle_filters(&mut self) {
         if self.filters.open {
             self.filters.open = false;
+            self.filters.picker = None;
+            self.dismiss_search();
             return;
         }
+        self.prepare_search();
         let query = match self.query_from_input() {
             Ok(q) => q,
             Err(e) => {
@@ -87,6 +94,7 @@ impl State {
                 return;
             }
         };
+        self.universal.session = None;
         self.filters = Filters {
             open: true,
             picker: None,
@@ -158,6 +166,15 @@ impl State {
         self.submit_query(q);
     }
     pub fn submit_query(&mut self, q: MailSearch) {
+        self.universal.session = None;
+        if self.settings.origin.is_some() {
+            self.after_settings(move |s| s.submit_query(q));
+            return;
+        }
+        if self.screen != crate::state::Screen::Mail {
+            self.show_pile(mail_engine::threads::Pile::Inbox);
+        }
+        self.show_folders = false;
         self.notice.clear();
         self.query = q.encode();
         self.search = TextEdit::new(&q.text);

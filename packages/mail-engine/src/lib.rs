@@ -10,6 +10,7 @@ mod local_calendar;
 mod search;
 mod sessions;
 mod snippets;
+pub mod universal;
 pub use calendar::{has_calendar, writable_calendar};
 pub use local_calendar::{
     CalendarZone, Frequency, LocalAgenda, LocalAppointment, Recurrence, system_calendar_zone,

@@ -261,17 +261,15 @@ impl State {
                 use crate::ui::html_mail::{Document, Reading};
                 let reading = snapshot
                     .value
-                    .html
-                    .as_deref()
+                    .html_for_layout()
                     .map(|html| Document::read(html, &mut images));
                 let document = match reading {
                     Some(Reading::Designed(document)) => Some(document),
-                    // Plain HTML reads in the structured reader. Read it again from this parse:
-                    // letters cached by an earlier version lost `pre-wrap` line breaks.
-                    Some(Reading::Plain((body, spans, blocks))) => {
-                        if !blocks.is_empty() {
-                            let letter = &mut snapshot.value;
-                            (letter.body, letter.spans, letter.blocks) = (body, spans, blocks);
+                    // Only older cached HTML needs its structured copy rebuilt.
+                    Some(Reading::Plain(body)) => {
+                        if !body.2.is_empty() {
+                            snapshot.value.set_themed_body(body);
+                            let _ = e.remember_themed_body(&key, &snapshot.value);
                         }
                         None
                     }

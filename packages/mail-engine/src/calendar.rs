@@ -12,6 +12,23 @@ pub fn has_calendar(provider: &Provider) -> bool {
     }
 }
 impl Engine {
+    pub(crate) fn saved_appointments(
+        &self,
+        account: &mail_core::Account,
+    ) -> Result<Vec<Appointment>> {
+        let range = DateRange {
+            start: chrono::NaiveDate::from_ymd_opt(1, 1, 1).unwrap_or(chrono::NaiveDate::MIN),
+            end: chrono::NaiveDate::from_ymd_opt(9999, 12, 31).unwrap_or(chrono::NaiveDate::MAX),
+        };
+        if !has_calendar(&account.provider) {
+            return self.accepted_mail_appointments(account.id, range);
+        }
+        Ok(self
+            .saved_calendar_range(account.id, &self.calendar_version(account.id)?, range)?
+            .map(|agenda| agenda.events)
+            .unwrap_or_default())
+    }
+
     pub fn appointments(
         &mut self,
         account: Uuid,

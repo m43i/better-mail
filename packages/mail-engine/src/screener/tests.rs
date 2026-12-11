@@ -57,9 +57,16 @@ fn only_opted_in_accounts_screen_unfamiliar_senders_of_new_mail() {
     .unwrap();
     e.set_screening_since(work, true, OPTED_IN).unwrap();
     assert_eq!(e.screened_accounts().unwrap(), vec![work]);
-    e.db.execute(
-        "INSERT INTO contacts(id,name,email) VALUES('c','Lea','LEA@example.org')",
-        [],
+    e.save_contact(
+        None,
+        "Lea",
+        mail_core::ContactCard {
+            emails: vec![
+                mail_core::CardField::new("work", "office@example.org"),
+                mail_core::CardField::new("home", "LEA@example.org"),
+            ],
+            ..Default::default()
+        },
     )
     .unwrap();
     let batch = [
@@ -182,11 +189,11 @@ fn sender_decisions_move_existing_mail_route_future_mail_and_survive_restarts() 
     e.edit_conversation(later, ThreadEdit::File(Pile::ReplyLater))
         .unwrap();
     assert_eq!(
-        e.screen_sender("NEWS <News@Paper.example>", Screening::Feed)
+        e.screen_sender("NEWS <News@Paper.example>", Screening::Inbox)
             .unwrap(),
         1
     );
-    assert_eq!(pile(&e, work, "n1"), Pile::Feed);
+    assert_eq!(pile(&e, work, "n1"), Pile::Inbox);
     assert_eq!(pile(&e, work, "n2"), Pile::ReplyLater);
     e.screen_sender("orders@shop.example", Screening::Out)
         .unwrap();
@@ -199,7 +206,7 @@ fn sender_decisions_move_existing_mail_route_future_mail_and_survive_restarts() 
         vec![
             SenderDecision {
                 sender: "news@paper.example".into(),
-                screening: Screening::Feed
+                screening: Screening::Inbox
             },
             SenderDecision {
                 sender: "orders@shop.example".into(),
@@ -218,7 +225,7 @@ fn sender_decisions_move_existing_mail_route_future_mail_and_survive_restarts() 
         false,
     )
     .unwrap();
-    assert_eq!(pile(&e, home, "n3"), Pile::Feed);
+    assert_eq!(pile(&e, home, "n3"), Pile::Inbox);
     assert_eq!(pile(&e, home, "r2"), Pile::ScreenedOut);
     // Screening a sender back in restores all of their conversations.
     assert_eq!(
@@ -228,19 +235,19 @@ fn sender_decisions_move_existing_mail_route_future_mail_and_survive_restarts() 
     );
     assert_eq!(pile(&e, work, "r1"), Pile::Inbox);
     assert_eq!(pile(&e, home, "r2"), Pile::Inbox);
-    assert!(e.screen_sender("Undisclosed", Screening::Feed).is_err());
+    assert!(e.screen_sender("Undisclosed", Screening::Inbox).is_err());
 
     // Filing rules run before sender decisions.
     e.save_filing_rule(&FilingRule {
         subject: "receipt".into(),
-        destination: Destination::PaperTrail,
+        destination: Destination::SetAside,
         ..Default::default()
     })
     .unwrap();
     let mut receipt = mail("n4", "news@paper.example", t + 9);
     receipt.subject = "Your receipt".into();
     e.index_messages(home, "INBOX", &[receipt], false).unwrap();
-    assert_eq!(pile(&e, home, "n4"), Pile::PaperTrail);
+    assert_eq!(pile(&e, home, "n4"), Pile::SetAside);
 }
 
 #[test]
@@ -264,13 +271,58 @@ fn stores_with_the_original_rule_constraint_are_migrated_in_order() {
     assert_eq!(rules[0].sender, "b.example");
     assert_eq!(rules[0].destination, Destination::ReplyLater);
     assert!(!rules[1].enabled);
-    let feed = FilingRule {
+    let rule = FilingRule {
         sender: "c.example".into(),
-        destination: Destination::Feed,
+        destination: Destination::SetAside,
         ..Default::default()
     };
-    e.save_filing_rule(&feed).unwrap();
+    e.save_filing_rule(&rule).unwrap();
     drop(e);
     let e = Engine::open_at(dir.path()).unwrap();
-    assert_eq!(e.filing_rules().unwrap()[2].destination, Destination::Feed);
+    assert_eq!(
+        e.filing_rules().unwrap()[2].destination,
+        Destination::SetAside
+    );
+}
+
+#[test]
+fn retiring_reading_piles_should_restore_inbox_mail_and_preserve_rule_conditions_and_tags() {
+    use crate::tags::TagColor;
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = add(&e, "me@work.example");
+    e.index_messages(
+        account,
+        "INBOX",
+        &[mail("n1", "news@paper.example", OPTED_IN)],
+        false,
+    )
+    .unwrap();
+    let tag = e.save_tag(None, "Bookings", TagColor::Teal).unwrap().id;
+    for (subject, tags) in [("news", vec![]), ("receipt", vec![tag])] {
+        e.save_filing_rule(&FilingRule {
+            subject: subject.into(),
+            tags,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    // Seed destinations accepted by the version 6 schema.
+    e.db.execute_batch(
+        "PRAGMA ignore_check_constraints=ON;
+        UPDATE threads SET pile='feed';
+        INSERT INTO sender_decisions VALUES ('news@paper.example','paper');
+        UPDATE filing_rules SET destination=CASE subject WHEN 'news' THEN 'feed' ELSE 'paper' END;
+        PRAGMA user_version=6;",
+    )
+    .unwrap();
+    drop(e);
+    let e = Engine::open_at(dir.path()).unwrap();
+    assert_eq!(pile(&e, account, "n1"), Pile::Inbox);
+    assert_eq!(e.sender_decisions().unwrap()[0].screening, Screening::Inbox);
+    let rules = e.filing_rules().unwrap();
+    assert_eq!(rules[0].subject, "news");
+    assert!(!rules[0].enabled && rules[0].tag_only);
+    assert!(rules[1].enabled && rules[1].tag_only);
+    assert_eq!(rules[1].tags, [tag]);
 }

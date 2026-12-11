@@ -12,13 +12,14 @@ mod contacts;
 pub(crate) mod context_menu;
 pub(crate) mod inline_media;
 pub(crate) mod link_prompt;
-mod mail_search;
+pub(crate) mod mail_search;
 mod mailbox;
 pub(crate) mod select;
 mod selection;
 mod sync_status;
 pub(crate) mod tags;
 mod threads;
+mod universal;
 use crate::state::{Screen, State};
 use components::*;
 use rune::{Cx, El, col, row};
@@ -79,7 +80,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Remove | Screen::Move => mail_dialogs::view(s, p, bounds),
     };
     let root = selection::drag_area(
-        col().key("window").w_full().h_full().child(page(s, body)),
+        col()
+            .key("window")
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .child(page(s, body)),
         crate::selection::Place::Window,
     );
     let root = if s.screen == Screen::Mail {
@@ -99,29 +105,23 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         root
     };
+    let root = mail_dialogs::confirm_delete(s, p, bounds, root);
+    let root = link_prompt::overlay(s, p, bounds, root);
+    let root = if s.settings.origin.is_some() {
+        root.child(settings::overlay(s, p, bounds))
+    } else {
+        root
+    };
+    let search = mail_search::controls(s, p);
+    let root = col().w_full().h_full().child(search).child(root);
     let root = context_menu::overlay(s, p, bounds, root);
     let root = if s.screen == Screen::Mail {
         tags::menu_overlay(s, p, selection::menu_overlay(s, p, root))
     } else {
         root
     };
-    let root = mail_dialogs::confirm_delete(s, p, bounds, root);
-    let root = link_prompt::overlay(s, p, bounds, root);
-    let root = if s.screen == Screen::Mail
-        && s.filters.open
-        && let Some(picker) = mail_search::date_overlay(s, p)
-    {
-        root.child(picker)
-    } else {
-        root
-    };
-    let root = if s.settings.origin.is_some() {
-        root.child(settings::overlay(s, p, bounds))
-    } else {
-        root
-    };
     let root = tags::dialog(s, p, root.children(select::floating()));
-    selection::drag_overlay(s, p, root)
+    selection::drag_overlay(s, p, root).on_key_preview(mail_search::shortcut)
 }
 
 /// What's on screen as one page: a screen or a settings page. A page switches

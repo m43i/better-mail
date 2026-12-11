@@ -15,8 +15,6 @@ fn destination(d: Destination) -> L {
     match d {
         Destination::ReplyLater => L::ReplyLater,
         Destination::SetAside => L::SetAside,
-        Destination::Feed => L::Feed,
-        Destination::PaperTrail => L::PaperTrail,
     }
 }
 pub fn view(s: &State, p: Palette) -> El {
