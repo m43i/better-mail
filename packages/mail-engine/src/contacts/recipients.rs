@@ -147,7 +147,13 @@ impl FromIterator<Contact> for ContactDirectory {
         let search = people
             .iter()
             .map(|p| SearchEntry {
-                name: p.name.to_lowercase(),
+                // A contact without a name goes by its organization, as it is listed.
+                name: if p.name.is_empty() {
+                    &p.card.organization
+                } else {
+                    &p.name
+                }
+                .to_lowercase(),
                 email: p.email.to_lowercase(),
                 history: vec![],
             })
@@ -287,71 +293,77 @@ impl Engine {
         let mut people: BTreeMap<String, Contact> = BTreeMap::new();
         let mut saved = self
             .db
-            .prepare("SELECT id,name,email FROM contacts")
+            .prepare("SELECT id,name,email,card FROM contacts")
             .map_err(db)?;
         let mut rows = saved.query([]).map_err(db)?;
+        // Contacts saved with a card keep it as it is; older ones gain the address books'.
+        let mut own_cards = HashSet::new();
         while let Some(r) = rows.next().map_err(db)? {
             let email: String = r.get(2).map_err(db)?;
-            people.insert(
-                email.to_ascii_lowercase(),
-                Contact {
-                    id: Some(
-                        Uuid::parse_str(&r.get::<_, String>(0).map_err(db)?)
-                            .map_err(service("Contact ID"))?,
-                    ),
-                    name: r.get(1).map_err(db)?,
-                    email,
+            let card: Option<String> = r.get(3).map_err(db)?;
+            let card = match card {
+                Some(card) => {
+                    own_cards.insert(email.to_ascii_lowercase());
+                    serde_json::from_str(&card).map_err(service("Saved contact"))?
+                }
+                None => ContactCard {
+                    emails: vec![mail_core::CardField::new("", &email)],
                     ..Default::default()
                 },
-            );
+            };
+            let contact = Contact {
+                id: Some(
+                    Uuid::parse_str(&r.get::<_, String>(0).map_err(db)?)
+                        .map_err(service("Contact ID"))?,
+                ),
+                name: r.get(1).map_err(db)?,
+                email,
+                card,
+                ..Default::default()
+            };
+            people.insert(contact.email.to_ascii_lowercase(), contact);
         }
         for (account, contacts) in self.saved_address_books()? {
-            for card in contacts {
+            for entry in contacts {
+                let card = entry.card.trimmed();
                 let mut emails: Vec<_> = card
                     .emails
-                    .into_iter()
-                    .filter_map(|s| s.trim().parse::<lettre::Address>().ok())
+                    .iter()
+                    .filter_map(|e| e.value.parse::<lettre::Address>().ok())
                     .map(|s| s.to_string().to_ascii_lowercase())
                     .collect();
                 emails.sort_unstable();
                 emails.dedup();
-                let phones: Vec<_> = card
-                    .phones
-                    .into_iter()
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                if emails.is_empty() && (!card.name.is_empty() || !phones.is_empty()) {
-                    let key = format!("address-book:{account}:{}", card.id);
+                if emails.is_empty() && (!entry.name.is_empty() || card != ContactCard::default()) {
+                    let key = format!("address-book:{account}:{}", entry.id);
                     people.insert(
                         key.clone(),
                         Contact {
-                            name: card.name,
+                            name: entry.name,
                             accounts: vec![account],
                             address_books: vec![account],
-                            phones,
                             provider_key: Some(key),
+                            card,
                             ..Default::default()
                         },
                     );
                     continue;
                 }
                 for email in emails {
+                    let own_card = own_cards.contains(&email);
                     let person = people.entry(email.clone()).or_insert_with(|| Contact {
                         email,
                         ..Default::default()
                     });
                     if person.id.is_none() && person.name.is_empty() {
-                        person.name.clone_from(&card.name);
+                        person.name.clone_from(&entry.name);
                     }
                     if !person.address_books.contains(&account) {
                         person.address_books.push(account);
                         person.accounts.push(account);
                     }
-                    for phone in &phones {
-                        if !person.phones.contains(phone) {
-                            person.phones.push(phone.clone());
-                        }
+                    if !own_card {
+                        person.card.merge(&card);
                     }
                 }
             }

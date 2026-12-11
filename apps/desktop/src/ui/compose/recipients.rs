@@ -185,7 +185,7 @@ pub(super) fn list(s: &State, p: Palette, picker: RecipientPicker) -> Option<El>
             })
             .hover(p.hover)
             .child(label(c.display_name(), BODY, p.ink).truncate().shrink());
-        if !c.name.is_empty() {
+        if c.display_name() != c.email {
             line = line.child(label(&c.email, META, p.muted).truncate().shrink());
         }
         list = list.child(

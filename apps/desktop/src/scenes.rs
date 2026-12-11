@@ -509,6 +509,28 @@ pub fn contacts(s: &mut State) {
         ..Default::default()
     })
     .collect();
+    let mut people = std::mem::take(&mut s.contacts.people).to_vec();
+    if let Some(avery) = people.first_mut() {
+        use mail_core::CardField;
+        avery.card = mail_core::ContactCard {
+            nickname: "Ave".into(),
+            organization: "Coastal Review".into(),
+            title: "Field editor".into(),
+            birthday: "--04-12".into(),
+            emails: vec![
+                CardField::new("work", "avery@example.org"),
+                CardField::new("home", "avery.chen@example.net"),
+            ],
+            phones: vec![CardField::new("mobile", "+49 151 5550 1234")],
+            addresses: vec![CardField::new(
+                "work",
+                "Hafenstraße 12\n20457 Hamburg\nGermany",
+            )],
+            urls: vec![CardField::new("", "coastal-review.example")],
+            note: "Prefers calls before noon.".into(),
+        };
+    }
+    s.contacts.people = people.into_iter().collect();
     s.select_contact("avery@example.org".into());
 }
 

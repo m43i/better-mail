@@ -4,7 +4,7 @@ use crate::{i18n::Label as L, state::State};
 use rune::{Color, El, Tx, col, row};
 use url::{Position, Url};
 
-/// Invoked only by activating a link in a received message.
+/// Invoked by activating a link in a received message or on a contact card.
 pub(super) fn request(s: &mut State, value: &str, tx: &mut Tx) {
     let Some(url) = mail_core::parse_web_address(value) else {
         s.receive_mail_link(value);

@@ -1,4 +1,6 @@
 //! Shared account model, mail operations and MIME handling for Better Mail clients.
+mod contact_card;
+pub use contact_card::{CardField, CardList, ContactCard, birthday};
 mod folders;
 pub use folders::FolderRole;
 mod snippet;
@@ -7,7 +9,8 @@ mod inline_image;
 pub use inline_image::InlineImage;
 mod body;
 pub use body::{
-    BodyBlock, BodyKind, BodySpan, StructuredBody, designed_html, html_body, spacer_image,
+    BodyBlock, BodyKind, BodySpan, StructuredBody, designed_html, html_body, html_text,
+    spacer_image,
 };
 pub mod search;
 pub use search::MailSearch;
@@ -47,8 +50,8 @@ pub struct AddressBookContact {
     /// Opaque provider identity, scoped to the connected account.
     pub id: String,
     pub name: String,
-    pub emails: Vec<String>,
-    pub phones: Vec<String>,
+    #[serde(flatten)]
+    pub card: ContactCard,
 }
 
 pub type Result<T> = std::result::Result<T, MailError>;

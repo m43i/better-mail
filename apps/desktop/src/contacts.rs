@@ -2,7 +2,8 @@ use crate::{
     i18n::Label,
     state::{Screen, State},
 };
-use mail_core::{Draft, MailError, Uuid};
+pub use mail_core::CardList;
+use mail_core::{CardField, ContactCard, Draft, MailError, Uuid};
 use mail_engine::contacts::Contact;
 use rune::TextEdit;
 
@@ -14,14 +15,134 @@ pub enum ContactPage {
     Delete,
 }
 
+/// One labelled entry of a [`CardList`] being edited.
+#[derive(Default)]
+pub struct EntryEdit {
+    pub label: String,
+    pub value: TextEdit,
+}
+
+/// A text of the contact form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardText {
+    Name,
+    Nickname,
+    Organization,
+    Title,
+    Birthday,
+    Note,
+    Entry(CardList, usize),
+}
+
+/// The contact card being edited: its name, texts and lists.
+#[derive(Default)]
+pub struct CardForm {
+    pub name: TextEdit,
+    pub nickname: TextEdit,
+    pub organization: TextEdit,
+    pub title: TextEdit,
+    pub birthday: TextEdit,
+    pub note: TextEdit,
+    /// The entries of each list, in [`CardList::ALL`] order.
+    lists: [Vec<EntryEdit>; 4],
+}
+
+impl CardForm {
+    /// The form for a person's card, with `email` first among its addresses (none for ""), or
+    /// an empty email line when there's none.
+    pub fn new(name: &str, email: &str, card: &ContactCard) -> Self {
+        let mut form = Self {
+            name: TextEdit::new(name),
+            nickname: TextEdit::new(&card.nickname),
+            organization: TextEdit::new(&card.organization),
+            title: TextEdit::new(&card.title),
+            birthday: TextEdit::new(&card.birthday),
+            note: TextEdit::new(&card.note),
+            ..Default::default()
+        };
+        for list in CardList::ALL {
+            *form.entries_mut(list) = card
+                .list(list)
+                .iter()
+                .map(|f| EntryEdit {
+                    label: f.label.clone(),
+                    value: TextEdit::new(&f.value),
+                })
+                .collect();
+        }
+        // The address the person was chosen by leads, keeping its label, so a local copy
+        // saved from it stays on its row.
+        let emails = form.entries_mut(CardList::Email);
+        let first = match emails
+            .iter()
+            .position(|e| e.value.text.eq_ignore_ascii_case(email))
+        {
+            Some(index) => emails.remove(index),
+            None => EntryEdit {
+                label: String::new(),
+                value: TextEdit::new(email),
+            },
+        };
+        if !email.is_empty() || emails.is_empty() {
+            emails.insert(0, first);
+        }
+        form
+    }
+
+    pub fn card(&self) -> ContactCard {
+        let mut card = ContactCard {
+            nickname: self.nickname.text.clone(),
+            organization: self.organization.text.clone(),
+            title: self.title.text.clone(),
+            birthday: self.birthday.text.clone(),
+            note: self.note.text.clone(),
+            ..Default::default()
+        };
+        for list in CardList::ALL {
+            *card.list_mut(list) = self
+                .entries(list)
+                .iter()
+                .map(|e| CardField::new(e.label.clone(), e.value.text.clone()))
+                .collect();
+        }
+        card
+    }
+
+    pub fn entries(&self, list: CardList) -> &[EntryEdit] {
+        &self.lists[list as usize]
+    }
+
+    pub fn entries_mut(&mut self, list: CardList) -> &mut Vec<EntryEdit> {
+        &mut self.lists[list as usize]
+    }
+
+    /// The text being edited as `text`; an entry past the end of its list is added.
+    pub fn text_mut(&mut self, text: CardText) -> &mut TextEdit {
+        match text {
+            CardText::Name => &mut self.name,
+            CardText::Nickname => &mut self.nickname,
+            CardText::Organization => &mut self.organization,
+            CardText::Title => &mut self.title,
+            CardText::Birthday => &mut self.birthday,
+            CardText::Note => &mut self.note,
+            CardText::Entry(list, index) => {
+                let entries = self.entries_mut(list);
+                if index >= entries.len() {
+                    entries.resize_with(index + 1, EntryEdit::default);
+                }
+                &mut entries[index].value
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Directory {
     pub people: mail_engine::contacts::ContactDirectory,
     pub query: TextEdit,
     pub selected: Option<String>,
     pub page: ContactPage,
-    pub name: TextEdit,
-    pub email: TextEdit,
+    pub form: CardForm,
     pub sender: Option<Uuid>,
     pub recent: Vec<mail_engine::threads::MessageKey>,
     pub limit: usize,
@@ -180,8 +301,7 @@ impl State {
             } else {
                 s.contacts.selected = None;
                 s.new_contact();
-                s.contacts.name = TextEdit::new(&sender.name);
-                s.contacts.email = TextEdit::new(&sender.email);
+                s.contacts.form = CardForm::new(&sender.name, &sender.email, &sender.card);
             }
             s.contacts.sender = Some(account);
         };
@@ -229,41 +349,62 @@ impl State {
 
     pub fn new_contact(&mut self) {
         self.contacts.sender = None;
-        self.contacts.name = TextEdit::default();
-        self.contacts.email = TextEdit::default();
+        self.contacts.form = CardForm::new("", "", &ContactCard::default());
         self.open_select = None;
         self.contacts.page = ContactPage::Edit(None);
         self.notice.clear();
     }
 
+    /// Edits the chosen contact. A synced or suggested contact is saved as a local copy that
+    /// starts from everything its address books say.
     pub fn edit_contact(&mut self) {
         let Some(person) = self.contacts.selected_person() else {
             return;
         };
-        let (id, name, email) = (
-            person.id,
-            TextEdit::new(&person.name),
-            TextEdit::new(&person.email),
-        );
-        self.contacts.name = name;
-        self.contacts.email = email;
+        // A saved contact keeps its own order; a synced one leads with the chosen address.
+        let first = if person.id.is_some() {
+            ""
+        } else {
+            &person.email
+        };
+        let (id, form) = (person.id, CardForm::new(&person.name, first, &person.card));
+        self.contacts.form = form;
         self.contacts.page = ContactPage::Edit(id);
         self.open_select = None;
         self.notice.clear();
+    }
+
+    /// Adds an empty entry to `list` and returns its index.
+    pub fn add_card_entry(&mut self, list: CardList) -> usize {
+        let entries = self.contacts.form.entries_mut(list);
+        entries.push(EntryEdit::default());
+        entries.len() - 1
+    }
+
+    pub fn remove_card_entry(&mut self, list: CardList, index: usize) {
+        let entries = self.contacts.form.entries_mut(list);
+        if index < entries.len() {
+            entries.remove(index);
+        }
+        self.open_select = None;
     }
 
     pub fn save_contact(&mut self) {
         let ContactPage::Edit(id) = self.contacts.page else {
             return;
         };
-        let name = self.contacts.name.text.clone();
-        let email = self.contacts.email.text.clone();
+        let name = self.contacts.form.name.text.clone();
+        let card = self.contacts.form.card();
+        if card.emails.iter().all(|e| e.value.trim().is_empty()) {
+            self.notice = Label::ContactEmailNeeded.get().to_owned();
+            return;
+        }
         self.contacts.revision = self.contacts.revision.wrapping_add(1);
         self.contacts.loading = false;
         self.run(
             Label::Working,
             move |e| {
-                let id = e.save_contact(id, &name, &email)?;
+                let id = e.save_contact(id, &name, card)?;
                 Ok((id, e.contact_directory()?))
             },
             |s, (id, people)| {
