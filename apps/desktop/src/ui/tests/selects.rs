@@ -449,3 +449,34 @@ fn options_under_a_heading_should_name_it() {
         Some("Default calendar, alex@example.org")
     );
 }
+
+#[test]
+fn widening_settings_should_close_the_compact_page_list() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 600.);
+    press(&mut rt, "open-settings");
+    press(&mut rt, "settings-navigation");
+    for width in [1100., 600.] {
+        rt.set_viewport((width, 760.), 1.);
+        for _ in 0..10 {
+            rt.frame(1. / 60.);
+        }
+    }
+    assert!(rt.find("settings-navigation-list").is_none());
+}
+
+#[test]
+fn the_compact_settings_navigation_should_name_the_open_page() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 600.);
+    press(&mut rt, "open-settings");
+    rt.update(|s, _| s.settings_tab(crate::settings::Tab::Sync));
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    let page = crate::i18n::Label::Notifications.get();
+    let name = spoken(&rt, "settings-navigation").expect("a name");
+    assert!(name.ends_with(page), "{name}");
+}

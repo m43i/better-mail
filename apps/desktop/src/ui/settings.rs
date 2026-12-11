@@ -138,6 +138,9 @@ fn nav(s: &State, p: Palette, compact: bool) -> El {
         return compact_nav(s, p, list);
     }
     col()
+        .key("settings-tabs")
+        // The sidebar replaces the compact page list, which stays closed when it returns.
+        .on_mount(|s: &mut State, _| s.settings.navigation_open = false)
         .h_full()
         .w(NAV_WIDTH)
         .fill(p.side)
@@ -198,7 +201,7 @@ fn compact_nav(s: &State, p: Palette, list: El) -> El {
             press(
                 trigger,
                 "settings-navigation",
-                L::Preferences.get(),
+                &format!("{}: {}", L::Preferences.get(), title.get()),
                 move |s| s.settings.navigation_open = !open,
             )
             // Return opens the pages rather than submitting a form on the page below.
