@@ -200,17 +200,7 @@ impl ThemeEditor {
         if !self.hand_set.contains(&(mode, Role::SidebarSelectedText)) {
             // A translucent selection is seen over the sidebar, blended as Rune paints it: in
             // gamma-encoded sRGB.
-            let (fill, under) = (c[Role::SidebarSelected], c[Role::Sidebar]);
-            let blend = |top: f32, bottom: f32| {
-                use rune::color::{srgb_decode, srgb_encode};
-                srgb_decode(srgb_encode(bottom) + (srgb_encode(top) - srgb_encode(bottom)) * fill.a)
-            };
-            let seen = Color {
-                r: blend(fill.r, under.r),
-                g: blend(fill.g, under.g),
-                b: blend(fill.b, under.b),
-                a: 1.0,
-            };
+            let seen = super::seen_over(c[Role::SidebarSelected], c[Role::Sidebar]);
             c[Role::SidebarSelectedText] = readable(seen, c[Role::SidebarText]);
         }
     }

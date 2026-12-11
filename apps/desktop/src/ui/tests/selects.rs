@@ -210,11 +210,10 @@ fn a_translucent_selection_should_show_as_it_does_on_the_sidebar() {
     let mut p = Palette::from_colors(&State::default().appearance.colors(false, None, false));
     p.side = rune::Color::BLACK;
     p.card = rune::Color::WHITE;
-    p.selected = rune::Color::WHITE.alpha(0.05);
+    p.selected = rune::Color::WHITE.alpha(0.4);
     let fill = p.selection();
     assert_eq!(fill.a, 1.);
-    assert!(
-        fill.r < 0.1,
-        "the selection stays dark under white text: {fill:?}"
-    );
+    // Rune paints the sidebar's selection blended in sRGB: 40 % white over black is #666.
+    let expected = rune::color::srgb_decode(0.4);
+    assert!((fill.r - expected).abs() < 0.001, "{fill:?}");
 }

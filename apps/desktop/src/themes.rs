@@ -18,6 +18,21 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+/// How a translucent `fill` looks over an opaque `under`, blended as Rune paints it: in
+/// gamma-encoded sRGB.
+pub fn seen_over(fill: Color, under: Color) -> Color {
+    use rune::color::{srgb_decode, srgb_encode};
+    let blend = |top: f32, bottom: f32| {
+        srgb_decode(srgb_encode(bottom) + (srgb_encode(top) - srgb_encode(bottom)) * fill.a)
+    };
+    Color {
+        r: blend(fill.r, under.r),
+        g: blend(fill.g, under.g),
+        b: blend(fill.b, under.b),
+        a: 1.0,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
