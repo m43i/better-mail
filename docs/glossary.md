@@ -24,5 +24,6 @@
 - **Filing rule** files a newly indexed inbox conversation into Reply Later, Set Aside, Feed or Paper Trail when its sender and subject match.
 - **Designed letter** is an HTML message with a visual design of its own (a stylesheet, layout tables, remote images, backgrounds or sizing). The reader draws it as authored; other HTML mail reads like plain text in the app's theme.
 - **Contact** is a saved entry in the local address book or a connected account’s address book. A **correspondent** is a recipient suggestion from indexed mail.
+- **Contact card** is what a contact's address book says besides the name: nickname, company, job title, birthday, note, and labelled lists of email addresses, phone numbers, postal addresses and websites. Each list **entry** has a label (home, work, mobile, other or the provider's own word).
 
 **Desktop calendar subscription** — a read-only calendar on this computer containing appointments from the calendars selected in Better Mail. The system calendar reads updates while Better Mail runs, including in the tray.

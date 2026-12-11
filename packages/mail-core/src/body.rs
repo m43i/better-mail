@@ -625,6 +625,11 @@ pub fn html_body(html: &Html) -> StructuredBody {
     (body.text, body.spans, body.blocks)
 }
 
+/// The text of an HTML fragment, such as a note an address book keeps as HTML.
+pub fn html_text(html: &str) -> String {
+    html_body(&Html::parse_fragment(html)).0.trim().to_owned()
+}
+
 pub(crate) fn read(message: &Message<'_>) -> (String, Vec<BodySpan>, Vec<BodyBlock>) {
     if let Some(PartType::Html(html)) = message.html_part(0).map(|p| &p.body) {
         let body = html_body(&Html::parse_document(html));

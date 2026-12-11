@@ -1,8 +1,8 @@
 use super::*;
-use mail_core::AddressBookContact;
+use mail_core::{AddressBookContact, CardField, CardList};
 use std::collections::BTreeSet;
 
-const CARD_FIELDS: &str = r#"<d:prop><ab:address-data><ab:prop name="VERSION"/><ab:prop name="UID"/><ab:prop name="FN"/><ab:prop name="N"/><ab:prop name="EMAIL"/><ab:prop name="TEL"/><ab:prop name="KIND"/><ab:prop name="X-ADDRESSBOOKSERVER-KIND"/></ab:address-data></d:prop>"#;
+const CARD_FIELDS: &str = r#"<d:prop><ab:address-data><ab:prop name="VERSION"/><ab:prop name="UID"/><ab:prop name="FN"/><ab:prop name="N"/><ab:prop name="NICKNAME"/><ab:prop name="ORG"/><ab:prop name="TITLE"/><ab:prop name="BDAY"/><ab:prop name="EMAIL"/><ab:prop name="TEL"/><ab:prop name="ADR"/><ab:prop name="LABEL"/><ab:prop name="URL"/><ab:prop name="NOTE"/><ab:prop name="X-ABLABEL"/><ab:prop name="KIND"/><ab:prop name="X-ADDRESSBOOKSERVER-KIND"/></ab:address-data></d:prop>"#;
 
 impl CalDav {
     pub fn address_book_contacts(&self) -> Result<Vec<AddressBookContact>> {
@@ -130,44 +130,221 @@ fn vcard(id: String, data: &str) -> Option<AddressBookContact> {
     {
         return None;
     }
-    let mut card = AddressBookContact {
+    let mut contact = AddressBookContact {
         id,
         ..Default::default()
     };
     let mut fallback = String::new();
-    for (name, value) in lines.filter_map(content_line) {
-        if (name.eq_ignore_ascii_case("KIND")
-            || name.eq_ignore_ascii_case("X-ADDRESSBOOKSERVER-KIND"))
-            && value.eq_ignore_ascii_case("group")
-        {
-            return None;
-        }
-        if name.eq_ignore_ascii_case("FN") {
-            card.name = decode_text(value);
-        } else if name.eq_ignore_ascii_case("N") {
+    // Apple names a grouped field's label in a sibling `itemN.X-ABLabel` line.
+    let mut labels = Vec::new();
+    let mut grouped = Vec::new();
+    // vCard 3.0 may give an address only as its formatted `LABEL`.
+    let mut formatted = Vec::new();
+    for line in lines.filter_map(content_line) {
+        let card = &mut contact.card;
+        let text = || decode_text(line.value);
+        let (list, value) = match line.name.to_ascii_uppercase().as_str() {
+            "KIND" | "X-ADDRESSBOOKSERVER-KIND" if line.value.eq_ignore_ascii_case("group") => {
+                return None;
+            }
+            "FN" => {
+                contact.name = text();
+                continue;
+            }
             // Structured N lists family name first. Use it when the formatted name is absent.
-            let parts = value.split(';').map(decode_text).collect::<Vec<_>>();
-            fallback = [1, 2, 0]
-                .into_iter()
-                .filter_map(|i| parts.get(i))
-                .filter(|s| !s.is_empty())
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(" ");
-        } else if name.eq_ignore_ascii_case("EMAIL") {
-            card.emails.push(decode_text(value));
-        } else if name.eq_ignore_ascii_case("TEL") {
-            card.phones
-                .push(decode_text(value).trim_start_matches("tel:").to_owned());
+            "N" => {
+                let parts = components(line.value, ';')
+                    .into_iter()
+                    .map(decode_text)
+                    .collect::<Vec<_>>();
+                fallback = [1, 2, 0]
+                    .into_iter()
+                    .filter_map(|i| parts.get(i))
+                    .filter(|s| !s.is_empty())
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                continue;
+            }
+            "NICKNAME" => {
+                card.nickname = decode_text(
+                    components(line.value, ',')
+                        .first()
+                        .copied()
+                        .unwrap_or_default(),
+                );
+                continue;
+            }
+            "ORG" => {
+                card.organization = decode_text(
+                    components(line.value, ';')
+                        .first()
+                        .copied()
+                        .unwrap_or_default(),
+                );
+                continue;
+            }
+            "TITLE" => {
+                card.title = text();
+                continue;
+            }
+            "NOTE" => {
+                card.note = text();
+                continue;
+            }
+            "BDAY" => {
+                card.birthday = mail_core::birthday(line.value);
+                // Apple keeps a placeholder year for a birthday saved without one.
+                if line.has_param("X-APPLE-OMIT-YEAR") && card.birthday.len() == 10 {
+                    card.birthday = format!("-{}", &card.birthday[4..]);
+                }
+                continue;
+            }
+            "X-ABLABEL" => {
+                if let Some(group) = line.group {
+                    labels.push((group, apple_label(&text())));
+                }
+                continue;
+            }
+            "EMAIL" => (CardList::Email, text()),
+            "TEL" => (
+                CardList::Phone,
+                text().trim_start_matches("tel:").to_owned(),
+            ),
+            "ADR" => (CardList::Address, postal_address(line.value)),
+            "LABEL" => {
+                formatted.push((line.group, CardField::typed(&line.kind(), text())));
+                continue;
+            }
+            "URL" => (CardList::Website, text()),
+            _ => continue,
+        };
+        let entries = card.list_mut(list);
+        entries.push(CardField::typed(&line.kind(), value));
+        if let Some(group) = line.group {
+            grouped.push((group, list, entries.len() - 1));
         }
     }
-    if card.name.is_empty() {
-        card.name = fallback;
+    for (group, label) in labels {
+        for (_, list, index) in grouped
+            .iter()
+            .filter(|(g, ..)| g.eq_ignore_ascii_case(group))
+        {
+            contact.card.list_mut(*list)[*index]
+                .label
+                .clone_from(&label);
+        }
     }
-    Some(card)
+    // A `LABEL` formats the `ADR` in its group, or else the one of the same type; one without
+    // its `ADR` is kept.
+    let types: Vec<_> = contact
+        .card
+        .addresses
+        .iter()
+        .map(|a| a.label.clone())
+        .collect();
+    let has_adr = |group: &str| {
+        grouped
+            .iter()
+            .any(|(g, list, _)| matches!(list, CardList::Address) && g.eq_ignore_ascii_case(group))
+    };
+    let standalone: Vec<_> = formatted
+        .into_iter()
+        .filter(|(group, field)| match group {
+            Some(group) => !has_adr(group),
+            None => !types.contains(&field.label),
+        })
+        .map(|(_, field)| field)
+        .collect();
+    contact.card.addresses.extend(standalone);
+    if contact.name.is_empty() {
+        contact.name = fallback;
+    }
+    Some(contact)
 }
 
-fn content_line(line: &str) -> Option<(&str, &str)> {
+/// Apple's built-in labels, such as `_$!<Mobile>!$_`, read as the app's; others as written.
+fn apple_label(label: &str) -> String {
+    match label
+        .strip_prefix("_$!<")
+        .and_then(|l| l.strip_suffix(">!$_"))
+    {
+        Some(builtin) => CardField::typed(builtin, "").label,
+        None => label.to_owned(),
+    }
+}
+
+/// A structured `ADR` value (post office box; extended; street; locality; region; postal code;
+/// country) as the lines of the address.
+fn postal_address(value: &str) -> String {
+    let parts = components(value, ';');
+    let part = |i: usize| parts.get(i).map_or_else(String::new, |p| decode_text(p));
+    let town = [part(5), part(3)]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    [part(0), part(1), part(2), town, part(4), part(6)]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A structured or list value's components: split on `separator`, but not where it's escaped
+/// (`\;`, `\,`).
+fn components(value: &str, separator: char) -> Vec<&str> {
+    let mut parts = vec![];
+    let (mut start, mut escaped) = (0, false);
+    for (i, c) in value.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            _ if c == separator => {
+                parts.push(&value[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&value[start..]);
+    parts
+}
+
+/// One content line: `group.NAME;PARAM=...:value`.
+struct Line<'a> {
+    group: Option<&'a str>,
+    name: &'a str,
+    params: &'a str,
+    value: &'a str,
+}
+
+impl Line<'_> {
+    /// The line's types: every `TYPE` value and bare vCard 2.1 parameter, comma-separated.
+    fn kind(&self) -> String {
+        self.params
+            .split(';')
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| match p.split_once('=') {
+                Some((key, value)) if key.eq_ignore_ascii_case("TYPE") => Some(value),
+                Some(_) => None,
+                None => Some(p),
+            })
+            .map(|v| v.trim_matches('"'))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn has_param(&self, name: &str) -> bool {
+        self.params.split(';').any(|p| {
+            p.split('=')
+                .next()
+                .is_some_and(|k| k.eq_ignore_ascii_case(name))
+        })
+    }
+}
+
+fn content_line(line: &str) -> Option<Line<'_>> {
     let mut quoted = false;
     let (colon, _) = line.char_indices().find(|&(_, ch)| {
         if ch == '"' {
@@ -175,8 +352,19 @@ fn content_line(line: &str) -> Option<(&str, &str)> {
         }
         ch == ':' && !quoted
     })?;
-    let name = line[..colon].split(';').next()?.rsplit('.').next()?;
-    Some((name, line[colon + 1..].trim_end()))
+    let (head, params) = line[..colon]
+        .split_once(';')
+        .unwrap_or((&line[..colon], ""));
+    let (group, name) = match head.rsplit_once('.') {
+        Some((group, name)) => (Some(group), name),
+        None => (None, head),
+    };
+    Some(Line {
+        group,
+        name,
+        params,
+        value: line[colon + 1..].trim_end(),
+    })
 }
 
 fn decode_text(value: &str) -> String {
@@ -229,7 +417,167 @@ END:VCARD
         let contacts = decode_book(&base, xml).unwrap();
         assert_eq!(contacts.len(), 2);
         assert_eq!(contacts[0].name, "Alex, Example");
-        assert_eq!(contacts[0].emails, ["alex@example.org"]);
-        assert_eq!(contacts[1].phones, ["+49 555 123"]);
+        assert_eq!(
+            contacts[0].card.emails,
+            [CardField::new("work", "alex@example.org")]
+        );
+        assert_eq!(
+            contacts[1].card.phones,
+            [CardField::new("work", "+49 555 123")]
+        );
+    }
+
+    #[test]
+    fn a_card_should_bring_its_work_birthday_addresses_links_notes_and_apple_labels() {
+        let card = vcard(
+            "/book/alex.vcf".into(),
+            "BEGIN:VCARD\r
+VERSION:3.0\r
+FN:Alex Chen\r
+NICKNAME:Lex,Al\r
+ORG:Studio North;Editorial\r
+TITLE:Photo editor\r
+BDAY;X-APPLE-OMIT-YEAR=1604:1604-04-12\r
+item1.TEL;type=pref:+49 555 1\r
+item1.X-ABLabel:_$!<Mobile>!$_\r
+item2.TEL:+49 555 2\r
+item2.X-ABLabel:Studio\r
+ADR;TYPE=HOME:;;Harbour Road 4\\nFlat 2;Hamburg;;20457;Germany\r
+URL;TYPE=WORK:https://studio.example.org\r
+NOTE:Prefers mornings\\, not Fridays\r
+END:VCARD",
+        )
+        .unwrap();
+        let c = card.card;
+        assert_eq!(
+            (
+                c.nickname.as_str(),
+                c.organization.as_str(),
+                c.title.as_str()
+            ),
+            ("Lex", "Studio North", "Photo editor")
+        );
+        assert_eq!(c.birthday, "--04-12");
+        assert_eq!(
+            c.phones,
+            [
+                CardField::new("mobile", "+49 555 1"),
+                CardField::new("Studio", "+49 555 2")
+            ]
+        );
+        assert_eq!(
+            c.addresses,
+            [CardField::new(
+                "home",
+                "Harbour Road 4\nFlat 2\n20457 Hamburg\nGermany"
+            )]
+        );
+        assert_eq!(
+            c.urls,
+            [CardField::new("work", "https://studio.example.org")]
+        );
+        assert_eq!(c.note, "Prefers mornings, not Fridays");
+    }
+
+    #[test]
+    fn an_escaped_semicolon_should_stay_inside_its_address_line() {
+        let card = vcard(
+            "/book/sam.vcf".into(),
+            "BEGIN:VCARD\r
+VERSION:3.0\r
+FN:Sam\r
+ADR:;;10 Main St\\; Apt 2;Boston;MA;02101;USA\r
+END:VCARD",
+        )
+        .unwrap();
+        assert_eq!(
+            card.card.addresses[0].value,
+            "10 Main St; Apt 2\n02101 Boston\nMA\nUSA"
+        );
+    }
+
+    #[test]
+    fn an_address_given_only_as_a_label_should_be_kept() {
+        let card = vcard(
+            "/book/sam.vcf".into(),
+            "BEGIN:VCARD\r
+VERSION:3.0\r
+FN:Sam\r
+LABEL;TYPE=HOME:12 Main St\\nBoston MA 02110\r
+END:VCARD",
+        )
+        .unwrap();
+        assert_eq!(
+            card.card.addresses,
+            [CardField::new("home", "12 Main St\nBoston MA 02110")]
+        );
+    }
+
+    #[test]
+    fn a_label_for_another_place_than_the_structured_address_should_be_kept() {
+        let card = vcard(
+            "/book/sam.vcf".into(),
+            "BEGIN:VCARD\r
+VERSION:3.0\r
+FN:Sam\r
+ADR;TYPE=WORK:;;10 Work St;Boston;MA;02101;USA\r
+LABEL;TYPE=WORK:10 Work St\\nBoston MA 02101\r
+LABEL;TYPE=HOME:22 Home St\\nCambridge MA 02139\r
+END:VCARD",
+        )
+        .unwrap();
+        let places: Vec<_> = card
+            .card
+            .addresses
+            .iter()
+            .map(|a| a.label.as_str())
+            .collect();
+        assert_eq!(places, ["work", "home"]);
+    }
+
+    #[test]
+    fn two_labels_of_the_same_type_should_both_be_kept() {
+        let card = vcard(
+            "/book/sam.vcf".into(),
+            "BEGIN:VCARD\r
+VERSION:3.0\r
+FN:Sam\r
+LABEL;TYPE=WORK:10 North St\r
+LABEL;TYPE=WORK:22 South St\r
+END:VCARD",
+        )
+        .unwrap();
+        assert_eq!(card.card.addresses.len(), 2);
+    }
+
+    #[test]
+    fn a_grouped_label_should_only_format_the_address_in_its_group() {
+        let card = vcard(
+            "/book/sam.vcf".into(),
+            "BEGIN:VCARD\r
+VERSION:3.0\r
+FN:Sam\r
+item1.ADR;TYPE=WORK:;;10 North St;Boston;MA;02101;USA\r
+item1.LABEL;TYPE=WORK:10 North St\\nBoston MA 02101\r
+item2.LABEL;TYPE=WORK:22 South St\\nBoston MA 02110\r
+END:VCARD",
+        )
+        .unwrap();
+        assert_eq!(card.card.addresses.len(), 2);
+        assert_eq!(card.card.addresses[1].value, "22 South St\nBoston MA 02110");
+    }
+
+    #[test]
+    fn a_nickname_with_an_escaped_comma_should_stay_whole() {
+        let card = vcard(
+            "/book/ace.vcf".into(),
+            "BEGIN:VCARD\r
+VERSION:3.0\r
+FN:Ace\r
+NICKNAME:Ace\\, Jr.,Junior\r
+END:VCARD",
+        )
+        .unwrap();
+        assert_eq!(card.card.nickname, "Ace, Jr.");
     }
 }

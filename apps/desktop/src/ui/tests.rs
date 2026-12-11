@@ -1,3 +1,4 @@
+mod contact_cards;
 mod form_layout;
 mod reading_preferences;
 mod screening;
@@ -306,10 +307,10 @@ fn contacts_can_search_edit_and_compose_from_a_chosen_account_on_a_narrow_window
     assert!(rt.find("contact-avery@example.org").is_none());
     press(&mut rt, "contact-hello@example.com");
     press(&mut rt, "contact-save-suggestion");
-    assert_eq!(rt.state.contacts.name.text, "Studio North");
-    assert!(rt.find("contact-email").is_some());
+    assert_eq!(rt.state.contacts.form.name.text, "Studio North");
+    assert!(rt.find("contact-email-0").is_some());
     assert!(rt.find("contact-back").is_none());
-    let email = rt.presented("contact-email").unwrap().0;
+    let email = rt.presented("contact-name").unwrap().0;
     let save = rt.presented("contact-save").unwrap().0;
     let cancel = rt.presented("contact-cancel").unwrap().0;
     assert!((save[0] + save[2] - email[0] - email[2]).abs() < 1.);
@@ -337,7 +338,10 @@ fn the_contacts_view_should_show_synced_contacts_and_keep_mail_suggestions_out_o
     people.push(mail_engine::contacts::Contact {
         name: "Studio phone".into(),
         address_books: vec![account],
-        phones: vec!["+49 555 123".into()],
+        card: mail_core::ContactCard {
+            phones: vec![mail_core::CardField::new("", "+49 555 123")],
+            ..Default::default()
+        },
         provider_key: Some(key.clone()),
         ..Default::default()
     });
@@ -370,13 +374,29 @@ fn contacts_rail_opens_directory_and_an_existing_contact_can_be_edited() {
             .is_some()
     );
     press(&mut rt, "contact-edit");
-    assert_eq!(rt.state.contacts.email.text, "avery@example.org");
+    assert_eq!(
+        rt.state
+            .contacts
+            .form
+            .entries(crate::contacts::CardList::Email)[0]
+            .value
+            .text,
+        "avery@example.org"
+    );
     press(&mut rt, "contact-cancel");
     press(&mut rt, "contact-delete");
     assert!(rt.find("contact-confirm-delete").is_some());
     press(&mut rt, "contact-cancel");
     press(&mut rt, "new-contact");
-    assert_eq!(rt.state.contacts.email.text, "");
+    assert_eq!(
+        rt.state
+            .contacts
+            .form
+            .entries(crate::contacts::CardList::Email)[0]
+            .value
+            .text,
+        ""
+    );
     press(&mut rt, "contact-cancel");
     press(&mut rt, "context-calendar");
     assert!(rt.find("calendar-view").is_some());

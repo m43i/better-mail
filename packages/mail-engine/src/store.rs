@@ -44,12 +44,12 @@ impl Engine {
             db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .map_err(service("Account store"))
         };
-        if version(&db)? != 5 {
+        if version(&db)? != 6 {
             let tx =
                 rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
                     .map_err(service("Account store"))?;
             let current = version(&tx)?;
-            if !(0..=5).contains(&current) {
+            if !(0..=6).contains(&current) {
                 return Err(MailError::Invalid(
                     "This mail store requires a newer version of Better Mail.".into(),
                 ));
@@ -85,6 +85,15 @@ impl Engine {
                 tx.execute_batch(crate::places::SCHEMA)
                     .map_err(service("Places"))?;
                 tx.pragma_update(None, "user_version", 5)
+                    .map_err(service("Account store"))?;
+            }
+            if current < 6 {
+                // Contacts saved on this device gain the rest of their card.
+                if !tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('contacts') WHERE name='card')",[],|row|row.get::<_,bool>(0)).map_err(service("Contacts"))? {
+                    tx.execute_batch("ALTER TABLE contacts ADD COLUMN card TEXT;")
+                        .map_err(service("Contacts"))?;
+                }
+                tx.pragma_update(None, "user_version", 6)
                     .map_err(service("Account store"))?;
             }
             tx.commit().map_err(service("Account store"))?;
@@ -138,7 +147,7 @@ impl Engine {
                 INSERT OR REPLACE INTO draft_activity VALUES(NEW.account,NEW.id,unixepoch()*1000); END;")
             .map_err(service("Drafts"))?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS contacts (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE UNIQUE);
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE UNIQUE, card TEXT);
             CREATE TABLE IF NOT EXISTS hidden_correspondents (email TEXT PRIMARY KEY COLLATE NOCASE);")
             .map_err(service("Contacts"))?;
         db.execute_batch(include_str!("threads.sql"))

@@ -1,5 +1,5 @@
 use super::*;
-use mail_core::AddressBookContact;
+use mail_core::{AddressBookContact, CardField, ContactCard};
 
 impl ExchangeServer {
     pub fn address_book_contacts(&self) -> Result<Vec<AddressBookContact>> {
@@ -26,7 +26,7 @@ impl ExchangeServer {
                         .map(|id| format!(r#"<t:ItemId Id="{}"/>"#, escape(id)))
                         .collect();
                     let body = format!(
-                        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="contacts:DisplayName"/><t:FieldURI FieldURI="contacts:EmailAddresses"/><t:FieldURI FieldURI="contacts:PhoneNumbers"/></t:AdditionalProperties></m:ItemShape><m:ItemIds>{ids}</m:ItemIds></m:GetItem>"#
+                        r#"<m:GetItem><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:BodyType>Text</t:BodyType><t:AdditionalProperties><t:FieldURI FieldURI="contacts:DisplayName"/><t:FieldURI FieldURI="contacts:Nickname"/><t:FieldURI FieldURI="contacts:CompanyName"/><t:FieldURI FieldURI="contacts:JobTitle"/><t:FieldURI FieldURI="contacts:Birthday"/><t:FieldURI FieldURI="contacts:EmailAddresses"/><t:FieldURI FieldURI="contacts:PhoneNumbers"/><t:FieldURI FieldURI="contacts:PhysicalAddresses"/><t:FieldURI FieldURI="contacts:BusinessHomePage"/><t:FieldURI FieldURI="item:Body"/></t:AdditionalProperties></m:ItemShape><m:ItemIds>{ids}</m:ItemIds></m:GetItem>"#
                     );
                     contacts.extend(self.call("GetItem", &body, read_contacts)?);
                 }
@@ -58,15 +58,62 @@ fn read_contacts(root: Node<'_, '_>) -> Result<Vec<AddressBookContact>> {
                     .into_iter()
                     .flat_map(|n| n.children())
                     .filter(|n| n.has_tag_name((T, "Entry")))
-                    .filter_map(|n| n.text())
             };
+            let text = |entry: Node<'_, '_>| entry.text().unwrap_or_default().trim().to_owned();
+            let birthday = value(contact, "Birthday");
             contacts.push(AddressBookContact {
                 id: id(contact, "ItemId")?,
                 name: value(contact, "DisplayName").into(),
-                emails: entries("EmailAddresses")
-                    .map(|email| email.strip_prefix("SMTP:").unwrap_or(email).to_owned())
-                    .collect(),
-                phones: entries("PhoneNumbers").map(str::to_owned).collect(),
+                card: ContactCard {
+                    nickname: value(contact, "Nickname").into(),
+                    organization: value(contact, "CompanyName").into(),
+                    title: value(contact, "JobTitle").into(),
+                    birthday: if birthday.is_empty() {
+                        String::new()
+                    } else {
+                        mail_core::birthday(birthday)
+                    },
+                    emails: entries("EmailAddresses")
+                        .map(|e| {
+                            let email = text(e);
+                            CardField::new("", email.strip_prefix("SMTP:").unwrap_or(&email))
+                        })
+                        .collect(),
+                    phones: entries("PhoneNumbers")
+                        .map(|e| CardField::typed(e.attribute("Key").unwrap_or_default(), text(e)))
+                        .filter(|f| !f.value.is_empty())
+                        .collect(),
+                    addresses: entries("PhysicalAddresses")
+                        .filter_map(|e| {
+                            let town = [value(e, "PostalCode"), value(e, "City")]
+                                .into_iter()
+                                .filter(|s| !s.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            let lines = [
+                                value(e, "Street"),
+                                &town,
+                                value(e, "State"),
+                                value(e, "CountryOrRegion"),
+                            ]
+                            .into_iter()
+                            .filter(|s| !s.trim().is_empty())
+                            .collect::<Vec<_>>();
+                            (!lines.is_empty()).then(|| {
+                                CardField::typed(
+                                    e.attribute("Key").unwrap_or_default(),
+                                    lines.join("\n"),
+                                )
+                            })
+                        })
+                        .collect(),
+                    urls: Some(value(contact, "BusinessHomePage"))
+                        .filter(|url| !url.is_empty())
+                        .map(|url| CardField::new("work", url))
+                        .into_iter()
+                        .collect(),
+                    note: value(contact, "Body").trim().into(),
+                },
             });
         }
     }
@@ -120,7 +167,7 @@ mod tests {
         let get = server.mock("POST", "/EWS")
             .match_header("soapaction", format!(r#""{M}/GetItem""#).as_str())
             .match_body(Matcher::Regex(r#"contacts:EmailAddresses.*contacts:PhoneNumbers.*<t:ItemId Id="one"/><t:ItemId Id="two"/>"#.into()))
-            .with_body(xml(r#"<m:GetItemResponseMessage><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Contact><t:ItemId Id="one"/><t:DisplayName>Alex</t:DisplayName><t:EmailAddresses><t:Entry Key="EmailAddress1">SMTP:alex@example.org</t:Entry></t:EmailAddresses></t:Contact></m:Items></m:GetItemResponseMessage><m:GetItemResponseMessage><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Contact><t:ItemId Id="two"/><t:DisplayName>Studio</t:DisplayName><t:PhoneNumbers><t:Entry Key="BusinessPhone">+49 555 123</t:Entry></t:PhoneNumbers></t:Contact></m:Items></m:GetItemResponseMessage>"#)).create();
+            .with_body(xml(r#"<m:GetItemResponseMessage><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Contact><t:ItemId Id="one"/><t:DisplayName>Alex</t:DisplayName><t:EmailAddresses><t:Entry Key="EmailAddress1">SMTP:alex@example.org</t:Entry></t:EmailAddresses></t:Contact></m:Items></m:GetItemResponseMessage><m:GetItemResponseMessage><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Contact><t:ItemId Id="two"/><t:DisplayName>Studio</t:DisplayName><t:CompanyName>Studio North</t:CompanyName><t:PhysicalAddresses><t:Entry Key="Business"><t:Street>Harbour Road 4</t:Street><t:City>Hamburg</t:City><t:PostalCode>20457</t:PostalCode></t:Entry></t:PhysicalAddresses><t:PhoneNumbers><t:Entry Key="BusinessPhone">+49 555 123</t:Entry></t:PhoneNumbers></t:Contact></m:Items></m:GetItemResponseMessage>"#)).create();
         let source = ExchangeServer {
             endpoint: format!("{}/EWS", server.url()).parse().unwrap(),
             username: "test".into(),
@@ -132,7 +179,18 @@ mod tests {
         find.assert();
         get.assert();
         let contacts = contacts.unwrap();
-        assert_eq!(contacts[0].emails, ["alex@example.org"]);
-        assert_eq!(contacts[1].phones, ["+49 555 123"]);
+        assert_eq!(
+            contacts[0].card.emails,
+            [CardField::new("", "alex@example.org")]
+        );
+        assert_eq!(
+            contacts[1].card.phones,
+            [CardField::new("work", "+49 555 123")]
+        );
+        assert_eq!(contacts[1].card.organization, "Studio North");
+        assert_eq!(
+            contacts[1].card.addresses,
+            [CardField::new("work", "Harbour Road 4\n20457 Hamburg")]
+        );
     }
 }

@@ -122,6 +122,10 @@ fn main() {
                 }
             }),
             ("contacts", scenes::contacts),
+            ("contact-editor", |s| {
+                scenes::contacts(s);
+                s.edit_contact();
+            }),
             ("appointment-editor", |s| {
                 scenes::calendar(s);
                 s.calendar.editor = Some(calendar::EventForm::new(s.calendar.date));
