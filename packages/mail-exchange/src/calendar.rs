@@ -14,6 +14,7 @@ struct Event {
     is_all_day: bool,
     is_cancelled: bool,
     online_meeting: Option<OnlineMeeting>,
+    body_preview: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,7 +55,9 @@ impl Event {
                 .location
                 .and_then(|l| l.display_name)
                 .unwrap_or_default(),
-            meeting: self.online_meeting.and_then(|m| m.join_url),
+            meeting: self.online_meeting.and_then(|m| m.join_url).or_else(|| {
+                find_meeting_link(self.body_preview.as_deref().unwrap_or_default()).map(|l| l.url)
+            }),
             when,
         })
     }
@@ -114,7 +117,7 @@ impl Exchange {
             ("$top", "1000"),
             (
                 "$select",
-                "id,subject,location,start,end,originalStartTimeZone,isAllDay,isCancelled,onlineMeeting",
+                "id,subject,location,start,end,originalStartTimeZone,isAllDay,isCancelled,onlineMeeting,bodyPreview",
             ),
         ]);
         self.collection::<Event>(req, "Exchange calendar", Some("outlook.timezone=\"UTC\""))?
@@ -156,6 +159,12 @@ mod tests {
         assert_eq!(
             event.appointment().unwrap().meeting.as_deref(),
             Some("https://teams.microsoft.com/l/meetup-join/abc")
+        );
+        let json = r#"{"id":"2","start":{"dateTime":"2026-12-11T10:00:00"},"end":{"dateTime":"2026-12-11T11:00:00"},"isAllDay":false,"isCancelled":false,"bodyPreview":"Join Zoom https://us02web.zoom.us/j/7 today"}"#;
+        let event: Event = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            event.appointment().unwrap().meeting.as_deref(),
+            Some("https://us02web.zoom.us/j/7")
         );
     }
     #[test]

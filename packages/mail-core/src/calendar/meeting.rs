@@ -45,7 +45,7 @@ fn big_blue_button(host: &str, url: &Url) -> bool {
         .any(|label| label == "bbb" || label.starts_with("bigbluebutton"));
     named
         || matches!(segments.as_slice(), ["b", id] if room(id))
-        || matches!(segments.as_slice(), ["rooms", id, ..] if room(id))
+        || matches!(segments.as_slice(), ["rooms", id, "join"] if room(id))
         || segments.first() == Some(&"bigbluebutton")
 }
 
@@ -91,13 +91,33 @@ fn web(text: &str) -> Option<Url> {
         .filter(|u| matches!(u.scheme(), "https" | "http") && u.host_str().is_some())
 }
 
+/// The web addresses in free text and where each stands, including ones typed without a
+/// scheme ("meet.google.com/abc-defg-hij"), which read as https.
+pub fn web_links(text: &str) -> Vec<(std::ops::Range<usize>, Url)> {
+    let mut finder = linkify::LinkFinder::new();
+    finder
+        .kinds(&[linkify::LinkKind::Url])
+        .url_must_have_scheme(false);
+    finder
+        .links(text)
+        .filter_map(|link| {
+            let typed = link.as_str();
+            let url = web(typed).or_else(|| {
+                (!typed.contains("://"))
+                    .then(|| web(&format!("https://{typed}")))
+                    .flatten()
+            })?;
+            Some((link.start()..link.end(), url))
+        })
+        .collect()
+}
+
 /// The first link to a recognised conferencing service in free text, such as a location or
 /// an invitation's notes.
 pub fn find_meeting_link(text: &str) -> Option<MeetingLink> {
-    linkify::LinkFinder::new()
-        .kinds(&[linkify::LinkKind::Url])
-        .links(text)
-        .filter_map(|link| web(link.as_str()))
+    web_links(text)
+        .into_iter()
+        .map(|(_, url)| url)
         .find_map(|url| {
             Some(MeetingLink {
                 service: service(&url)?,
@@ -152,14 +172,13 @@ impl Appointment {
     pub fn place(&self) -> String {
         let mut text = self.location.clone();
         if let Some(link) = self.meeting_link() {
-            let found: Vec<_> = linkify::LinkFinder::new()
-                .kinds(&[linkify::LinkKind::Url])
-                .links(&self.location)
-                .filter(|l| web(l.as_str()).is_some_and(|u| u.as_str() == link.url))
-                .map(|l| (l.start(), l.end()))
+            let found: Vec<_> = web_links(&self.location)
+                .into_iter()
+                .filter(|(_, url)| url.as_str() == link.url)
+                .map(|(range, _)| range)
                 .collect();
-            for (start, end) in found.into_iter().rev() {
-                text.replace_range(start..end, "");
+            for range in found.into_iter().rev() {
+                text.replace_range(range, "");
             }
         }
         text.split([',', ';', '\n'])
@@ -294,7 +313,19 @@ mod tests {
             Some(MeetingService::Discord)
         );
         assert_eq!(service("https://example.org/b/about"), None);
+        assert_eq!(
+            service("See https://hotel.example/rooms/deluxe-double-room for the suite"),
+            None
+        );
         assert_eq!(service("https://discord.com/developers"), None);
+    }
+
+    #[test]
+    fn a_link_typed_without_a_scheme_should_still_be_joined_and_left_out_of_the_place() {
+        let event = at("Room 4, meet.google.com/abc-defg-hij", None);
+        let link = event.meeting_link().unwrap();
+        assert_eq!(link.url, "https://meet.google.com/abc-defg-hij");
+        assert_eq!(event.place(), "Room 4");
     }
 
     #[test]

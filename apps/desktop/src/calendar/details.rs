@@ -6,7 +6,7 @@ use super::{
 use crate::{i18n::Label as L, state::State, ui::components::*};
 use mail_core::{
     Uuid,
-    calendar::{Appointment, MeetingLink, When},
+    calendar::{Appointment, MeetingLink, When, find_meeting_link},
 };
 use mail_engine::LocalAppointment;
 use rune::{El, TextStyle, Tx, col, el, icon, row};
@@ -106,21 +106,25 @@ pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointm
         )
         .child(label(&event.title, TITLE, p.ink).wrap())
         .child(label(format!("{date} · {}", clock(event)), BODY, p.ink).wrap());
-    let place = event.place();
-    if !place.is_empty() {
-        card = card.child(label(&place, BODY, p.muted).wrap_anywhere());
-    }
-    if let Some(link) = event.meeting_link() {
-        card = card.child(meeting(p, &link));
-    }
-    if let Some(map) = super::place_map::view(s, p, &place) {
-        card = card.child(map);
-    }
     let master = LocalAppointment::master_id(&event.id);
     let record = source
         .is_none()
         .then(|| s.calendar.local_records.get(master))
         .flatten();
+    let place = event.place();
+    if !place.is_empty() {
+        card = card.child(label(&place, BODY, p.muted).wrap_anywhere());
+    }
+    // An on-device appointment's notes may hold the link when its location names the room.
+    let link = event
+        .meeting_link()
+        .or_else(|| record.and_then(|r| find_meeting_link(&r.notes)));
+    if let Some(link) = link {
+        card = card.child(meeting(p, &link));
+    }
+    if let Some(map) = super::place_map::view(s, p, &place) {
+        card = card.child(map);
+    }
     let series = record.and_then(|r| r.recurrence.as_ref());
     if let Some(rule) = series {
         let mut description = frequency_label(Some(rule.frequency)).get().to_owned();

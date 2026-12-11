@@ -35,6 +35,7 @@ struct Event {
     end: Option<Moment>,
     hangout_link: Option<String>,
     conference_data: Option<Conference>,
+    description: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,7 +79,9 @@ impl Event {
             id: self.id,
             title: self.summary.unwrap_or_default(),
             location: self.location.unwrap_or_default(),
-            meeting: video.or(self.hangout_link),
+            meeting: video.or(self.hangout_link).or_else(|| {
+                find_meeting_link(self.description.as_deref().unwrap_or_default()).map(|l| l.url)
+            }),
             when: When::from_provider(&start, &end, all_day)?,
         }))
     }
@@ -227,6 +230,10 @@ mod tests {
             )
             .as_deref(),
             Some("https://us02web.zoom.us/j/42")
+        );
+        assert_eq!(
+            event(r#","description":"Agenda<br>Join: https://us02web.zoom.us/j/7""#).as_deref(),
+            Some("https://us02web.zoom.us/j/7")
         );
         assert_eq!(event(""), None);
     }

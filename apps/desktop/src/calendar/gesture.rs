@@ -314,7 +314,6 @@ impl State {
             return;
         }
         let edited = Appointment {
-            meeting: None,
             when,
             ..original.clone()
         };

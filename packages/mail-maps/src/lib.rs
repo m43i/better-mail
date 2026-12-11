@@ -109,14 +109,17 @@ fn mentions(answer: &[String], word: &str) -> bool {
 /// settlement or a well-known landmark. OpenStreetMap has rooms called "Meeting room 2" all
 /// over the world; a location of only those words places none of them.
 fn names(location: &str, found: &Found) -> bool {
-    let asked: Vec<String> = words(location)
+    let (numbers, asked): (Vec<String>, Vec<String>) = words(location)
         .into_iter()
-        .filter(|w| w.chars().any(char::is_alphabetic))
-        .collect();
+        .partition(|w| w.chars().any(|c| c.is_ascii_digit()));
     if asked.is_empty() {
         return false;
     }
     let answer = words(&found.display_name);
+    // House numbers and postcodes must match exactly: number 5 is not number 50.
+    if !numbers.iter().all(|n| answer.contains(n)) {
+        return false;
+    }
     let matched = asked.iter().filter(|w| mentions(&answer, w)).count();
     if matched * 3 < asked.len() * 2 {
         return false;
@@ -129,7 +132,7 @@ fn names(location: &str, found: &Found) -> bool {
             .strip_prefix(found.name.as_str())
             .unwrap_or(&found.display_name),
     );
-    let placed = asked.len() > 1 && asked.iter().any(|w| mentions(&address, w));
+    let placed = asked.len() + numbers.len() > 1 && asked.iter().any(|w| mentions(&address, w));
     area || landmark || placed
 }
 
@@ -148,17 +151,64 @@ fn queries(location: &str) -> Vec<String> {
     asked
 }
 
-/// The location without web addresses: a meeting link beside an address isn't part of it.
+/// The location without web addresses, with or without a scheme: a meeting link beside an
+/// address isn't part of it.
 fn without_links(location: &str) -> String {
     let mut text = location.to_owned();
-    let links: Vec<_> = linkify::LinkFinder::new()
-        .links(location)
-        .map(|l| (l.start(), l.end()))
-        .collect();
-    for (start, end) in links.into_iter().rev() {
-        text.replace_range(start..end, "");
+    for (range, _) in mail_core::calendar::web_links(location).into_iter().rev() {
+        text.replace_range(range, "");
     }
     text
+}
+
+/// Words that mark dial-in details. A location carrying them is never sent anywhere.
+const CONFERENCE_WORDS: [&str; 10] = [
+    "passcode",
+    "password",
+    "passwort",
+    "kennwort",
+    "kenncode",
+    "zugangscode",
+    "pin",
+    "pwd",
+    "dial",
+    "einwahl",
+];
+
+/// Whether a location carries conference details: a passcode, a meeting ID or a phone number.
+/// A street address has at most a house number and a postcode, so ten digits are a number to
+/// call or a meeting to enter.
+fn conference_details(location: &str) -> bool {
+    let words = words(location);
+    let meeting_id = words.windows(2).any(|pair| {
+        matches!(
+            pair[0].as_str(),
+            "meeting" | "conference" | "konferenz" | "besprechungs"
+        ) && matches!(pair[1].as_str(), "id" | "code" | "nummer" | "number")
+    });
+    let digits = location.chars().filter(char::is_ascii_digit).count();
+    let phone = location
+        .split('+')
+        .skip(1)
+        .any(|rest| rest.trim_start().starts_with(|c: char| c.is_ascii_digit()));
+    meeting_id
+        || phone
+        || digits >= 10
+        || words.iter().any(|w| CONFERENCE_WORDS.contains(&w.as_str()))
+}
+
+/// What may be asked about a location, most specific first; nothing for text that names no
+/// place or carries conference details, so those make no request at all.
+fn lookups(location: &str) -> Vec<String> {
+    let location = without_links(location);
+    if conference_details(&location)
+        || words(&location)
+            .iter()
+            .all(|w| !w.chars().any(char::is_alphabetic))
+    {
+        return Vec::new();
+    }
+    queries(&location)
 }
 
 /// The time the last search went out, so searches leave a second between them.
@@ -191,11 +241,8 @@ fn search(client: &reqwest::blocking::Client, query: &str, language: &str) -> Re
 /// The place a location names, or `None` when it names none (a room, a link, a nickname).
 /// `language` is a BCP 47 tag for the names Nominatim compares against.
 pub fn locate(location: &str, language: &str) -> Result<Option<Place>> {
-    let location = without_links(location);
-    if words(&location)
-        .iter()
-        .all(|w| !w.chars().any(char::is_alphabetic))
-    {
+    let asked = lookups(location);
+    if asked.is_empty() {
         return Ok(None);
     }
     let client = reqwest::blocking::Client::builder()
@@ -203,7 +250,7 @@ pub fn locate(location: &str, language: &str) -> Result<Option<Place>> {
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(service("HTTP client"))?;
-    for query in queries(&location) {
+    for query in asked {
         for found in search(&client, &query, language)? {
             if !names(&query, &found) {
                 continue;
@@ -328,6 +375,50 @@ mod tests {
             ]
         );
         assert_eq!(queries("Café Einstein; Berlin"), ["Café Einstein, Berlin"]);
+    }
+
+    #[test]
+    fn a_house_number_or_postcode_must_match_exactly() {
+        let at = |display: &str| Found {
+            name: String::new(),
+            ..found(display, "building")
+        };
+        assert!(names(
+            "Hauptstraße 5",
+            &at("5, Hauptstraße, Schöneberg, Berlin, 10827, Deutschland")
+        ));
+        assert!(!names(
+            "Hauptstraße 5, Berlin",
+            &at("50, Hauptstraße, Schöneberg, Berlin, 10827, Deutschland")
+        ));
+        assert!(!names(
+            "Hauptstraße 5, 10115 Berlin",
+            &at("5, Hauptstraße, Schöneberg, Berlin, 10827, Deutschland")
+        ));
+    }
+
+    #[test]
+    fn links_and_dial_in_details_should_never_be_looked_up() {
+        for location in [
+            "meet.google.com/abc-defg-hij",
+            "https://us02web.zoom.us/j/42?pwd=secret",
+            "Zoom 812 3456 7890, Passcode 123456",
+            "Dial-in +49 30 1234567, PIN 9876",
+            "Meeting ID 812 3456 7890",
+        ] {
+            assert!(lookups(location).is_empty(), "{location}");
+        }
+        assert_eq!(
+            lookups("Pariser Platz 1, Berlin, meet.google.com/abc-defg-hij"),
+            ["Pariser Platz 1, Berlin"]
+        );
+        assert_eq!(
+            lookups("Meeting room 2, Hauptstraße 5, 10827 Berlin"),
+            [
+                "Meeting room 2, Hauptstraße 5, 10827 Berlin",
+                "Hauptstraße 5, 10827 Berlin"
+            ]
+        );
     }
 
     #[test]

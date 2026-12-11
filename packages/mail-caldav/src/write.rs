@@ -345,7 +345,6 @@ mod tests {
         let initial = decode(raw, "/personal/").unwrap().remove(0);
         let moved = Appointment {
             title: "Moved, yes".into(),
-            meeting: None,
             when: When::from_provider("2026-12-11", "2026-12-12", true).unwrap(),
             ..initial.clone()
         };

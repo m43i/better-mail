@@ -40,7 +40,6 @@ fn editing_a_later_occurrence_uses_the_master_date_notes_and_series_delete_confi
     let occurrence = Appointment {
         calendar_id: None,
         id: format!("{}/{}", event.id, later),
-        meeting: None,
         when: When::AllDay {
             start: later,
             end: later.succ_opt().unwrap(),

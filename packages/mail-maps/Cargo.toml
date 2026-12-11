@@ -9,7 +9,6 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
-linkify = "0.10"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 # Windows links MapLibre's static archive only after its SQLite object is removed and the MSVC

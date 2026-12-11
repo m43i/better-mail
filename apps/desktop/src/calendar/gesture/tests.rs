@@ -268,6 +268,32 @@ fn dragging_an_appointment_moves_it_by_snapped_quarter_hours_and_shows_where_it_
 }
 
 #[test]
+fn a_dragged_appointment_should_keep_its_meeting_link() {
+    let day = wednesday();
+    let meeting = Appointment {
+        meeting: Some("https://meet.google.com/abc-defg-hij".into()),
+        ..timed(&Uuid::new_v4().to_string(), day, (10, 0), 60)
+    };
+    let id = meeting.id.clone();
+    let key = event_key(None, &meeting, day);
+    let mut rt = runtime(Period::Day, vec![(None, meeting)]);
+    let (x, y) = rt.find(&key).unwrap();
+    drag(&mut rt, (x, y), (x, y + HOUR), |_| {});
+    let (_, moved) = rt
+        .state
+        .calendar
+        .events
+        .iter()
+        .find(|(_, e)| e.id == id)
+        .unwrap();
+    assert_eq!(moved.when, span(day, (11, 0), (12, 0)));
+    assert_eq!(
+        moved.meeting.as_deref(),
+        Some("https://meet.google.com/abc-defg-hij")
+    );
+}
+
+#[test]
 fn dragging_an_edge_changes_the_length_but_leaves_at_least_a_quarter_hour() {
     let day = wednesday();
     let meeting = timed(&Uuid::new_v4().to_string(), day, (10, 0), 60);
@@ -391,7 +417,6 @@ fn a_moved_on_device_appointment_is_saved_with_its_notes() {
         })
         .unwrap();
     let moved = Appointment {
-        meeting: None,
         when: adjusted(&meeting.when, Edge::Move, 1, 30).unwrap(),
         ..meeting.clone()
     };

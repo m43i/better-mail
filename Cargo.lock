@@ -3120,7 +3120,6 @@ name = "mail-maps"
 version = "0.1.0"
 dependencies = [
  "image",
- "linkify",
  "mail-core",
  "maplibre-native-ffi",
  "reqwest",

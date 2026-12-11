@@ -459,8 +459,40 @@ fn a_place_should_show_its_map_and_open_it_on_openstreetmap() {
     super::place_map::show(&mut rt.state, "Studio", true, link);
     super::place_map::show(&mut rt.state, "Studio", false, link);
     open_event(&mut rt, "Editorial stand-up");
+    if !mail_engine::places::AVAILABLE {
+        // Builds without the map renderer show the place as text.
+        assert!(rt.find("place-map").is_none());
+        return;
+    }
     click(&mut rt, "place-map");
     assert_eq!(rt.take_url_requests(), [link]);
+}
+
+#[test]
+fn a_meeting_link_in_an_on_device_appointments_notes_should_be_joined() {
+    let mut rt = runtime(1280., Period::Week);
+    let (_, event) = rt
+        .state
+        .calendar
+        .events
+        .iter()
+        .find(|(source, e)| source.is_none() && e.title == "Caption pass with Morgan")
+        .cloned()
+        .unwrap();
+    rt.state.calendar.local_records.insert(
+        event.id.clone(),
+        mail_engine::LocalAppointment {
+            event,
+            notes: "Call in: https://jitsi.example.org/Captions".into(),
+            recurrence: None,
+        },
+    );
+    open_event(&mut rt, "Caption pass with Morgan");
+    click(&mut rt, "join-meeting");
+    assert_eq!(
+        rt.take_url_requests(),
+        ["https://jitsi.example.org/Captions"]
+    );
 }
 
 #[test]
@@ -481,4 +513,26 @@ fn turning_maps_off_should_show_the_place_as_text_only() {
     rt.state.calendar.preferences.show_maps = false;
     open_event(&mut rt, "Editorial stand-up");
     assert!(rt.find("place-map").is_none());
+}
+
+#[test]
+fn a_map_that_failed_to_load_should_be_asked_for_again_after_a_while() {
+    if !mail_engine::places::AVAILABLE {
+        return;
+    }
+    let requested = |rt: &Runtime<State>| {
+        [false, true].iter().any(|dark| {
+            rt.find(&format!("place-map-request-{dark}-Studio"))
+                .is_some()
+        })
+    };
+    let mut rt = runtime(1280., Period::Week);
+    super::place_map::fail(&mut rt.state, "Studio", std::time::Duration::ZERO);
+    open_event(&mut rt, "Editorial stand-up");
+    assert!(!requested(&rt), "a fresh failure waits");
+
+    let mut rt = runtime(1280., Period::Week);
+    super::place_map::fail(&mut rt.state, "Studio", std::time::Duration::from_secs(120));
+    open_event(&mut rt, "Editorial stand-up");
+    assert!(requested(&rt), "an old failure is tried again");
 }

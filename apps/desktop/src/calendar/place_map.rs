@@ -2,7 +2,14 @@
 //! Locations that name no place (a room, a meeting link) show as text only.
 use crate::{i18n::Label as L, state::State, ui::components::*};
 use rune::{Color, El, Pixels, SurfaceFit, Tx, el};
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+/// How long a map that failed to load (offline, a server error) waits before it is tried again
+/// on the next open.
+const RETRY: Duration = Duration::from_secs(60);
 
 /// A location's map, by location and style.
 #[derive(Default)]
@@ -17,8 +24,10 @@ impl PlaceMaps {
 
 enum Shown {
     Loading,
-    /// The location names no place, or its map couldn't be drawn: it stays text.
+    /// The location names no place: it stays text.
     Absent,
+    /// The lookup or drawing failed at this time; the next open after [`RETRY`] tries again.
+    Failed(Instant),
     Ready {
         pixels: Pixels,
         link: String,
@@ -32,33 +41,40 @@ impl State {
             return;
         };
         let key = (location.clone(), dark);
-        if self.calendar.maps.0.contains_key(&key) {
-            return;
+        match self.calendar.maps.0.get(&key) {
+            Some(Shown::Failed(at)) if at.elapsed() >= RETRY => {}
+            Some(_) => return,
+            None => {}
         }
         self.calendar.maps.0.insert(key.clone(), Shown::Loading);
         let language = crate::i18n::language_tag();
         std::thread::spawn(move || {
+            // Ok(None): no place. An error, or a picture that won't decode: try again later.
             let drawn = mail_engine::Engine::open()
                 .and_then(|e| e.place_map(&location, language, dark))
-                .ok()
-                .flatten()
                 .and_then(|map| {
-                    let rgba = image::load_from_memory(&map.png).ok()?.into_rgba8();
-                    Some((
-                        rgba.width(),
-                        rgba.height(),
-                        rgba.into_raw(),
-                        map.place.web_link(),
-                    ))
+                    map.map(|map| {
+                        let rgba = image::load_from_memory(&map.png)
+                            .map_err(mail_core::service("Map"))?
+                            .into_rgba8();
+                        Ok((
+                            rgba.width(),
+                            rgba.height(),
+                            rgba.into_raw(),
+                            map.place.web_link(),
+                        ))
+                    })
+                    .transpose()
                 });
             handle.update(move |s, _| {
                 let shown = match drawn {
-                    Some((width, height, rgba, link)) => {
+                    Ok(Some((width, height, rgba, link))) => {
                         let pixels = Pixels::new();
                         pixels.set(width, height, rgba);
                         Shown::Ready { pixels, link }
                     }
-                    None => Shown::Absent,
+                    Ok(None) => Shown::Absent,
+                    Err(_) => Shown::Failed(Instant::now()),
                 };
                 s.calendar.maps.0.insert(key, shown);
             });
@@ -75,8 +91,9 @@ pub(super) fn view(s: &State, p: Palette, location: &str) -> Option<El> {
     let key = (location.to_owned(), dark);
     match s.calendar.maps.0.get(&key) {
         Some(Shown::Absent) => None,
+        Some(Shown::Failed(at)) if at.elapsed() < RETRY => None,
         Some(Shown::Loading) => Some(el().key("place-map-loading")),
-        None => Some(
+        None | Some(Shown::Failed(_)) => Some(
             el().key(format!("place-map-request-{dark}-{location}"))
                 .on_mount(move |s: &mut State, _: &mut Tx| {
                     s.request_place_map(key.0.clone(), key.1)
@@ -134,4 +151,15 @@ pub(super) fn show(s: &mut State, location: &str, dark: bool, link: &str) {
             link: link.to_owned(),
         },
     );
+}
+
+#[cfg(test)]
+pub(super) fn fail(s: &mut State, location: &str, ago: Duration) {
+    for dark in [false, true] {
+        let at = Instant::now().checked_sub(ago).unwrap_or_else(Instant::now);
+        s.calendar
+            .maps
+            .0
+            .insert((location.to_owned(), dark), Shown::Failed(at));
+    }
 }

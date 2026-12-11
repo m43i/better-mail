@@ -204,5 +204,5 @@ pub trait CalendarWriter {
 
 mod meeting;
 mod subscription;
-pub use meeting::{MeetingLink, MeetingService, find_meeting_link, ical_meeting_link};
+pub use meeting::{MeetingLink, MeetingService, find_meeting_link, ical_meeting_link, web_links};
 pub use subscription::{CalendarEventsBySource, subscription_calendar};
