@@ -499,7 +499,7 @@ fn return_and_the_arrows_on_the_calendar_select_should_open_it_rather_than_save(
             rt.frame(1. / 60.);
         }
     };
-    for opener in [rune::Key::Enter, rune::Key::Down] {
+    for opener in [rune::Key::Enter, rune::Key::Down, rune::Key::Up] {
         press(&mut rt, "event-destination");
         key(&mut rt, rune::Key::Escape);
         assert!(rt.find("calendar-destination-list").is_none());

@@ -74,6 +74,8 @@ struct GraphCalendar {
     name: String,
     hex_color: Option<String>,
     can_edit: Option<bool>,
+    /// Only the calendar's owner can share it, so this tells an own calendar from a delegated one.
+    can_share: Option<bool>,
     color: Option<String>,
 }
 
@@ -103,7 +105,9 @@ impl GraphCalendar {
             name: self.name,
             color,
             writable: self.can_edit.unwrap_or(false),
-            creatable: None,
+            // A delegated calendar takes new appointments only with Calendars.ReadWrite.Shared,
+            // which Better Mail doesn't ask for.
+            creatable: Some(self.can_edit.unwrap_or(false) && self.can_share.unwrap_or(false)),
         }
     }
 }
@@ -145,7 +149,7 @@ impl CalendarSource for Exchange {
         let req = self
             .0
             .request(Method::GET, &["calendars"])?
-            .query(&[("$select", "id,name,hexColor,color,canEdit")]);
+            .query(&[("$select", "id,name,hexColor,color,canEdit,canShare")]);
         let calendars = self.collection::<GraphCalendar>(req, "Exchange calendars", None)?;
         let mut agenda = CalendarAgenda::default();
         for calendar in calendars {
@@ -179,7 +183,7 @@ mod tests {
     fn one_failed_calendar_should_keep_the_successful_calendar_and_its_permissions() {
         let mut server = mockito::Server::new();
         let _calendars = server.mock("GET", "/me/calendars").match_query(mockito::Matcher::Any)
-            .with_body(r#"{"value":[{"id":"work","name":"Work","canEdit":true},{"id":"shared","name":"Shared","canEdit":false}]}"#).create();
+            .with_body(r#"{"value":[{"id":"work","name":"Work","canEdit":true,"canShare":true},{"id":"shared","name":"Shared","canEdit":false}]}"#).create();
         let _work = server.mock("GET", "/me/calendars/work/calendarView").match_query(mockito::Matcher::Any)
             .with_body(r#"{"value":[{"id":"review","subject":"Review","isAllDay":false,"isCancelled":false,"start":{"dateTime":"2026-04-01T10:00:00Z"},"end":{"dateTime":"2026-04-01T11:00:00Z"}}]}"#).create();
         let _shared = server
@@ -199,6 +203,25 @@ mod tests {
         assert_eq!(agenda.unavailable[0].0, "shared");
         assert!(agenda.collections[0].writable);
         assert!(!agenda.collections[1].writable);
+    }
+
+    #[test]
+    fn only_own_editable_calendars_should_accept_new_appointments() {
+        let accepts = |json: &str| {
+            serde_json::from_str::<GraphCalendar>(json)
+                .unwrap()
+                .collection()
+                .accepts_new()
+        };
+        assert!(accepts(
+            r#"{"id":"own","name":"Own","canEdit":true,"canShare":true}"#
+        ));
+        assert!(!accepts(
+            r#"{"id":"delegated","name":"Boss","canEdit":true,"canShare":false}"#
+        ));
+        assert!(!accepts(
+            r#"{"id":"shared","name":"Team","canEdit":false,"canShare":false}"#
+        ));
     }
 
     #[test]

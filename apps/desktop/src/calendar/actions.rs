@@ -196,9 +196,10 @@ pub(super) fn destination(s: &State, p: Palette, form: &EventForm) -> El {
                     .child(label(name, META, p.ink).grow(1.).min_w(0.).truncate())
                     .child(icon(&DOWN, 12.).color(p.muted)),
                 "event-destination",
-                L::Calendar.get(),
+                &format!("{}: {name}", L::Calendar.get()),
                 move |s| s.calendar.choosing_destination = (!open).then(|| id.clone()),
             )
+            .role("combobox")
             // A select opens on Return and the arrows rather than saving the form.
             .press_on_return()
             .on_key(
