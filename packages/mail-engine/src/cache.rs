@@ -286,6 +286,25 @@ impl Engine {
         Ok(())
     }
 
+    /// Upgrade just the structured fields of the same cached HTML. A stale read must
+    /// neither restore a removed letter nor replace newer content or attachment data.
+    pub fn remember_themed_body(&self, key: &MessageKey, letter: &Letter) -> Result<()> {
+        let Some(html) = &letter.html else {
+            return Ok(());
+        };
+        let db = service("Saved message");
+        self.db.execute(
+            "UPDATE cache SET data=CAST(json_set(CAST(data AS TEXT),
+                '$.body',?1,'$.spans',json(?2),'$.blocks',json(?3),'$.themed_html_version',?4) AS BLOB)
+             WHERE account=?5 AND kind='letter' AND folder=?6 AND resource=?7
+                AND json_extract(CAST(data AS TEXT),'$.html')=?8",
+            params![letter.body,serde_json::to_string(&letter.spans).map_err(service("Saved spans"))?,
+            serde_json::to_string(&letter.blocks).map_err(service("Saved blocks"))?,
+            letter.themed_html_version,key.account.to_string(),key.folder,key.id,html]
+        ).map_err(db)?;
+        Ok(())
+    }
+
     fn store_letter(
         &mut self,
         id: Uuid,
@@ -524,6 +543,51 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn upgrading_cached_html_should_keep_attachments_and_ignore_replaced_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::open_at(dir.path()).unwrap();
+        let a = mail_core::Account::new("one@example.org", mail_core::Provider::Gmail).unwrap();
+        engine
+            .db
+            .execute(
+                "INSERT INTO accounts VALUES(?,?,?)",
+                params![
+                    a.id.to_string(),
+                    a.email,
+                    serde_json::to_string(&a).unwrap()
+                ],
+            )
+            .unwrap();
+        let key = MessageKey {
+            account: a.id,
+            folder: "INBOX".into(),
+            id: "7".into(),
+        };
+        let mut letter =
+            Letter::parse(b"Content-Type: text/html\r\n\r\n<p><b>Hello</b></p>").unwrap();
+        let mut old = Letter {
+            html: letter.html.clone(),
+            attachments: vec![mail_core::Attachment {
+                name: "notes".into(),
+                bytes: vec![42],
+            }],
+            ..Default::default()
+        };
+        engine
+            .store_letter(a.id, "INBOX", "7", &mut old, false)
+            .unwrap();
+        engine.remember_themed_body(&key, &letter).unwrap();
+        letter.html = Some("<p>different</p>".into());
+        letter.body = "stale".into();
+        engine.remember_themed_body(&key, &letter).unwrap();
+        let saved = engine.saved_letter(a.id, "INBOX", "7").unwrap().unwrap();
+        assert_eq!(saved.body, "Hello");
+        assert!(saved.html_for_layout().is_none());
+        assert_eq!(saved.attachments[0].bytes, [42]);
+        assert!(saved.spans[0].bold);
+    }
+
     #[test]
     fn saved_mail_restores_binary_attachments_and_removed_messages_cannot_be_prefetched_back() {
         let dir = tempfile::tempdir().unwrap();

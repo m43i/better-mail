@@ -261,22 +261,6 @@ fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> E
             Color::TRANSPARENT
         }),
     );
-    if let Some(t) = s
-        .current_thread()
-        .filter(|t| matches!(s.shown_pile(t), Pile::Feed | Pile::PaperTrail))
-    {
-        bar = bar.child(
-            icon_button(
-                p,
-                "file-inbox",
-                L::ToInbox,
-                pile_glyph(s.shown_pile(t)),
-                |s| s.edit_thread(ThreadEdit::File(Pile::Inbox)),
-            )
-            .checked(true)
-            .fill(p.selected),
-        );
-    }
     if let Some(t) = s.current_thread() {
         for (pile, key, glyph) in [
             (Pile::ReplyLater, "file-later", &CLOCK),
@@ -567,8 +551,6 @@ fn screening_panel(s: &State, p: Palette, item: &mail_core::Summary) -> Option<E
     let mut choices = row().w_full().flex_wrap().gap(6.);
     for (screening, key, name) in [
         (Screening::Inbox, "screen-inbox", L::Inbox),
-        (Screening::Feed, "screen-feed", L::Feed),
-        (Screening::PaperTrail, "screen-paper", L::PaperTrail),
         (Screening::Out, "screen-out", L::ScreenOut),
     ] {
         if s.shown_pile(thread) == Pile::ScreenedOut && screening == Screening::Out {

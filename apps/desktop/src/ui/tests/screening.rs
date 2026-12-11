@@ -24,10 +24,10 @@ fn screener_offers_every_destination_and_keeps_screened_out_mail_reviewable() {
     let mut rt = runtime(s, 1180.);
     assert!(rt.find("screener").is_some());
     assert!(rt.find("screening-panel").is_some());
-    for choice in ["screen-inbox", "screen-feed", "screen-paper", "screen-out"] {
+    for choice in ["screen-inbox", "screen-out"] {
         assert!(rt.find(choice).is_some(), "{choice}");
     }
-    let buttons: Vec<_> = ["screen-inbox", "screen-feed", "screen-paper", "screen-out"]
+    let buttons: Vec<_> = ["screen-inbox", "screen-out"]
         .map(|k| rt.presented(k).unwrap().0)
         .into();
     assert!(buttons.windows(2).all(|b| (b[0][1] - b[1][1]).abs() < 1.));
@@ -55,11 +55,7 @@ fn screener_offers_every_destination_and_keeps_screened_out_mail_reviewable() {
     press(&mut rt, "screened-out");
     assert_eq!(rt.state.pile, Pile::Screener);
 
-    press(&mut rt, "feed");
-    assert!(rt.find(&format!("message-{account}-s3")).is_some());
-    press(&mut rt, "paper-trail");
-    assert!(rt.find(&format!("message-{account}-s4")).is_some());
-    // Routed and screened mail never counts as new inbox mail.
+    assert!(rt.find("screen-feed").is_none() && rt.find("screen-paper").is_none());
     assert_eq!(rt.state.unread_inbox().len(), 2);
 }
 
@@ -69,7 +65,7 @@ fn the_screener_stays_hidden_until_an_account_opts_in() {
     crate::scenes::mailbox(&mut s);
     let mut rt = runtime(s, 1180.);
     assert!(rt.find("screener").is_none());
-    assert!(rt.find("feed").is_some() && rt.find("paper-trail").is_some());
+    assert!(rt.find("feed").is_none() && rt.find("paper-trail").is_none());
     let id = rt.state.accounts[0].id;
     press(&mut rt, "open-settings");
     press(&mut rt, "settings-mail");
@@ -86,7 +82,7 @@ fn sender_destination_menu_marks_the_remembered_choice() {
     crate::scenes::mailbox(&mut s);
     s.screening.routes.insert(
         "morgan@example.org".into(),
-        mail_engine::screener::Screening::Feed,
+        mail_engine::screener::Screening::Out,
     );
     let mut rt = runtime(s, 1180.);
     let account = rt.state.accounts[0].id;
@@ -95,12 +91,12 @@ fn sender_destination_menu_marks_the_remembered_choice() {
     rt.secondary_up(x, y);
     redraw(&mut rt);
     press(&mut rt, "context-route");
-    for choice in ["route-inbox", "route-feed", "route-paper", "route-out"] {
+    for choice in ["route-inbox", "route-out"] {
         assert!(rt.find(choice).is_some(), "{choice}");
     }
     assert_eq!(
         rt.state.sender_route("Morgan Ellis <MORGAN@example.org>"),
-        Some(mail_engine::screener::Screening::Feed)
+        Some(mail_engine::screener::Screening::Out)
     );
     press(&mut rt, "context-back");
     assert!(rt.find("context-trash").is_some());
@@ -115,7 +111,7 @@ fn power_through_new_visits_unread_inbox_mail_in_list_order() {
     let mut book: Vec<_> = s.book.conversations().cloned().collect();
     for t in &mut book {
         if t.members.iter().any(|m| m.key.id == "2") {
-            t.pile = Pile::Feed;
+            t.pile = Pile::ReplyLater;
         }
     }
     s.book = book.into_iter().collect();

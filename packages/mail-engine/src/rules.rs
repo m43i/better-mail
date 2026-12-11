@@ -12,8 +12,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub enum Destination {
     ReplyLater,
     SetAside,
-    Feed,
-    PaperTrail,
 }
 
 impl Destination {
@@ -21,8 +19,6 @@ impl Destination {
         match self {
             Self::ReplyLater => Pile::ReplyLater,
             Self::SetAside => Pile::SetAside,
-            Self::Feed => Pile::Feed,
-            Self::PaperTrail => Pile::PaperTrail,
         }
     }
     fn key(self) -> &'static str {
@@ -31,8 +27,6 @@ impl Destination {
     fn from_key(key: &str) -> Self {
         match Pile::from_key(key) {
             Pile::ReplyLater => Self::ReplyLater,
-            Pile::Feed => Self::Feed,
-            Pile::PaperTrail => Self::PaperTrail,
             _ => Self::SetAside,
         }
     }
@@ -236,29 +230,19 @@ fn list(db: &Connection) -> Result<Vec<FilingRule>> {
     Ok(results)
 }
 
-/// Stores created before Feed and Paper Trail restrict rule destinations with a CHECK constraint.
-/// Rebuild that table once, keeping row order because the first matching rule wins.
+/// Retire the two reading piles without touching provider folders. Preserve rule order,
+/// conditions and tags. A rule with no remaining action stays editable but disabled.
 pub(super) fn migrate(db: &Connection) -> Result<()> {
-    let schema: Option<String> = db
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='filing_rules'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(service("Filing rules"))?;
-    if schema.is_none_or(|sql| sql.contains("'paper'")) {
-        return Ok(());
-    }
     db.execute_batch(
-        "CREATE TABLE filing_rules_next(
-            id TEXT NOT NULL PRIMARY KEY, account TEXT REFERENCES accounts(id) ON DELETE CASCADE,
-            sender TEXT NOT NULL, subject TEXT NOT NULL,
-            destination TEXT NOT NULL CHECK(destination IN ('later','aside','feed','paper')), enabled INTEGER NOT NULL);
-        INSERT INTO filing_rules_next(rowid,id,account,sender,subject,destination,enabled)
-            SELECT rowid,id,account,sender,subject,destination,enabled FROM filing_rules;
-        DROP TABLE filing_rules;
-        ALTER TABLE filing_rules_next RENAME TO filing_rules;",
+        "UPDATE threads SET pile='inbox' WHERE pile IN ('feed','paper');
+         UPDATE pending_filing SET initial_pile='inbox' WHERE initial_pile IN ('feed','paper');
+         UPDATE sender_decisions SET destination='inbox' WHERE destination IN ('feed','paper');
+         INSERT INTO filing_conditions(rule,groups_json,tag_only)
+            SELECT id,'[]',1 FROM filing_rules WHERE destination IN ('feed','paper')
+            ON CONFLICT(rule) DO UPDATE SET tag_only=1;
+         UPDATE filing_rules SET destination='aside',
+            enabled=enabled AND EXISTS(SELECT 1 FROM filing_tags WHERE rule=filing_rules.id)
+            WHERE destination IN ('feed','paper');",
     )
     .map_err(service("Filing rules"))
 }

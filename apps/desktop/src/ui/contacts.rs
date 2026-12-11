@@ -114,14 +114,6 @@ fn directory(s: &State, p: Palette) -> El {
                 .saturating_add(mail_core::PAGE_SIZE)
         }));
     }
-    let search = form_input(
-        &contacts.query,
-        p,
-        "contact-search",
-        L::SearchContacts.get(),
-    )
-    .on_edit(|s: &mut State| &mut s.contacts.query)
-    .on_input_change(|s: &mut State, _| s.contacts.limit = mail_core::PAGE_SIZE);
     let errors = s.accounts.iter().filter_map(|account| {
         let error = contacts.sync_errors.get(&account.id)?;
         let id = account.id;
@@ -182,12 +174,14 @@ fn directory(s: &State, p: Palette) -> El {
                     State::new_contact,
                 )),
         )
-        .child(col().px(12.).py(8.).child(search))
         .child(scroll(list.children(errors)).grow(1.))
 }
 
 fn initials(person: &Contact, p: Palette, size: f32) -> El {
-    let name = person.display_name();
+    avatar(person.display_name(), p, size)
+}
+
+pub(super) fn avatar(name: &str, p: Palette, size: f32) -> El {
     let mut words = name.split_whitespace();
     let head = words.next().and_then(|v| v.chars().next()).into_iter();
     let tail = words.next_back().and_then(|v| v.chars().next());
@@ -233,7 +227,7 @@ fn details(s: &State, p: Palette, compact: bool) -> El {
             .max_w(440.)
             .gap(12.)
             .child(label(L::DeleteContact.get(), HEADING, p.ink))
-            .child(label(person.map_or("", |c| c.email.as_str()), BODY, p.muted).wrap_anywhere())
+            .child(label(person.map_or("", Contact::display_name), BODY, p.muted).wrap_anywhere())
             .child(form_actions(
                 p,
                 "contact-confirm-delete",
@@ -254,7 +248,7 @@ fn details(s: &State, p: Palette, compact: bool) -> El {
                         .child(icon_button(p, "contact-delete", L::Delete, &TRASH, |s| {
                             s.contacts.page = ContactPage::Delete
                         }));
-                } else if !person.email.is_empty() {
+                } else {
                     header = header.child(icon_button(
                         p,
                         "contact-save-suggestion",
@@ -408,6 +402,9 @@ fn entry_label(label: &str) -> &str {
         "home" => L::EntryHome.get(),
         "work" => L::EntryWork.get(),
         "mobile" => L::EntryMobile.get(),
+        "workFax" => L::EntryWorkFax.get(),
+        "homeFax" => L::EntryHomeFax.get(),
+        "fax" => L::EntryFax.get(),
         "other" => L::EntryOther.get(),
         _ => label,
     }

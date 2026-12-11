@@ -14,7 +14,7 @@ pub struct Contact {
     /// Accounts with correspondence or a synced address-book entry for this address.
     pub accounts: Vec<Uuid>,
     pub address_books: Vec<Uuid>,
-    /// Stable row key for synced contacts that have no email address.
+    /// Stable row key for contacts that have no email address.
     pub provider_key: Option<String>,
     /// Everything else the address books or this device know about the person. A contact
     /// saved on this device with details of its own keeps them as they are; otherwise the
@@ -45,11 +45,16 @@ impl Contact {
 
     /// The name, or else the organization, the address or the first phone number.
     pub fn display_name(&self) -> &str {
-        [&self.name, &self.card.organization, &self.email]
-            .into_iter()
-            .find(|t| !t.is_empty())
-            .or_else(|| self.card.phones.first().map(|p| &p.value))
-            .map_or("", String::as_str)
+        [
+            &self.name,
+            &self.card.organization,
+            &self.email,
+            &self.card.nickname,
+        ]
+        .into_iter()
+        .find(|t| !t.is_empty())
+        .or_else(|| self.card.phones.first().map(|p| &p.value))
+        .map_or("", String::as_str)
     }
 
     pub fn participates_in(&self, mail: &mail_core::Summary) -> bool {
@@ -68,9 +73,7 @@ impl Contact {
         }
     }
 
-    /// Whether every word of `query` is in the name, the address, a phone number, the nickname
-    /// or the organization. A contact saved on this device has one row, so its other addresses
-    /// count too; a synced contact has a row for each address.
+    /// Each address has its own row so Compose uses the address that matched.
     pub fn matches(&self, query: &str) -> bool {
         let texts = [
             &self.name,
@@ -79,17 +82,9 @@ impl Contact {
             &self.card.organization,
         ]
         .map(|t| t.to_lowercase());
-        let others = if self.id.is_some() {
-            &self.card.emails[..]
-        } else {
-            &[]
-        };
         query.split_whitespace().all(|word| {
             let word = word.to_lowercase();
             texts.iter().any(|t| t.contains(&word))
-                || others
-                    .iter()
-                    .any(|e| e.value.to_lowercase().contains(&word))
                 || self.card.phones.iter().any(|p| p.value.contains(&word))
         })
     }
@@ -119,8 +114,56 @@ pub use address_book::has_address_book;
 pub(crate) mod recipients;
 pub use recipients::ContactDirectory;
 
+/// Give every routable address a directory row. Old cards could share secondary
+/// addresses, so reserve all primary addresses first and keep both cards intact.
+pub(crate) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    let db = |e| service("Contact addresses")(e);
+    if !tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('contacts') WHERE name='email')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(db)?
+    {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "ALTER TABLE contacts RENAME TO old_contacts;
+        CREATE TABLE contacts(id TEXT PRIMARY KEY, name TEXT NOT NULL, card TEXT);
+        INSERT INTO contacts SELECT id,name,card FROM old_contacts;
+        CREATE TABLE IF NOT EXISTS contact_addresses(
+            email TEXT PRIMARY KEY COLLATE NOCASE,
+            contact TEXT NOT NULL REFERENCES contacts(id) ON DELETE CASCADE);
+        CREATE INDEX IF NOT EXISTS addresses_by_contact ON contact_addresses(contact);
+        INSERT INTO contact_addresses SELECT email,id FROM old_contacts;",
+    )
+    .map_err(db)?;
+    {
+        let mut stmt = tx
+            .prepare("SELECT id,card FROM old_contacts WHERE card IS NOT NULL ORDER BY rowid")
+            .map_err(db)?;
+        let mut rows = stmt.query([]).map_err(db)?;
+        while let Some(row) = rows.next().map_err(db)? {
+            let id: String = row.get(0).map_err(db)?;
+            let card: ContactCard = serde_json::from_str(&row.get::<_, String>(1).map_err(db)?)
+                .map_err(service("Saved contact"))?;
+            for field in card.emails {
+                if let Ok(address) = field.value.parse::<lettre::Address>() {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO contact_addresses VALUES(?,?)",
+                        params![address.to_string(), id],
+                    )
+                    .map_err(db)?;
+                }
+            }
+        }
+    }
+    tx.execute_batch("DROP TABLE old_contacts").map_err(db)
+}
+
 impl Engine {
-    /// Saves a contact on this device under its first email address, with the rest of its card.
+    /// Save a card and replace its address index in the same transaction.
     pub fn save_contact(
         &mut self,
         id: Option<Uuid>,
@@ -128,21 +171,21 @@ impl Engine {
         card: ContactCard,
     ) -> Result<Uuid> {
         let mut card = card.trimmed();
-        // The first address keys the contact and must be one mail can go to; the others are
-        // kept as the address book wrote them, such as an Exchange directory name.
-        let first = card
-            .emails
-            .first_mut()
-            .ok_or_else(|| MailError::Invalid("Enter an email address.".into()))?;
-        first.value = first
-            .value
-            .parse::<lettre::Address>()
-            .map_err(service("Email address"))?
-            .to_string();
-        let email = first.value.clone();
-        for field in &mut card.emails[1..] {
-            if let Ok(address) = field.value.parse::<lettre::Address>() {
-                field.value = address.to_string();
+        if !card.identifiable(name) {
+            return Err(MailError::Invalid(
+                "Enter a name, company, phone number or email address.".into(),
+            ));
+        }
+        let mut addresses = HashSet::new();
+        for (i, field) in card.emails.iter_mut().enumerate() {
+            match field.value.parse::<lettre::Address>() {
+                Ok(address) => {
+                    field.value = address.to_string();
+                    addresses.insert(field.value.to_ascii_lowercase());
+                }
+                Err(e) if i == 0 => return Err(service("Email address")(e)),
+                // Keep opaque provider values such as Exchange directory names on the card.
+                Err(_) => {}
             }
         }
         // A birthday that reads as a date is kept as one; an address book's own words, such
@@ -173,26 +216,36 @@ impl Engine {
         let contact_id = id.unwrap_or_else(Uuid::new_v4);
         let changes = match id {
             Some(_) => tx.execute(
-                "UPDATE contacts SET name=?,email=?,card=? WHERE id=?",
-                params![name, email, details, contact_id.to_string()],
+                "UPDATE contacts SET name=?,card=? WHERE id=?",
+                params![name, details, contact_id.to_string()],
             ),
             None => tx.execute(
-                "INSERT INTO contacts(id,name,email,card) VALUES(?,?,?,?)",
-                params![contact_id.to_string(), name, email, details],
+                "INSERT INTO contacts(id,name,card) VALUES(?,?,?)",
+                params![contact_id.to_string(), name, details],
             ),
         }
-        .map_err(|e| {
-            if e.sqlite_error_code() == Some(ErrorCode::ConstraintViolation) {
-                MailError::Invalid("A contact already has this email address.".into())
-            } else {
-                service("Save contact")(e)
-            }
-        })?;
+        .map_err(service("Save contact"))?;
         if changes == 0 {
             return Err(MailError::Invalid("This contact has been removed.".into()));
         }
-        tx.execute("DELETE FROM hidden_correspondents WHERE email=?", [&email])
+        let key = contact_id.to_string();
+        tx.execute("DELETE FROM contact_addresses WHERE contact=?", [&key])
             .map_err(service("Save contact"))?;
+        for email in addresses {
+            tx.execute(
+                "INSERT INTO contact_addresses(email,contact) VALUES(?,?)",
+                params![email, key],
+            )
+            .map_err(|e| {
+                if e.sqlite_error_code() == Some(ErrorCode::ConstraintViolation) {
+                    MailError::Invalid("A contact already has this email address.".into())
+                } else {
+                    service("Save contact")(e)
+                }
+            })?;
+            tx.execute("DELETE FROM hidden_correspondents WHERE email=?", [&email])
+                .map_err(service("Save contact"))?;
+        }
         tx.commit().map_err(service("Save contact"))?;
         Ok(contact_id)
     }
@@ -200,7 +253,7 @@ impl Engine {
     pub fn remove_contact(&mut self, id: Uuid) -> Result<()> {
         let tx = self.db.transaction().map_err(service("Delete contact"))?;
         let key = id.to_string();
-        tx.execute("INSERT OR IGNORE INTO hidden_correspondents(email) SELECT email FROM contacts WHERE id=?", [&key]).map_err(service("Delete contact"))?;
+        tx.execute("INSERT OR IGNORE INTO hidden_correspondents(email) SELECT email FROM contact_addresses WHERE contact=?", [&key]).map_err(service("Delete contact"))?;
         tx.execute("DELETE FROM contacts WHERE id=?", [key])
             .map_err(service("Delete contact"))?;
         tx.commit().map_err(service("Delete contact"))
@@ -233,6 +286,110 @@ mod tests {
             )
             .unwrap();
         account
+    }
+
+    #[test]
+    fn contacts_without_email_should_keep_separate_rows_across_edits_and_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::open_at(dir.path()).unwrap();
+        let id = engine
+            .save_contact(None, "Lee", ContactCard::default())
+            .unwrap();
+        let phone = ContactCard {
+            phones: vec![mail_core::CardField::new("work", "123")],
+            ..Default::default()
+        };
+        let other = engine.save_contact(None, "", phone).unwrap();
+        drop(engine);
+        let mut engine = Engine::open_at(dir.path()).unwrap();
+        let people = engine.contact_directory().unwrap();
+        assert_eq!(people.len(), 2);
+        assert_ne!(people[0].key(), people[1].key());
+        assert!(people.suggest("Lee", None, &HashSet::new(), 0).is_empty());
+        engine
+            .save_contact(Some(id), "Lee", card("lee@example.org"))
+            .unwrap();
+        engine.remove_contact(other).unwrap();
+        assert_eq!(engine.contacts().unwrap()[0].email, "lee@example.org");
+    }
+
+    #[test]
+    fn every_address_should_be_suggested_once_and_removed_with_the_card() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::open_at(dir.path()).unwrap();
+        let a = account(&engine, "me@example.org");
+        let mut person = card("lee@home.example");
+        person
+            .emails
+            .push(mail_core::CardField::new("work", "LEE@work.example"));
+        let id = engine.save_contact(None, "Lee", person).unwrap();
+        engine
+            .index_messages(
+                a.id,
+                "INBOX",
+                &[Summary {
+                    id: "1".into(),
+                    from: "lee@work.example".into(),
+                    ..Default::default()
+                }],
+                false,
+            )
+            .unwrap();
+        let people = engine.contact_directory().unwrap();
+        assert_eq!(people.suggest("Lee", None, &HashSet::new(), 0).len(), 2);
+        let found = people.suggest("lee", None, &HashSet::from(["lee@home.example".into()]), 0);
+        assert_eq!(found[0].recipient(), "Lee <lee@work.example>");
+        assert!(
+            engine
+                .save_contact(None, "Other", card("lee@work.example"))
+                .is_err()
+        );
+        engine.remove_contact(id).unwrap();
+        assert!(engine.contacts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn upgrading_should_index_secondary_addresses_without_stealing_existing_primary_addresses() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open_at(dir.path()).unwrap();
+        engine.db.execute_batch("DROP TABLE contact_addresses; DROP TABLE contacts;
+          CREATE TABLE contacts(id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE UNIQUE, card TEXT);
+          PRAGMA user_version=6;").unwrap();
+        let mut old = card("lee@example.org");
+        old.emails
+            .push(mail_core::CardField::new("", "shared@example.org"));
+        old.emails
+            .push(mail_core::CardField::new("", "lee@work.example"));
+        engine
+            .db
+            .execute(
+                "INSERT INTO contacts VALUES(?, 'Lee','lee@example.org',?)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    serde_json::to_string(&old).unwrap()
+                ],
+            )
+            .unwrap();
+        engine
+            .db
+            .execute(
+                "INSERT INTO contacts VALUES(?, 'Team','shared@example.org',NULL)",
+                [Uuid::new_v4().to_string()],
+            )
+            .unwrap();
+        drop(engine);
+        let people = Engine::open_at(dir.path())
+            .unwrap()
+            .contact_directory()
+            .unwrap();
+        assert_eq!(
+            people.suggest("shared@", None, &HashSet::new(), 0)[0].name,
+            "Team"
+        );
+        assert_eq!(
+            people.suggest("lee@work", None, &HashSet::new(), 0)[0].card,
+            old
+        );
     }
 
     #[test]
@@ -478,7 +635,7 @@ mod tests {
         );
         assert!(
             engine
-                .save_contact(None, "No address", ContactCard::default())
+                .save_contact(None, " ", ContactCard::default())
                 .is_err()
         );
         let id = engine
@@ -584,7 +741,7 @@ mod tests {
         assert_eq!(alex.email, "alex@example.org");
         assert_eq!(alex.card.title, "Editor");
         assert!(alex.card.phones.is_empty(), "a removed phone stays removed");
-        assert!(alex.matches("studio") && alex.matches("alex@home"));
+        assert!(alex.matches("studio"));
         assert_eq!(alex.address_books, [apple.id]);
     }
 
@@ -706,7 +863,7 @@ mod tests {
         engine
             .db
             .execute_batch(
-                "DROP TABLE contacts; CREATE TABLE contacts(id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                "DROP TABLE contact_addresses; DROP TABLE contacts; CREATE TABLE contacts(id TEXT PRIMARY KEY, name TEXT NOT NULL,
                  email TEXT NOT NULL COLLATE NOCASE UNIQUE); PRAGMA user_version=5;",
             )
             .unwrap();

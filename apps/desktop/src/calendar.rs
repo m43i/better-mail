@@ -177,21 +177,7 @@ impl Calendar {
     }
     /// Hidden calendars stay out of view, as do appointments whose tags are all hidden.
     pub fn visible(&self, tags: &TagBook, source: Option<Uuid>, event: &Appointment) -> bool {
-        if self.preferences.hidden_sources.contains(&source)
-            || source.is_some_and(|id| {
-                !self
-                    .preferences
-                    .collection_visible(id, event.calendar_id.as_deref())
-            })
-            || !self.matches(event)
-        {
-            return false;
-        }
-        let on = tags.on(&TagTarget::appointment(source, &event.id));
-        on.is_empty()
-            || on
-                .iter()
-                .any(|t| !self.preferences.hidden_tags.contains(&t.id))
+        self.matches(event) && visible_in(&self.preferences, tags, source, event)
     }
     /// Whether the filter text appears in the appointment's title or place, ignoring case.
     pub fn matches(&self, event: &Appointment) -> bool {
@@ -406,3 +392,19 @@ impl State {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn visible_in(
+    preferences: &CalendarPreferences,
+    tags: &TagBook,
+    source: Option<Uuid>,
+    event: &Appointment,
+) -> bool {
+    if preferences.hidden_sources.contains(&source)
+        || source
+            .is_some_and(|id| !preferences.collection_visible(id, event.calendar_id.as_deref()))
+    {
+        return false;
+    }
+    let on = tags.on(&TagTarget::appointment(source, &event.id));
+    on.is_empty() || on.iter().any(|t| !preferences.hidden_tags.contains(&t.id))
+}

@@ -105,17 +105,13 @@ fn a_new_contact_should_start_with_one_empty_email_line() {
 }
 
 #[test]
-fn saving_a_contact_without_an_email_should_ask_for_one_in_the_app_language() {
+fn saving_a_contact_without_an_email_should_be_allowed() {
     let mut rt = contacts(1180.);
     press(&mut rt, "contact-edit");
     press(&mut rt, "contact-email-1-remove");
     press(&mut rt, "contact-email-0-remove");
     press(&mut rt, "contact-save");
-    assert_eq!(
-        rt.state.notice,
-        crate::i18n::Label::ContactEmailNeeded.get()
-    );
-    assert!(rt.state.busy.is_none(), "nothing is sent to the engine");
+    assert!(rt.state.notice.is_empty());
 }
 
 #[test]

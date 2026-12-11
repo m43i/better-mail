@@ -9,20 +9,41 @@ use rune::{Color, El, Icon, col, icon, row};
 
 glyph!(FILTERS, "M3 7h8m4 0h6M3 17h3m4 0h11 M11 4v6m-5 4v6");
 
+pub(crate) fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    if !matches!(event.key, rune::Key::Command('k' | 'f'))
+        || event.mods.shift
+        || event.mods.alt
+        || s.busy.is_some()
+        || s.pending_send.is_some()
+        || s.composer.confirm_close
+        || (super::select::modal_open()
+            && s.universal.session.is_none()
+            && s.settings.origin.is_none()
+            && !(s.screen == crate::state::Screen::Calendar
+                && s.calendar.detail.is_some()
+                && s.calendar.delete_prompt.is_none()))
+        || s.filters.open
+        || s.open_select.is_some()
+        || s.login.manual_open && s.screen == crate::state::Screen::Accounts
+    {
+        return false;
+    }
+    s.begin_search();
+    s.search.set_selection(0, s.search.text.len());
+    tx.focus("search", true);
+    true
+}
+
 pub(super) fn controls(s: &State, p: Palette) -> El {
-    let title = if s.unified && s.pile == mail_engine::threads::Pile::Inbox {
-        L::SearchInbox
-    } else if s.unified {
-        L::SearchMail
-    } else {
-        L::SearchFolder
-    };
-    // The edit node is one line high, centered inside a separate hit area. Native text and
-    // placeholder therefore share a baseline without relying on fixed-height input padding.
-    let input = edit_line(&s.search, NAV.lh(20.), 20., 0.)
+    use super::select::LightDismiss;
+    use crate::state::Screen;
+    let title = L::SearchEverywhere.get();
+    let open = s.universal.session.is_some();
+    let field = s.search_field();
+    let input = edit_line(field, NAV.lh(20.), 20., 0.)
         .key("search")
-        .label(title.get())
-        .placeholder(title.get(), p.muted)
+        .label(title)
+        .placeholder(title, p.muted)
         .px(0.)
         .grow(1.)
         .min_w(0.)
@@ -30,53 +51,75 @@ pub(super) fn controls(s: &State, p: Palette) -> El {
         .caret(p.ink, p.selected)
         .disabled(s.busy.is_some())
         .on_edit(|s: &mut State| &mut s.search)
+        .on_input_press(|s: &mut State, _, _| {
+            s.begin_search();
+            false
+        })
+        .on_input_change(|s: &mut State, tx| {
+            let scope = s
+                .universal
+                .session
+                .as_ref()
+                .and_then(|session| session.chosen_scope);
+            s.update_search(scope);
+            tx.scroll_to_y("universal-results", 0.);
+        })
+        .on_input_key(State::search_key)
         .on_submit(|s: &mut State, _| {
-            if s.busy.is_none() {
-                s.search();
+            if s.busy.is_none() && !s.search.text.trim().is_empty() {
+                let scope = s
+                    .universal
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.scope());
+                if scope.is_some() {
+                    s.search_in_view(scope);
+                }
             }
         });
+    let focus = |s: &mut State, tx: &mut rune::Tx| {
+        s.begin_search();
+        tx.focus("search", false);
+    };
     let mut bar = row()
         .key("mail-search-bar")
-        .h(38.)
+        .h(36.)
         .w_full()
-        .pl(18.)
+        .max_w(690.)
+        .pl(10.)
         .pr(3.)
-        .gap(2.)
+        .gap(8.)
         .center_y()
         .radius(8.)
         .fill(p.bg)
-        .border(1., p.line)
-        .on_background_press(|s: &mut State, tx: &mut rune::Tx| {
-            if s.busy.is_none() {
-                tx.focus("search", false);
-            }
-        })
-        .focus_within_ring(1., 0., p.accent)
+        .border(1., if open { p.accent } else { p.line })
+        .on_background_press(focus)
+        .child(icon(&SEARCH, 16.).color(p.muted))
         .child(input);
-    let submitted = !s.query.is_empty();
-    if submitted || !s.search.text.is_empty() {
+    if !field.text.is_empty() || (s.screen == Screen::Mail && !s.query.is_empty()) {
         bar = bar.child(glyph_button(
             p,
             "clear-mail-search",
             L::ClearSearch,
             &CLOSE,
             26.,
-            |s| s.submit_query(MailSearch::default()),
+            |s| {
+                s.dismiss_search();
+                match s.screen {
+                    Screen::Calendar => s.calendar.filter = Default::default(),
+                    Screen::Contacts => s.contacts.query = Default::default(),
+                    Screen::Mail if !s.query.is_empty() => s.submit_query(MailSearch::default()),
+                    _ => {}
+                }
+            },
         ));
     } else {
-        bar = bar.child(
-            press(
-                row()
-                    .size(26., 26.)
-                    .center()
-                    .child(icon(&SEARCH, 15.).color(p.faint)),
-                "focus-mail-search",
-                title.get(),
-                |_| {},
-            )
-            .on_press(|_: &mut State, tx: &mut rune::Tx| tx.focus("search", true))
-            .help(title.get()),
-        );
+        let hint = if cfg!(target_os = "macos") {
+            L::SearchShortcutMac
+        } else {
+            L::SearchShortcut
+        };
+        bar = bar.child(label(hint.get(), META, p.faint));
     }
     bar = bar.child(
         glyph_button(
@@ -94,19 +137,37 @@ pub(super) fn controls(s: &State, p: Palette) -> El {
             Color::TRANSPARENT
         }),
     );
-    let mut shell = col()
-        .key("mail-search-controls")
-        .w_full()
-        .gap(6.)
-        .child(bar);
     if s.filters.open {
-        shell = shell.child(panel(s, p));
-    } else if let Some(chips) = chips(s, p) {
-        shell = shell.child(chips);
+        super::select::float(
+            super::select::popover_card(
+                "toggle-mail-filters",
+                rune::Align::End,
+                410.,
+                p,
+                State::toggle_filters,
+            )
+            .label(L::MailFilters.get())
+            .child(panel(s, p)),
+        );
+        if let Some(picker) = date_overlay(s, p) {
+            super::select::float(picker);
+        }
     }
-    shell
+    if let Some(session) = &s.universal.session {
+        super::select::float(super::universal::panel(s, session, p));
+        bar = bar.light_dismiss(State::dismiss_search).label(title);
+    }
+    row()
+        .key("universal-search")
+        .w_full()
+        .h(48.)
+        .px(12.)
+        .center()
+        .fill(p.rail)
+        .border_sides([0., 0., 1., 0.], p.rule)
+        .child(bar)
 }
-pub(super) fn date_overlay(s: &State, p: Palette) -> Option<El> {
+fn date_overlay(s: &State, p: Palette) -> Option<El> {
     use crate::calendar::picker::PickerAction;
     let (field, picker) = s.filters.picker?;
     let (title, trigger) = match field {
@@ -248,7 +309,7 @@ fn panel(s: &State, p: Palette) -> El {
                 |s| s.pick_search_date(DateBound::Before),
             )),
         );
-    if s.unified && s.accounts.len() > 1 {
+    if (s.unified || s.screen != crate::state::Screen::Mail) && s.accounts.len() > 1 {
         let mut choices = row().w_full().flex_wrap().gap(4.).role("radiogroup");
         let choice = |name: &str, email: String, key: &str, tint: Option<rune::Color>| {
             let selected = f.account.eq_ignore_ascii_case(&email);
@@ -294,19 +355,18 @@ fn panel(s: &State, p: Palette) -> El {
     }
     col()
         .key("mail-filter-panel")
+        .shrink()
+        .min_h(0.)
         .gap(8.)
         .padding(10.)
         .w_full()
-        .radius(8.)
-        .border(1., p.line)
-        .fill(p.bg)
         .child(scroll(form).max_h(340.))
         .child(
             row()
                 .gap(6.)
                 .justify_end()
                 .child(button(p, "filters-cancel", L::Cancel, false, |s| {
-                    s.filters.open = false
+                    s.toggle_filters()
                 }))
                 .child(button(
                     p,
@@ -317,7 +377,7 @@ fn panel(s: &State, p: Palette) -> El {
                 )),
         )
 }
-fn chips(s: &State, p: Palette) -> Option<El> {
+pub(super) fn chips(s: &State, p: Palette) -> Option<El> {
     let q = &s.filters.applied;
     let mut values = Vec::new();
     for (enabled, key, name, kind) in [
@@ -421,10 +481,7 @@ mod tests {
                 "search padding {y} {h} {iy} {ih}"
             );
             let [rx, _, _, _] = rt.presented("context-rail").unwrap().0;
-            assert!(
-                x + w <= rx,
-                "search extends underneath the context rail at {width} points"
-            );
+            assert!(x + w <= width && rx < width);
             click(&mut rt, "toggle-mail-filters");
             assert!(rt.state.filters.open, "filter closed at {width}");
             click(&mut rt, "filter-unread");

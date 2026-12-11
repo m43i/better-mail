@@ -144,3 +144,21 @@ fn local_master_edits_and_deletes_apply_to_every_instance_and_legacy_rows_still_
     e.remove_appointment(id).unwrap();
     assert!(e.local_appointments(window).unwrap().is_empty());
 }
+
+#[test]
+fn searching_saved_appointments_should_find_a_series_once_by_its_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = series(all_day("2032-05-01", "2032-05-02"), Frequency::Weekly);
+    Engine::open_at(dir.path())
+        .unwrap()
+        .save_local_appointment(&record)
+        .unwrap();
+    let e = Engine::open_at(dir.path()).unwrap();
+    let mut matches = Vec::new();
+    e.search_saved_calendar(
+        &crate::universal::Query::new("marked copies"),
+        |_, source, event| matches.push((source, event)),
+    )
+    .unwrap();
+    assert_eq!(matches, [(None, record.event)]);
+}

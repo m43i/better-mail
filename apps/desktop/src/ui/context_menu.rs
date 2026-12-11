@@ -400,8 +400,6 @@ fn routes(s: &State, p: Palette, menu: &MessageMenu) -> El {
         .child(separator(p));
     for (screening, key, name) in [
         (Screening::Inbox, "route-inbox", L::Inbox),
-        (Screening::Feed, "route-feed", L::Feed),
-        (Screening::PaperTrail, "route-paper", L::PaperTrail),
         (Screening::Out, "route-out", L::ScreenOut),
     ] {
         let from = menu.sender.clone();

@@ -352,7 +352,7 @@ fn free_working_time_in_the_panel_blocks_focus_time_in_the_form() {
 fn the_filter_narrows_every_view_to_matching_titles_and_places() {
     let mut rt = runtime(1280., Period::Month);
     let all = rt.state.calendar.shown(&rt.state.tags.book);
-    let (x, y) = rt.find("calendar-filter").unwrap();
+    let (x, y) = rt.find("search").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     frame(&mut rt);
@@ -361,6 +361,8 @@ fn the_filter_narrows_every_view_to_matching_titles_and_places() {
         mods: Mods::default(),
     });
     frame(&mut rt);
+    click(&mut rt, "scope-calendar");
+    click(&mut rt, "search-in-view");
     assert_eq!(rt.state.calendar.filter.text, "studio");
     assert_eq!(
         rt.state.calendar.period,
@@ -369,7 +371,7 @@ fn the_filter_narrows_every_view_to_matching_titles_and_places() {
     );
     let some = rt.state.calendar.shown(&rt.state.tags.book);
     assert!(some > 0 && some < all, "{some} of {all}");
-    click(&mut rt, "clear-calendar-filter");
+    click(&mut rt, "clear-mail-search");
     assert_eq!(rt.state.calendar.shown(&rt.state.tags.book), all);
 }
 

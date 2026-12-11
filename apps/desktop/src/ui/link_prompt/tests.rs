@@ -185,18 +185,24 @@ fn the_complete_address_and_actions_fit_a_small_window_with_a_long_url() {
 
 #[test]
 fn an_email_link_in_a_received_newsletter_opens_an_editable_draft() {
-    let mut s = reader();
     let uri = "mailto:desk+tips@example.org?subject=News";
-    s.reader.document = ui::html_mail::Document::parse(
-        &format!(
-            r#"<table width="100%"><tr><td><a href="{uri}">Email the desk</a></td></tr></table>"#
-        ),
-        &mut s.reader_images,
-    );
-    let mut rt = runtime(s);
-    click(&mut rt, uri, false);
-    assert_eq!(rt.state.composer.to.text, "desk+tips@example.org");
-    assert_eq!(rt.state.composer.subject.text, "News");
-    assert!(rt.state.draft_window.is_some());
-    assert!(rt.take_url_requests().is_empty());
+    // A full-width text wrapper reads in the theme, while a fixed column uses litehtml.
+    for (width, designed) in [("100%", false), ("300", true)] {
+        let mut s = reader();
+        let raw = format!(
+            "Content-Type: text/html\r\n\r\n<table width='{width}'><tr><td><a href='{uri}'>Email the desk</a></td></tr></table>"
+        );
+        let letter = mail_core::Letter::parse(raw.as_bytes()).unwrap();
+        s.reader.document = letter
+            .html_for_layout()
+            .and_then(|html| ui::html_mail::Document::parse(html, &mut s.reader_images));
+        assert_eq!(s.reader.document.is_some(), designed);
+        s.selected.as_mut().unwrap().1 = letter;
+        let mut rt = runtime(s);
+        click(&mut rt, uri, false);
+        assert_eq!(rt.state.composer.to.text, "desk+tips@example.org");
+        assert_eq!(rt.state.composer.subject.text, "News");
+        assert!(rt.state.draft_window.is_some());
+        assert!(rt.take_url_requests().is_empty());
+    }
 }

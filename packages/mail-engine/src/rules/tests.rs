@@ -209,7 +209,7 @@ fn pending_body_rules_preserve_priority_and_attach_tags_only_once() {
     e.save_filing_rule(&first).unwrap();
     e.save_filing_rule(&FilingRule {
         subject: "ticket".into(),
-        destination: Destination::Feed,
+        destination: Destination::SetAside,
         ..Default::default()
     })
     .unwrap();
@@ -255,7 +255,7 @@ fn pending_body_rules_preserve_priority_and_attach_tags_only_once() {
         book.containing(&key(account, "INBOX", "draft"))
             .unwrap()
             .pile,
-        Pile::Feed
+        Pile::SetAside
     );
     let tags = e.tag_book().unwrap();
     assert!(tags.has(&target, teal) && tags.has(&target, blue));

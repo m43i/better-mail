@@ -21,10 +21,12 @@
   OAuth client of your own (see [Sign-in with Google and Microsoft](#sign-in-with-google-and-microsoft))
   unless your build carries one.
 - **Your mail, sorted by you.** Conversations are yours to title and group. **Reply later** and
-  **Set aside** hold what's waiting, **Feed** and **Paper Trail** keep newsletters and receipts out
-  of the inbox, and the **Screener** asks before a new sender reaches it. Tags and filing rules do
+  **Set aside** hold what's waiting. Use account folders for newsletters and receipts.
+  The **Screener** asks before a new sender reaches the inbox. Tags and filing rules do
   the rest, and **Power through new** steps through what's unread. Conversations, piles, screening,
   filing rules and tags stay on your computer and leave your server as it is.
+- **Search across views.** Press Ctrl+K or ⌘K to find saved mail, contacts, appointments, folders
+  and tags from any view. Choose a section to narrow results or use the sliders for detailed mail filters.
 - **Calendar and contacts.** Your accounts' calendars and address books next to your mail, with
   invitations you answer in place, appointments you create in the calendar you choose, and meeting
   links you join with one click.

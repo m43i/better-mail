@@ -11,10 +11,6 @@ pub enum Pile {
     SetAside,
     /// First mail from a sender awaiting a screening decision. Nothing is hidden on the server.
     Screener,
-    /// Newsletters and other reading routed away from the inbox.
-    Feed,
-    /// Receipts, confirmations and other transactional mail.
-    PaperTrail,
     /// Mail from senders the user screened out. It stays indexed and can be screened back in.
     ScreenedOut,
 }
@@ -25,8 +21,6 @@ impl Pile {
             Self::ReplyLater => "later",
             Self::SetAside => "aside",
             Self::Screener => "screener",
-            Self::Feed => "feed",
-            Self::PaperTrail => "paper",
             Self::ScreenedOut => "out",
         }
     }
@@ -36,8 +30,6 @@ impl Pile {
             "later" => Self::ReplyLater,
             "aside" => Self::SetAside,
             "screener" => Self::Screener,
-            "feed" => Self::Feed,
-            "paper" => Self::PaperTrail,
             "out" => Self::ScreenedOut,
             _ => Self::Inbox,
         }

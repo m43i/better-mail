@@ -30,8 +30,6 @@ pub fn pile_name(pile: Pile) -> L {
         Pile::ReplyLater => L::ReplyLater,
         Pile::SetAside => L::SetAside,
         Pile::Screener => L::Screener,
-        Pile::Feed => L::Feed,
-        Pile::PaperTrail => L::PaperTrail,
         Pile::ScreenedOut => L::ScreenedOut,
     }
 }
@@ -39,14 +37,6 @@ pub fn pile_name(pile: Pile) -> L {
 glyph!(
     SCREENER,
     "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z M9 12l2 2 4-4"
-);
-glyph!(
-    FEED,
-    "M4 5h13v14H6a2 2 0 0 1-2-2z M17 9h3v8a2 2 0 0 1-2 2 M7 9h7 M7 13h7 M7 16h4"
-);
-glyph!(
-    PAPER_TRAIL,
-    "M6 3h12v18l-3-2-3 2-3-2-3 2z M9 8h6 M9 12h6 M9 16h3"
 );
 glyph!(
     SCREENED_OUT,
@@ -59,8 +49,6 @@ pub fn pile_glyph(pile: Pile) -> &'static Icon {
         Pile::ReplyLater => &CLOCK,
         Pile::SetAside => &BOOKMARK,
         Pile::Screener => &SCREENER,
-        Pile::Feed => &FEED,
-        Pile::PaperTrail => &PAPER_TRAIL,
         Pile::ScreenedOut => &SCREENED_OUT,
     }
 }

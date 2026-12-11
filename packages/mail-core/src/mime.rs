@@ -135,6 +135,10 @@ pub struct Letter {
     /// Original decoded HTML alternative. The reader interprets only supported presentation markup.
     #[serde(default)]
     pub html: Option<String>,
+    /// The structured reader version that fully represents this HTML. Old cache entries
+    /// and letters that require CSS layout have no such guarantee.
+    #[serde(default)]
+    pub themed_html_version: u8,
     pub body: String,
     #[serde(default)]
     pub spans: Vec<crate::BodySpan>,
@@ -206,7 +210,25 @@ pub fn summary_from_headers(bytes: &[u8]) -> Result<Summary> {
         ..Default::default()
     })
 }
+// Bump when text extraction or the definition of a designed letter changes.
+const THEMED_HTML_VERSION: u8 = 1;
+
 impl Letter {
+    /// Reuse the formatted text from MIME parsing whenever it covers the whole message.
+    pub fn html_for_layout(&self) -> Option<&str> {
+        if self.themed_html_version == THEMED_HTML_VERSION {
+            None
+        } else {
+            self.html.as_deref()
+        }
+    }
+
+    /// Refresh the structured copy of an older HTML letter after classification.
+    pub fn set_themed_body(&mut self, body: crate::StructuredBody) {
+        (self.body, self.spans, self.blocks) = body;
+        self.themed_html_version = THEMED_HTML_VERSION;
+    }
+
     /// A single author mailbox, independent of the display name and reply destination.
     pub fn from_address(&self) -> Option<String> {
         let mut mailboxes = self.from.parse::<Mailboxes>().ok()?.into_iter();
@@ -250,8 +272,9 @@ impl Letter {
         let msg = MessageParser::default()
             .parse(raw)
             .ok_or_else(|| MailError::Invalid("Invalid MIME message.".into()))?;
-        let (body, spans, blocks) = crate::body::read(&msg);
+        let ((body, spans, blocks), themed) = crate::body::read(&msg);
         Ok(Self {
+            themed_html_version: if themed { THEMED_HTML_VERSION } else { 0 },
             html: msg.html_part(0).and_then(|part| match &part.body {
                 mail_parser::PartType::Html(html) => Some(html.to_string()),
                 _ => None,

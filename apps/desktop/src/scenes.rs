@@ -199,6 +199,34 @@ pub fn mailbox(s: &mut State) {
     }
 }
 
+/// A personal email inside a white, full-width table produced by a mail editor.
+pub fn themed_mail(s: &mut State) {
+    mailbox(s);
+    let Some((_, letter)) = &mut s.selected else {
+        return;
+    };
+    let raw = br##"From: Avery Chen <avery@example.org>
+To: Alex <alex@example.org>
+Subject: Field notes from the coast
+Content-Type: text/html; charset=utf-8
+
+<style>body { width:100%; background:#fff } table {border-collapse:collapse}</style>
+<table width="100%" border="0" bgcolor="white"><tr><td>
+<p>Hi Alex,</p>
+<p>The light along the seawall held. I think we have our <b>opening photograph</b> for the winter issue.</p>
+<p>Could you check the captions in the <a href="https://example.org/coast/proof">page proofs</a> before Thursday?</p>
+<p>Thanks,<br>Avery</p>
+<blockquote style="border-left:1px solid grey">Please send the final captions this week.</blockquote>
+</td></tr></table>"##;
+    if let Ok(parsed) = Letter::parse(raw) {
+        *letter = parsed;
+        s.reader_images = crate::ui::inline_media::ReaderImages::from_letter(letter);
+        s.reader.document = letter
+            .html_for_layout()
+            .and_then(|html| crate::ui::html_mail::Document::parse(html, &mut s.reader_images));
+    }
+}
+
 /// A styled multipart newsletter with an embedded proof and an optional hosted image.
 pub fn html_mail(s: &mut State) {
     mailbox(s);
@@ -216,6 +244,7 @@ pub fn html_mail(s: &mut State) {
         <a class="button" href="https://example.org/proofs">View page proofs</a>
         <p><img src="https://example.org/winter-cover.jpg" alt="Winter cover"></p></div></body></html>"##;
     letter.html = Some(template.to_string());
+    letter.themed_html_version = 0;
     s.reader.document = crate::ui::html_mail::Document::parse(template, &mut s.reader_images);
 }
 
@@ -547,7 +576,7 @@ pub(crate) fn letter(from: &str, subject: &str, body: &str) -> Option<Letter> {
     Letter::parse(raw.as_bytes()).ok()
 }
 
-/// A first-time sender awaiting a decision, with routed mail in Feed and Paper Trail.
+/// First-time senders awaiting a decision and a screened-out sender.
 pub fn screener(s: &mut State) {
     use mail_engine::threads::{Conversation, Member, MessageKey, Pile};
     mailbox(s);
@@ -572,18 +601,6 @@ pub fn screener(s: &mut State) {
             "48 hours only",
             "Save on everything this weekend.",
             Pile::ScreenedOut,
-        ),
-        (
-            "Field Notes <letters@fieldnotes.example>",
-            "Issue 112: Salt marshes",
-            "This month we follow the tide line.",
-            Pile::Feed,
-        ),
-        (
-            "Rail Tickets <tickets@rail.example>",
-            "Your booking confirmation",
-            "Booking reference K7Q2. Thursday 08:14 to Coastbridge.",
-            Pile::PaperTrail,
         ),
     ]
     .into_iter()

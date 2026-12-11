@@ -293,7 +293,7 @@ impl Engine {
         let mut people: BTreeMap<String, Contact> = BTreeMap::new();
         let mut saved = self
             .db
-            .prepare("SELECT id,name,email,card FROM contacts")
+            .prepare("SELECT id,name,coalesce(email,''),card FROM contacts LEFT JOIN contact_addresses ON contact=id")
             .map_err(db)?;
         let mut rows = saved.query([]).map_err(db)?;
         // Contacts saved with a card keep it as it is; older ones gain the address books'.
@@ -311,17 +311,17 @@ impl Engine {
                     ..Default::default()
                 },
             };
+            let id = Uuid::parse_str(&r.get::<_, String>(0).map_err(db)?)
+                .map_err(service("Contact ID"))?;
             let contact = Contact {
-                id: Some(
-                    Uuid::parse_str(&r.get::<_, String>(0).map_err(db)?)
-                        .map_err(service("Contact ID"))?,
-                ),
+                id: Some(id),
+                provider_key: email.is_empty().then(|| format!("local:{id}")),
                 name: r.get(1).map_err(db)?,
                 email,
                 card,
                 ..Default::default()
             };
-            people.insert(contact.email.to_ascii_lowercase(), contact);
+            people.insert(contact.key().to_ascii_lowercase(), contact);
         }
         for (account, contacts) in self.saved_address_books()? {
             for entry in contacts {

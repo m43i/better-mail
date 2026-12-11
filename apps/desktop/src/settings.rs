@@ -155,31 +155,44 @@ impl State {
     }
 
     pub fn save_signature(&mut self) {
-        self.persist_mail_settings(self.edited_preferences(), false);
+        self.persist_mail_settings(self.edited_preferences(), false, |_| {});
     }
 
     pub fn set_default_sender(&mut self, sender: Option<Uuid>) {
         self.open_select = None;
         let mut preferences = self.edited_preferences();
         preferences.default_sender = sender.map(|id| id.to_string());
-        self.persist_mail_settings(preferences, false);
+        self.persist_mail_settings(preferences, false, |_| {});
     }
 
     pub fn change_mail_preferences(&mut self, update: impl FnOnce(&mut MailPreferences)) {
         let mut prefs = self.edited_preferences();
         update(&mut prefs);
         self.open_select = None;
-        self.persist_mail_settings(prefs, false);
+        self.persist_mail_settings(prefs, false, |_| {});
     }
 
     pub fn close_settings(&mut self) {
         if self.busy.is_some() {
             return;
         }
-        self.persist_mail_settings(self.edited_preferences(), true);
+        self.after_settings(|_| {});
     }
 
-    fn persist_mail_settings(&mut self, preferences: MailPreferences, close: bool) {
+    pub fn after_settings(&mut self, next: impl FnOnce(&mut State) + Send + 'static) {
+        if self.settings.origin.is_none() {
+            next(self);
+        } else {
+            self.persist_mail_settings(self.edited_preferences(), true, next);
+        }
+    }
+
+    fn persist_mail_settings(
+        &mut self,
+        preferences: MailPreferences,
+        close: bool,
+        next: impl FnOnce(&mut State) + Send + 'static,
+    ) {
         let done = move |s: &mut Self, saved: MailPreferences| {
             if s.preferences.notify_new_mail != saved.notify_new_mail {
                 s.notifications.reset();
@@ -201,6 +214,7 @@ impl State {
                 s.theme_editor = None;
                 s.notice.clear();
             }
+            next(s);
         };
         if self.handle.is_none() || preferences == self.preferences {
             done(self, preferences);

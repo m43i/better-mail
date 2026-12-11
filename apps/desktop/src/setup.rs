@@ -48,6 +48,7 @@ impl State {
             match self.setup_address() {
                 Ok(address) => self.login.email = TextEdit::new(address.email()),
                 Err(label) => {
+                    self.login.manual_open = false;
                     self.notice = label.get().into();
                     return;
                 }

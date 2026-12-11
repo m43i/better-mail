@@ -81,8 +81,29 @@ pub fn popover(
     reveal: Option<String>,
     close: impl Fn(&mut State) + 'static,
 ) -> El {
+    popover_card(anchor, align, width, p, close).child(popover_scroll(anchor, content, reveal))
+}
+
+fn popover_scroll(anchor: &str, content: El, reveal: Option<String>) -> El {
     let scroller = format!("{anchor}-scroll");
     let list = scroller.clone();
+    scroll(col().key(scroller).w_full().child(content.w_full()))
+        .max_h(320.)
+        .on_mount(move |_: &mut State, tx: &mut Tx| {
+            if let Some(row) = &reveal {
+                tx.scroll_center_unless_visible_in_instant(list.clone(), row.clone());
+            }
+        })
+}
+
+/// A form can keep its actions pinned while only the fields scroll.
+pub fn popover_card(
+    anchor: &str,
+    align: Align,
+    width: f32,
+    p: Palette,
+    close: impl Fn(&mut State) + 'static,
+) -> El {
     col()
         .key(format!("{anchor}-list"))
         .items_stretch()
@@ -94,17 +115,6 @@ pub fn popover(
         .shadow(4., 15., Color::BLACK.alpha(0.25))
         .padding(4.)
         .hit()
-        .child(
-            scroll(col().key(scroller).w_full().child(content.w_full()))
-                .max_h(320.)
-                .shrink()
-                .min_h(0.),
-        )
-        .on_mount(move |_: &mut State, tx: &mut Tx| {
-            if let Some(row) = &reveal {
-                tx.scroll_center_unless_visible_in_instant(list.clone(), row.clone());
-            }
-        })
         .light_dismiss(close)
         .focus_return(anchor.to_string())
         .anchored_fit(anchor.to_string(), Side::Bottom, align, 4.)

@@ -17,11 +17,20 @@ fn rail_settings_opens_at_ninety_percent_and_returns_to_each_context() {
             assert!(width - (x + w) <= 16. && 760. - (y + h) <= 16.);
             press(&mut rt, "open-settings");
             let ([x, y, w, h], _) = rt.presented("settings-dialog").unwrap();
-            for (actual, expected) in [(x, width * 0.05), (y, 38.), (w, width * 0.9), (h, 684.)] {
+            for (actual, expected) in [
+                (x, width * 0.05),
+                (y, 48. + (760. - 48.) * 0.05),
+                (w, width * 0.9),
+                (h, (760. - 48.) * 0.9),
+            ] {
                 assert!(
                     (actual - expected).abs() < 2.,
                     "{actual} expected {expected}"
                 );
+            }
+            rt.update(|_, tx| tx.scroll_into_view("settings-add-account"));
+            for _ in 0..45 {
+                rt.frame(1. / 60.);
             }
             press(&mut rt, "settings-add-account");
             press(&mut rt, "setup-email");

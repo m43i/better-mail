@@ -8,8 +8,7 @@
 - **Conversation** is a private grouping of messages. Its display title, membership and filing state belong to this client.
 - **Reply later** holds conversations awaiting a reply. **Set aside** holds conversations kept for reference.
 - **Screener** holds conversations started by unfamiliar senders in an account that screens new senders. **Screened out** keeps mail from senders you declined. Neither changes the server.
-- **Feed** holds newsletters and other reading. **Paper Trail** holds receipts and confirmations.
-- **Sender decision** remembers whether a sender's new conversations go to the inbox, Feed, Paper Trail or Screened out.
+- **Sender decision** remembers whether a sender's new conversations go to the inbox or Screened out.
 - **Power through new** steps through the unread messages in the current All inboxes results, one message at a time.
 - **Local appointment** is an editable calendar event saved on the device. Provider appointments appear in the same calendar views. A **calendar collection** is one named calendar on a connected account.
 - **Tag** is a named color saved on this device that marks conversations and appointments. Provider labels, categories and calendars are separate and unchanged.
@@ -20,10 +19,11 @@
 - **Place map** is the street map of the place an appointment's location names, found on OpenStreetMap. A location that names no place, such as a room or a meeting link, stays text.
 
 - **Local index** is the saved summary of every message the client knows per folder. History downloads fill it, and an **imported folder** (its latest history scan complete) pages older mail from it.
+- **Universal search** is the shared search bar for contacts, mail, calendar appointments, folders and tags. A section limits results to one kind of item.
 - **Mail search** combines free text with account, address, subject, date, and message-state criteria.
-- **Filing rule** files a newly indexed inbox conversation into Reply Later, Set Aside, Feed or Paper Trail when its sender and subject match.
+- **Filing rule** can apply tags to a newly indexed inbox conversation or file it in Reply later or Set aside when its conditions match.
 - **Designed letter** is an HTML message with a visual design of its own (a stylesheet, layout tables, remote images, backgrounds or sizing). The reader draws it as authored; other HTML mail reads like plain text in the app's theme.
 - **Contact** is a saved entry in the local address book or a connected account’s address book. A **correspondent** is a recipient suggestion from indexed mail.
-- **Contact card** is what a contact's address book says besides the name: nickname, company, job title, birthday, note, and labelled lists of email addresses, phone numbers, postal addresses and websites. Each list **entry** has a label (home, work, mobile, other or the provider's own word).
+- **Contact card** is what a contact's address book says besides the name: nickname, company, job title, birthday, note, and labelled lists of email addresses, phone numbers, postal addresses and websites. Each list **entry** has a label (home, work, mobile, home fax, work fax, fax, other or the provider's own word).
 
 **Desktop calendar subscription** — a read-only calendar on this computer containing appointments from the calendars selected in Better Mail. The system calendar reads updates while Better Mail runs, including in the tray.

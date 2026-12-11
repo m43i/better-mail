@@ -421,12 +421,45 @@ fn hidden(node: ElementRef<'_>) -> bool {
         || declared(el.attr("style").unwrap_or_default(), "display").is_some_and(|v| v == "none")
 }
 
+/// Some mailers put the entire letter in one full-width cell. Leave the contents
+/// to the normal traversal. Any extra rows, columns, fixed dimensions or borders
+/// still need the authored layout.
+fn text_wrapper(table: ElementRef<'_>) -> bool {
+    fn only_child(parent: ElementRef<'_>) -> Option<ElementRef<'_>> {
+        let mut children = parent.child_elements();
+        let first = children.next()?;
+        children.next().is_none().then_some(first)
+    }
+    let Some(mut row) = only_child(table) else {
+        return false;
+    };
+    if row.value().name() == "tbody" {
+        let Some(child) = only_child(row) else {
+            return false;
+        };
+        row = child;
+    }
+    let Some(cell) = only_child(row) else {
+        return false;
+    };
+    row.value().name() == "tr"
+        && cell.value().name() == "td"
+        && [table, row, cell].iter().all(|node| {
+            let el = node.value();
+            el.attr("width")
+                .is_none_or(|v| matches!(v.trim(), "" | "100%" | "auto"))
+                && el.attr("height").is_none()
+                && el.attr("border").is_none_or(|v| v.trim() == "0")
+        })
+}
+
 fn designed(node: ElementRef<'_>) -> bool {
     let el = node.value();
     let style = el.attr("style").unwrap_or_default();
     match el.name() {
         "style" => return node.text().any(designed_stylesheet),
-        "table" | "center" | "button" => return true,
+        "table" if !text_wrapper(node) => return true,
+        "center" | "button" => return true,
         // Inline images belong to the text, and tracking pixels draw nothing.
         "img" => {
             let inline = el
@@ -441,21 +474,25 @@ fn designed(node: ElementRef<'_>) -> bool {
         return true;
     }
     // Quotes and rules are drawn by the reader itself, whatever their border and indent.
+    let filtered;
     let style = match el.name() {
-        "blockquote" | "hr" => style
-            .split(';')
-            .filter(|d| {
-                !["border", "padding", "margin"]
-                    .iter()
-                    .any(|p| d.trim_start().to_ascii_lowercase().starts_with(p))
-            })
-            .collect::<Vec<_>>()
-            .join(";"),
-        _ => style.to_owned(),
+        "blockquote" | "hr" => {
+            filtered = style
+                .split(';')
+                .filter(|d| {
+                    !["border", "padding", "margin"]
+                        .iter()
+                        .any(|p| d.trim_start().to_ascii_lowercase().starts_with(p))
+                })
+                .collect::<Vec<_>>()
+                .join(";");
+            filtered.as_str()
+        }
+        _ => style,
     };
     el.attr("bgcolor").is_some_and(|color| !plain_paper(color))
-        || el.attr("background").is_some()
-        || designed_declarations(&style, true)
+        || el.attr("background").is_some_and(|v| !v.trim().is_empty())
+        || (!style.is_empty() && designed_declarations(style, true))
 }
 
 /// Whether a stylesheet has a rule giving the page a layout or surface. Font definitions and
@@ -491,21 +528,51 @@ fn designed_declarations(css: &str, inline: bool) -> bool {
             return false;
         };
         let property = property.trim().to_ascii_lowercase();
-        let value = value.trim().trim_end_matches("!important").trim();
         let inline_only = matches!(property.as_str(), "visibility" | "white-space");
-        !((text_property(&property) && (inline || !inline_only))
-            || (inline && property == "display" && value.eq_ignore_ascii_case("none"))
-            || (matches!(property.as_str(), "background" | "background-color")
-                && plain_paper(value)))
+        if text_property(&property) && (inline || !inline_only) {
+            return false;
+        }
+        let value = value.trim().to_ascii_lowercase();
+        let value = value.trim_end_matches("!important").trim();
+        match property.as_str() {
+            "background" | "background-color" => !plain_paper(value),
+            "background-image" | "box-shadow" => value != "none",
+            "display" if inline && value == "none" => false,
+            "display" => !matches!(value, "block" | "inline"),
+            "width" | "max-width" => !matches!(value, "100%" | "auto" | "none"),
+            "height" => value != "auto",
+            "box-sizing" | "border-collapse" | "border-spacing" => false,
+            "border" | "border-width" | "outline" | "border-radius" => {
+                !matches!(value, "0" | "0px" | "0pt" | "none" | "0 none")
+            }
+            _ => true,
+        }
     })
 }
 
-/// A background that is the page itself: none, or the white that mail is written on.
+/// A background that is the page itself, including common CSS encodings of white.
 fn plain_paper(value: &str) -> bool {
-    let value = value.trim().to_ascii_lowercase().replace(' ', "");
+    let value = value.trim().to_ascii_lowercase();
+    let value = value.split_ascii_whitespace().collect::<String>();
     matches!(
         value.as_str(),
-        "none" | "transparent" | "white" | "window" | "#fff" | "#ffffff" | "rgb(255,255,255)"
+        "" | "none"
+            | "transparent"
+            | "white"
+            | "window"
+            | "#fff"
+            | "#ffffff"
+            | "#ffff"
+            | "#ffffffff"
+            | "rgb(255,255,255)"
+            | "rgba(255,255,255,1)"
+            | "rgba(0,0,0,0)"
+            | "rgba(255,255,255,0)"
+            | "rgb(100%,100%,100%)"
+            | "whitenone"
+            | "nonewhite"
+            | "#fffnone"
+            | "#ffffffnone"
     )
 }
 
@@ -630,16 +697,18 @@ pub fn html_text(html: &str) -> String {
     html_body(&Html::parse_fragment(html)).0.trim().to_owned()
 }
 
-pub(crate) fn read(message: &Message<'_>) -> (String, Vec<BodySpan>, Vec<BodyBlock>) {
+/// Return the structured body and whether it fully represents the HTML alternative.
+pub(crate) fn read(message: &Message<'_>) -> (StructuredBody, bool) {
     if let Some(PartType::Html(html)) = message.html_part(0).map(|p| &p.body) {
-        let body = html_body(&Html::parse_document(html));
+        let doc = Html::parse_document(html);
+        let body = html_body(&doc);
         if !body.2.is_empty()
             || !matches!(
                 message.text_part(0).map(|p| &p.body),
                 Some(PartType::Text(_))
             )
         {
-            return body;
+            return (body, !designed_html(&doc));
         }
     }
     let text = message.body_text(0).unwrap_or_default().into_owned();
@@ -654,7 +723,7 @@ pub(crate) fn read(message: &Message<'_>) -> (String, Vec<BodySpan>, Vec<BodyBlo
         })
         .collect();
     let blocks = plain_quotes(&text);
-    (text, spans, blocks)
+    ((text, spans, blocks), false)
 }
 
 /// Keep the persisted plain body unchanged. Display quoted lines without their wire prefixes.

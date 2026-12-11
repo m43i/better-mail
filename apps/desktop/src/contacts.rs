@@ -394,11 +394,12 @@ impl State {
             return;
         };
         let name = self.contacts.form.name.text.clone();
-        let card = self.contacts.form.card();
-        if card.emails.iter().all(|e| e.value.trim().is_empty()) {
-            self.notice = Label::ContactEmailNeeded.get().to_owned();
+        let card = self.contacts.form.card().trimmed();
+        if !card.identifiable(&name) {
+            self.notice = Label::ContactDetailsNeeded.get().to_owned();
             return;
         }
+        let first = card.emails.first().map(|e| e.value.clone());
         self.contacts.revision = self.contacts.revision.wrapping_add(1);
         self.contacts.loading = false;
         self.run(
@@ -407,11 +408,16 @@ impl State {
                 let id = e.save_contact(id, &name, card)?;
                 Ok((id, e.contact_directory()?))
             },
-            |s, (id, people)| {
+            move |s, (id, people)| {
                 let selected = people
                     .iter()
-                    .find(|c| c.id == Some(id))
-                    .map(|c| c.email.clone());
+                    .filter(|c| c.id == Some(id))
+                    .min_by_key(|c| {
+                        !first
+                            .as_ref()
+                            .is_some_and(|e| e.eq_ignore_ascii_case(&c.email))
+                    })
+                    .map(|c| c.key().to_owned());
                 s.contacts.people = people;
                 s.contacts.selected = selected;
                 s.refresh_contact_threads();

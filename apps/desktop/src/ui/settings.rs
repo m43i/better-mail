@@ -341,6 +341,7 @@ pub(super) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
         .label(L::Preferences.get())
         .hit()
         .light_dismiss(State::close_settings)
+        .modal_scope("window")
         .focus_return("open-settings")
         .child(body);
     super::switches_at_once(backdrop(0.38).hit().child(dialog))

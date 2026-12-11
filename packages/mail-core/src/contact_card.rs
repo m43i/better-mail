@@ -33,7 +33,9 @@ impl From<Stored> for CardField {
 
 impl CardField {
     /// The labels the app names in every language.
-    pub const LABELS: [&str; 4] = ["home", "work", "mobile", "other"];
+    pub const LABELS: [&str; 7] = [
+        "home", "work", "mobile", "workFax", "homeFax", "fax", "other",
+    ];
 
     pub fn new(label: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
@@ -54,6 +56,9 @@ impl CardField {
     /// any other word, such as a custom `After work` or `School, evenings`, stays as written.
     pub fn named(kind: &str, value: impl Into<String>) -> Self {
         let label = match kind.to_ascii_lowercase().as_str() {
+            "workfax" | "faxwork" => "workFax",
+            "homefax" | "faxhome" => "homeFax",
+            "fax" | "otherfax" => "fax",
             "mobile" | "workmobile" => "mobile",
             "home" => "home",
             "work" => "work",
@@ -85,9 +90,23 @@ impl CardList {
     }
 }
 
-/// The app's label for a provider's types: `home`, `work`, `mobile` or `other`, nothing for a
-/// type that only says what kind of value it is, or the provider's own word.
+/// Normalize provider types, keeping the distinction between fax and voice lines.
 fn label_of<'a>(types: impl IntoIterator<Item = &'a str>) -> String {
+    let types: Vec<_> = types.into_iter().collect();
+    let parts: Vec<_> = types.iter().flat_map(|t| words(t)).collect();
+    if parts.iter().any(|w| w == "fax") {
+        return if parts
+            .iter()
+            .any(|w| matches!(w.as_str(), "work" | "business" | "office" | "company"))
+        {
+            "workFax"
+        } else if parts.iter().any(|w| w == "home") {
+            "homeFax"
+        } else {
+            "fax"
+        }
+        .into();
+    }
     let mut custom = None;
     for word in types.into_iter().map(str::trim) {
         let lower = word.to_ascii_lowercase();
@@ -185,6 +204,15 @@ pub struct ContactCard {
 }
 
 impl ContactCard {
+    /// A trimmed local card needs enough information to identify it in the directory.
+    pub fn identifiable(&self, name: &str) -> bool {
+        !name.trim().is_empty()
+            || !self.organization.is_empty()
+            || !self.nickname.is_empty()
+            || !self.phones.is_empty()
+            || !self.emails.is_empty()
+    }
+
     pub fn list(&self, list: CardList) -> &Vec<CardField> {
         match list {
             CardList::Email => &self.emails,
@@ -275,6 +303,15 @@ impl ContactCard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_faxes_should_have_a_distinct_label_across_address_books() {
+        for kind in ["WORK,FAX", "FAX,WORK", "BusinessFax"] {
+            assert_eq!(CardField::typed(kind, "1").label, "workFax");
+        }
+        assert_eq!(CardField::named("workFax", "1").label, "workFax");
+        assert_eq!(CardField::typed("WORK,VOICE", "1").label, "work");
+    }
 
     #[test]
     fn provider_types_should_read_as_the_apps_labels_or_their_own_words() {
