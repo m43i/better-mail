@@ -138,8 +138,9 @@ fn names(location: &str, found: &Found) -> bool {
 
 /// Ways to ask for a location, most specific first: the whole text, then without its leading
 /// part ("Meeting room 2, Hauptstraße 5, Berlin" → "Hauptstraße 5, Berlin"). The shorter
-/// question is asked only while it still holds a house number or postcode, so a street address
-/// never falls back to the centre of its town.
+/// question is asked only while it still holds a house number (up to four digits, perhaps
+/// with a letter; a postcode is longer), so a street address never falls back to its town or
+/// postcode area.
 fn queries(location: &str) -> Vec<String> {
     let parts: Vec<&str> = location
         .split([',', ';', '\n'])
@@ -147,8 +148,12 @@ fn queries(location: &str) -> Vec<String> {
         .filter(|p| !p.is_empty())
         .collect();
     let mut asked = vec![parts.join(", ")];
-    let numbered = |part: &&str| part.chars().any(|c| c.is_ascii_digit());
-    if parts.len() >= 3 && parts[1..].iter().any(numbered) {
+    let house_number = |word: &String| {
+        let digits = word.chars().take_while(char::is_ascii_digit).count();
+        (1..=4).contains(&digits) && word.chars().skip(digits).all(char::is_alphabetic)
+    };
+    let street = |part: &&str| words(part).iter().any(house_number);
+    if parts.len() >= 3 && street(&parts[1]) {
         asked.push(parts[1..].join(", "));
     }
     asked
@@ -201,12 +206,19 @@ fn conference_details(location: &str) -> bool {
         ) && matches!(pair[1].as_str(), "id" | "code" | "nummer" | "number")
     });
     let digits = location.chars().filter(char::is_ascii_digit).count();
+    // Seven digits in one run of digits, spaces, dashes, dots, slashes or brackets are a phone
+    // number ("555-0123", "030 1234 567"); a house number and postcode are split by a comma
+    // or a name.
+    let dialled = location
+        .split(|c: char| !(c.is_ascii_digit() || " -./()".contains(c)))
+        .any(|run| run.chars().filter(char::is_ascii_digit).count() >= 7);
     let phone = location
         .split('+')
         .skip(1)
         .any(|rest| rest.trim_start().starts_with(|c: char| c.is_ascii_digit()));
     meeting_id
         || phone
+        || dialled
         || digits >= 10
         || words.iter().any(|w| CONFERENCE_WORDS.contains(&w.as_str()))
 }
@@ -397,6 +409,11 @@ mod tests {
             queries("Hauptstraße 5, Berlin, Germany"),
             ["Hauptstraße 5, Berlin, Germany"]
         );
+        assert_eq!(
+            queries("Hauptstraße 5, 10115 Berlin, Germany"),
+            ["Hauptstraße 5, 10115 Berlin, Germany"]
+        );
+        assert!(lookups("Hauptstraße 5, 10115 Berlin").len() == 1);
     }
 
     #[test]
@@ -429,6 +446,7 @@ mod tests {
             "Meeting ID 812 3456 7890",
             "Salle Paris, code d’accès 4821",
             "Room A, tel:555-0123",
+            "Room A, 555-0123",
         ] {
             assert!(lookups(location).is_empty(), "{location}");
         }

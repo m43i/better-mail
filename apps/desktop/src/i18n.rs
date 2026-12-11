@@ -498,7 +498,7 @@ catalog! {
     ShowPlaceMaps: "Show maps for places","Karten für Orte anzeigen","Afficher les cartes des lieux";
     PlaceMapsHint: "Looks up appointment places on OpenStreetMap and draws their maps from OpenFreeMap.","Sucht Terminorte bei OpenStreetMap und zeichnet ihre Karten mit OpenFreeMap.","Recherche les lieux des rendez-vous sur OpenStreetMap et dessine leurs cartes avec OpenFreeMap.";
     OpenMap: "Open in OpenStreetMap","In OpenStreetMap öffnen","Ouvrir dans OpenStreetMap";
-    MapCredit: "© OpenStreetMap","© OpenStreetMap","© OpenStreetMap";
+    MapCredit: "© OpenMapTiles © OpenStreetMap","© OpenMapTiles © OpenStreetMap","© OpenMapTiles © OpenStreetMap";
     Schedule: "Schedule","Zeitplan","Programme";
     DateSpan: "{start} to {end}","{start} bis {end}","du {start} au {end}";
     FilterEvents: "Filter appointments","Termine filtern","Filtrer les rendez-vous";

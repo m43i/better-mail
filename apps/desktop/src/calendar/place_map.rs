@@ -26,13 +26,14 @@ impl PlaceMaps {
         self.0.is_empty()
     }
 
-    /// Mark a location's map as loading, first forgetting every settled map once [`KEPT`] are
-    /// held; reopening one reads it back from the engine.
-    fn start(&mut self, key: (String, bool)) {
+    /// Record a location's map (loading or settled), forgetting every other settled map once
+    /// [`KEPT`] are held; reopening one reads it back from the engine.
+    fn keep(&mut self, key: (String, bool), shown: Shown) {
         if self.0.len() >= KEPT {
-            self.0.retain(|_, shown| matches!(shown, Shown::Loading));
+            self.0
+                .retain(|other, shown| other == &key || matches!(shown, Shown::Loading));
         }
-        self.0.insert(key, Shown::Loading);
+        self.0.insert(key, shown);
     }
 }
 
@@ -58,7 +59,7 @@ impl State {
         if !stale(self.calendar.maps.0.get(&key)) {
             return;
         }
-        self.calendar.maps.start(key.clone());
+        self.calendar.maps.keep(key.clone(), Shown::Loading);
         let language = crate::i18n::language_tag();
         std::thread::spawn(move || {
             // Ok(None): no place. An error, or a picture that won't decode: try again later.
@@ -88,7 +89,7 @@ impl State {
                     Ok(None) => Shown::Absent(Instant::now()),
                     Err(_) => Shown::Failed(Instant::now()),
                 };
-                s.calendar.maps.0.insert(key, shown);
+                s.calendar.maps.keep(key, shown);
             });
         });
     }
@@ -200,8 +201,20 @@ mod tests {
             maps.0
                 .insert((format!("Place {i}"), false), Shown::Absent(Instant::now()));
         }
-        maps.start(("New".into(), false));
+        maps.keep(("New".into(), false), Shown::Loading);
         assert_eq!(maps.0.len(), 2);
         assert!(maps.0.contains_key(&("Loading".into(), false)));
+    }
+
+    #[test]
+    fn maps_that_finish_together_should_still_stay_within_the_limit() {
+        let mut maps = PlaceMaps::default();
+        for i in 0..=KEPT {
+            maps.keep((format!("Place {i}"), false), Shown::Loading);
+        }
+        for i in 0..=KEPT {
+            maps.keep((format!("Place {i}"), false), Shown::Absent(Instant::now()));
+        }
+        assert!(maps.0.len() <= KEPT);
     }
 }

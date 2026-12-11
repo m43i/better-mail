@@ -80,8 +80,11 @@ impl Event {
             title: self.summary.unwrap_or_default(),
             location: self.location.unwrap_or_default(),
             meeting: video.or(self.hangout_link).or_else(|| {
-                // Descriptions are HTML: an anchor's `&amp;` is a plain `&` in the link.
-                let notes = self.description.unwrap_or_default().replace("&amp;", "&");
+                // Descriptions are HTML: an anchor's encoded `&` is a plain `&` in the link.
+                let mut notes = self.description.unwrap_or_default();
+                for entity in ["&amp;", "&#38;", "&#x26;", "&#X26;"] {
+                    notes = notes.replace(entity, "&");
+                }
                 find_meeting_link(&notes).map(|l| l.url)
             }),
             when: When::from_provider(&start, &end, all_day)?,
@@ -240,6 +243,13 @@ mod tests {
         assert_eq!(
             event(
                 r#","description":"<a href=\"https://example.zoom.us/j/42?from=calendar&amp;pwd=abc\">Join</a>""#
+            )
+            .as_deref(),
+            Some("https://example.zoom.us/j/42?from=calendar&pwd=abc")
+        );
+        assert_eq!(
+            event(
+                r#","description":"<a href=\"https://example.zoom.us/j/42?from=calendar&#38;pwd=abc\">Join</a>""#
             )
             .as_deref(),
             Some("https://example.zoom.us/j/42?from=calendar&pwd=abc")
