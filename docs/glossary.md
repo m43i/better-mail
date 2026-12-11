@@ -18,6 +18,7 @@
 - **Meeting link** is the web address an appointment is joined at (Google Meet, Zoom, Teams, Jitsi, BigBlueButton, Discord and others). It comes from the provider's conference data or is recognised in the location or invitation notes, and shows as a join button.
 - **Place map** is the street map of the place an appointment's location names, found on OpenStreetMap. A location that names no place, such as a room or a meeting link, stays text.
 
+- **Local index** is the saved summary of every message the client knows per folder. History downloads fill it, and an **imported folder** (its latest history scan complete) pages older mail from it.
 - **Mail search** combines free text with account, address, subject, date, and message-state criteria.
 - **Filing rule** files a newly indexed inbox conversation into Reply Later, Set Aside, Feed or Paper Trail when its sender and subject match.
 - **Designed letter** is an HTML message with a visual design of its own (a stylesheet, layout tables, remote images, backgrounds or sizing). The reader draws it as authored; other HTML mail reads like plain text in the app's theme.

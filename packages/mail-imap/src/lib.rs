@@ -12,6 +12,15 @@ pub struct Imap {
     session: Session<Connection>,
     profile: Profile,
     selected: Option<(String, u32)>,
+    extensions: Option<Extensions>,
+}
+
+/// Capabilities asked for once per session: every CAPABILITY is another server round trip.
+#[derive(Clone, Copy)]
+struct Extensions {
+    sort: bool,
+    moves: bool,
+    uidplus: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,8 +73,30 @@ impl Imap {
                 session,
                 profile: Profile::from_host(&server.host),
                 selected: None,
+                extensions: None,
             })
             .map_err(|(err, _)| service("IMAP login")(err))
+    }
+    /// Whether an idle session still answers, so it can be reused for the next request.
+    pub fn is_alive(&mut self) -> bool {
+        self.session.noop().is_ok()
+    }
+    fn extensions(&mut self) -> Result<Extensions> {
+        if let Some(extensions) = self.extensions {
+            return Ok(extensions);
+        }
+        let caps = self
+            .session
+            .capabilities()
+            .map_err(service("IMAP capabilities"))?;
+        let rev2 = caps.has_str("IMAP4REV2");
+        let extensions = Extensions {
+            sort: caps.has_str("SORT"),
+            moves: rev2 || caps.has_str("MOVE"),
+            uidplus: rev2 || caps.has_str("UIDPLUS"),
+        };
+        self.extensions = Some(extensions);
+        Ok(extensions)
     }
     fn select(&mut self, folder: &str) -> Result<u32> {
         self.selected = None;
@@ -80,12 +111,7 @@ impl Imap {
     }
     fn ordered_uids(&mut self, criteria: &str) -> Result<Vec<u32>> {
         use imap::extensions::sort::{SortCharset, SortCriterion};
-        if self
-            .session
-            .capabilities()
-            .map_err(service("IMAP capabilities"))?
-            .has_str("SORT")
-        {
+        if self.extensions()?.sort {
             return self
                 .session
                 .uid_sort(
@@ -122,6 +148,7 @@ impl Imap {
         criteria: &str,
         cursor: Option<&str>,
         require_attachments: bool,
+        known: &dyn Fn(&str) -> Option<mail_core::Summary>,
     ) -> Result<Page> {
         let validity = self.select(folder)?;
         let before = cursor.map(|id| uid_for(id, validity)).transpose()?;
@@ -141,12 +168,42 @@ impl Imap {
             return Ok(Page::default());
         };
         let next = (end < ids.len()).then(|| format!("{validity}:{last}"));
-        let set = uid_set(page);
-        let rows = self
-            .session
-            .uid_fetch(set, self.profile.summary_fields())
-            .map_err(service("IMAP headers"))?;
-        let mut messages = Self::summaries(&rows, validity)?;
+        // Headers and the snippet prefix are most of a listing's time. Saved messages ask
+        // for their flags alone.
+        let mut messages = std::collections::HashMap::new();
+        let mut saved = std::collections::HashMap::new();
+        let mut unknown = Vec::new();
+        for &uid in page {
+            match known(&format!("{validity}:{uid}")) {
+                Some(summary) => {
+                    saved.insert(uid, summary);
+                }
+                None => unknown.push(uid),
+            }
+        }
+        if !saved.is_empty() {
+            let uids: Vec<_> = saved.keys().copied().collect();
+            let rows = self
+                .session
+                .uid_fetch(uid_set(&uids), "(UID FLAGS)")
+                .map_err(service("IMAP flags"))?;
+            for row in rows.iter() {
+                if let Some(uid) = row.uid
+                    && let Some(mut item) = saved.remove(&uid)
+                {
+                    item.read = row.flags().contains(&Flag::Seen);
+                    item.starred = row.flags().contains(&Flag::Flagged);
+                    messages.insert(uid, item);
+                }
+            }
+        }
+        if !unknown.is_empty() {
+            let rows = self
+                .session
+                .uid_fetch(uid_set(&unknown), self.profile.summary_fields())
+                .map_err(service("IMAP headers"))?;
+            messages.extend(Self::summaries(&rows, validity)?);
+        }
         if require_attachments {
             for (&uid, item) in &mut messages {
                 if item.has_attachments.is_none() {
@@ -211,11 +268,7 @@ impl Imap {
             .ok_or_else(|| MailError::Invalid(format!("Server has no {fallback} folder.")))
     }
     fn require_uidplus(&mut self) -> Result<()> {
-        let caps = self
-            .session
-            .capabilities()
-            .map_err(service("IMAP capabilities"))?;
-        if caps.has_str("UIDPLUS") || caps.has_str("IMAP4REV2") {
+        if self.extensions()?.uidplus {
             Ok(())
         } else {
             Err(MailError::Invalid("This server does not support UIDPLUS for individual draft replacement or permanent deletion.".into()))
@@ -231,11 +284,8 @@ impl Imap {
             .map_err(service("IMAP sent copy"))
     }
     fn move_to(&mut self, uid: &str, destination: &str) -> Result<()> {
-        let caps = self
-            .session
-            .capabilities()
-            .map_err(service("IMAP capabilities"))?;
-        if caps.has_str("MOVE") || caps.has_str("IMAP4REV2") {
+        let extensions = self.extensions()?;
+        if extensions.moves {
             self.session
                 .uid_mv(uid, destination)
                 .map_err(service("IMAP move"))?;
@@ -246,7 +296,7 @@ impl Imap {
             self.session
                 .uid_store(uid, "+FLAGS.SILENT (\\Deleted)")
                 .map_err(service("IMAP flag copied message"))?;
-            if caps.has_str("UIDPLUS") {
+            if extensions.uidplus {
                 self.session
                     .uid_expunge(uid)
                     .map_err(service("IMAP expunge"))?;
@@ -427,6 +477,14 @@ impl Mailbox for Imap {
             cursor,
         )
     }
+    fn list_known(
+        &mut self,
+        folder: &str,
+        cursor: Option<&str>,
+        known: &dyn Fn(&str) -> Option<mail_core::Summary>,
+    ) -> Result<Page> {
+        self.candidates(folder, "UNDELETED", cursor, false, known)
+    }
     // Scan sequence ranges from newest to oldest without sorting the entire mailbox
     // for every page. Expunges can repeat rows, but never skip a surviving older row.
     fn history_page(
@@ -522,7 +580,13 @@ impl Mailbox for Imap {
         if let Some(d) = search.before.and_then(|d| d.succ_opt()) {
             terms.push(format!("BEFORE {}", d.format("%d-%b-%Y")));
         }
-        let mut page = self.candidates(folder, &terms.join(" "), cursor, search.attachments)?;
+        let mut page = self.candidates(
+            folder,
+            &terms.join(" "),
+            cursor,
+            search.attachments,
+            &|_| None,
+        )?;
         page.messages.retain(|m| search.matches_headers(m, ""));
         Ok(page)
     }

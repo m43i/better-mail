@@ -8,6 +8,7 @@ mod calendar;
 pub mod history;
 mod local_calendar;
 mod search;
+mod sessions;
 mod snippets;
 pub use calendar::{has_calendar, writable_calendar};
 pub use local_calendar::{
@@ -194,6 +195,11 @@ impl Engine {
     }
     pub fn mailbox(&mut self, id: Uuid) -> Result<Box<dyn Mailbox>> {
         let account = self.account(id)?;
+        if matches!(account.provider, Provider::Imap { .. })
+            && let Some(session) = sessions::checkout(id)
+        {
+            return Ok(Box::new(session));
+        }
         match (&account.provider, self.credentials(&account)?) {
             (
                 Provider::Imap {
@@ -202,7 +208,10 @@ impl Engine {
                 Credentials::Passwords {
                     incoming: password, ..
                 },
-            ) => Ok(Box::new(Imap::connect(incoming, username, &password)?)),
+            ) => Ok(Box::new(sessions::Session::new(
+                id,
+                Imap::connect(incoming, username, &password)?,
+            ))),
             (Provider::ExchangeServer { endpoint, username }, Credentials::Ews(p)) => Ok(Box::new(
                 ExchangeServer::new(endpoint, username.clone(), p)?,
             )),

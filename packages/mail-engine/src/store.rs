@@ -218,7 +218,9 @@ impl Engine {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
             Err(e) => return Err(service("System keyring")(e)),
         }
-        tx.commit().map_err(service("Account store"))
+        tx.commit().map_err(service("Account store"))?;
+        crate::sessions::forget(id);
+        Ok(())
     }
     pub fn drafts(&self, account: Uuid) -> Result<Vec<(Uuid, String)>> {
         let mut stmt = self

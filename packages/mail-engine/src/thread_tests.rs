@@ -372,3 +372,64 @@ fn the_store_uses_write_ahead_logging_so_history_downloads_never_block_reads() {
             .unwrap();
     assert_eq!(mode, "wal");
 }
+fn imported_inbox(e: &mut Engine, account: Uuid, done: bool) {
+    let folder = mail_core::Folder {
+        id: "INBOX".into(),
+        name: "Inbox".into(),
+        inbox: true,
+        role: mail_core::FolderRole::Inbox,
+    };
+    e.discover_history(account, &[folder]).unwrap();
+    e.db.execute("UPDATE history_folders SET anchor='head',done=?", [done])
+        .unwrap();
+    let items: Vec<_> = (0..45)
+        .map(|n| Summary {
+            received_at_ms: Some(n),
+            ..item(&n.to_string(), &n.to_string(), None)
+        })
+        .collect();
+    e.index_messages(account, "INBOX", &items, false).unwrap();
+}
+#[test]
+fn an_imported_folder_should_page_older_mail_from_its_local_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = account(&e, "demo@example.org").id;
+    imported_inbox(&mut e, account, true);
+    let page = e
+        .messages(account, "INBOX", "", Some("offline-search:40"))
+        .unwrap();
+    let ids: Vec<_> = page.value.messages.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["4", "3", "2", "1", "0"]);
+    assert_eq!(page.warning, None);
+}
+#[test]
+fn a_folder_whose_scan_is_catching_up_should_mark_local_pages_as_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = account(&e, "demo@example.org").id;
+    imported_inbox(&mut e, account, false);
+    let page = e
+        .messages(account, "INBOX", "", Some("offline-search:40"))
+        .unwrap();
+    assert!(page.warning.is_some());
+}
+#[test]
+fn a_special_folder_resolved_once_should_be_known_without_the_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = account(&e, "demo@example.org").id;
+    let role = mail_core::SpecialFolder::Sent;
+    assert_eq!(e.saved_special_folder(account, role).unwrap(), None);
+    let key = crate::cache::Key {
+        kind: "special",
+        folder: "",
+        resource: role.exchange_name(),
+    };
+    e.cache_store(&account.to_string(), &key, &"Sent Messages")
+        .unwrap();
+    assert_eq!(
+        e.saved_special_folder(account, role).unwrap().as_deref(),
+        Some("Sent Messages")
+    );
+}

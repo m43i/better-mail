@@ -61,6 +61,7 @@ impl State {
             group.loading = Some(request);
             let handle = handle.clone();
             let known = more.then(|| group.folder.clone());
+            let show_saved = !more && group.page.messages.is_empty();
             let query = self.query.clone();
             std::thread::spawn(move || {
                 let result = (|| -> Result<_> {
@@ -75,6 +76,25 @@ impl State {
                                 .filter(|g| g.loading == Some(request))
                             {
                                 g.drafts = drafts;
+                            }
+                        });
+                    }
+                    // Saved mail shows at once; the provider refresh then replaces it.
+                    if show_saved
+                        && let Ok(Some(folder)) = e.saved_special_folder(id, role)
+                        && let Ok(Some(mut page)) = e.saved_page(id, &folder, &query)
+                    {
+                        if role == SpecialFolder::Drafts {
+                            let known = e.known_draft_messages(id, &folder)?;
+                            page.messages.retain(|m| !known.contains(&m.id));
+                        }
+                        handle.update(move |s, _| {
+                            if let Some(g) = s.collection.accounts.get_mut(&id).filter(|g| {
+                                g.loading == Some(request) && g.page.messages.is_empty()
+                            }) {
+                                g.folder = folder;
+                                g.page = page;
+                                s.reload_book();
                             }
                         });
                     }

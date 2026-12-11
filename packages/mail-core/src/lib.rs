@@ -244,6 +244,17 @@ pub trait Mailbox {
     fn discard_draft(&mut self, folder: &str, draft: &RemoteDraft) -> Result<()>;
     fn folders(&mut self) -> Result<Vec<Folder>>;
     fn list(&mut self, folder: &str, query: &str, cursor: Option<&str>) -> Result<Page>;
+    /// A plain listing that may reuse summaries the caller already stores. A provider that can
+    /// ask for flags alone returns `known(id)` with its current read and starred state and
+    /// downloads headers only for unknown messages.
+    fn list_known(
+        &mut self,
+        folder: &str,
+        cursor: Option<&str>,
+        _known: &dyn Fn(&str) -> Option<Summary>,
+    ) -> Result<Page> {
+        self.list(folder, "", cursor)
+    }
     /// One page of the offline import. Its cursor is private to this operation.
     fn history_page(
         &mut self,
