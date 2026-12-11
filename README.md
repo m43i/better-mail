@@ -17,11 +17,14 @@
 
 - **Every account at once.** IMAP and SMTP, Gmail, Microsoft 365 and Outlook.com, Exchange Server,
   iCloud and Fastmail in one window. Start with an address; Better Mail finds the servers and the
-  sign-in. **All inboxes** shows every account newest first.
+  sign-in. **All inboxes** shows every account newest first. Google and Microsoft sign-in use an
+  OAuth client of your own (see [Sign-in with Google and Microsoft](#sign-in-with-google-and-microsoft))
+  unless your build carries one.
 - **Your mail, sorted by you.** Conversations are yours to title and group. **Reply later** and
   **Set aside** hold what's waiting, **Feed** and **Paper Trail** keep newsletters and receipts out
-  of the inbox, and the **Screener** asks before a new sender reaches it. Tags, filing rules and
-  **Power through new** do the rest. None of it changes your server.
+  of the inbox, and the **Screener** asks before a new sender reaches it. Tags and filing rules do
+  the rest, and **Power through new** steps through what's unread. Conversations, piles, screening,
+  filing rules and tags stay on your computer and leave your server as it is.
 - **Calendar and contacts.** Your accounts' calendars and address books next to your mail, with
   invitations you answer in place, appointments you create in the calendar you choose, and meeting
   links you join with one click.
@@ -35,12 +38,15 @@
 
 ## Install
 
+> [!NOTE]
+> Better Mail has no published release yet. Until the first one, build it from source as described
+> under [Develop](#develop); the commands below work from then on.
+
 Everything comes from the latest release on
 [Releases](https://github.com/m43i/better-mail/releases/latest). On macOS and Windows, download the
 disk image or the installer below. On Linux, copy the line for your system into a terminal, or
 download the files by hand. Linux packages come for x86_64 and ARM (aarch64); the commands pick the
-right one. They need glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40, openSUSE Tumbleweed or
-later.
+right one. They need glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40 or later.
 
 ### Linux
 
@@ -56,12 +62,6 @@ curl -fLo /tmp/better-mail.deb "https://github.com/m43i/better-mail/releases/lat
 sudo dnf install -y "https://github.com/m43i/better-mail/releases/latest/download/better-mail-linux-$(uname -m).rpm"
 ```
 
-**openSUSE**
-
-```sh
-sudo zypper install -y --allow-unsigned-rpm "https://github.com/m43i/better-mail/releases/latest/download/better-mail-linux-$(uname -m).rpm"
-```
-
 **Arch Linux, Manjaro, EndeavourOS**
 
 ```sh
@@ -74,7 +74,7 @@ Or build the package yourself from the release's `PKGBUILD`:
 mkdir -p ~/.cache/better-mail && cd ~/.cache/better-mail && curl -fLO https://github.com/m43i/better-mail/releases/latest/download/PKGBUILD && makepkg -si
 ```
 
-**Any other distribution: AppImage**
+**openSUSE and any other distribution: AppImage**
 
 ```sh
 mkdir -p ~/.local/bin && curl -fLo ~/.local/bin/better-mail "https://github.com/m43i/better-mail/releases/latest/download/better-mail-linux-$(uname -m).AppImage" && chmod +x ~/.local/bin/better-mail && ~/.local/bin/better-mail
@@ -125,7 +125,7 @@ sudo apt install build-essential pkg-config libcurl4-openssl-dev libssl-dev libd
 ```sh
 bun install
 bun run dev:desktop    # run the desktop app (dev is an alias)
-bun run test           # all tests
+bun run test           # Rust workspace tests
 bun run lint           # clippy, formatting and the third-party list
 bun run format         # rustfmt
 bun run build          # debug build; build:release for release
@@ -144,10 +144,19 @@ apps/desktop            the desktop app (Rust, Rune UI)
 packages/mail-core      the protocol-neutral model: letters, mailboxes, outboxes, calendars
 packages/mail-engine    routing to providers, the SQLite cache, search, filing and tags
 packages/mail-imap …    providers: IMAP, SMTP, Gmail, Exchange, CalDAV, OAuth, discovery
+packages/mail-maps      the maps of appointment places
 packages/litehtml       the vendored HTML renderer for designed letters
 packaging/              icons, desktop entry and the per-platform packaging
 scripts/                Bun and Python scripts
 ```
+
+### Sign-in with Google and Microsoft
+
+Gmail and Microsoft 365 sign in through OAuth, which needs a client registered with Google or
+Microsoft. A build made with `BETTER_MAIL_GOOGLE_CLIENT_ID` and `BETTER_MAIL_GOOGLE_CLIENT_SECRET`
+(a Google desktop client) or `BETTER_MAIL_MICROSOFT_CLIENT_ID` (a Microsoft Entra application) in
+its environment carries them; the same variables at runtime override them. Without one, the
+sign-in step asks for your own client ID (and, for Google, its secret).
 
 ### Releasing
 
@@ -172,10 +181,18 @@ listed in `.github/workflows/release.yml`.
 ### Privacy
 
 Better Mail has no telemetry and collects nothing for the project. It connects only to what you
-choose: the mail, calendar and contact servers of your accounts (and the sign-in servers they point
-it to), images in letters you allow, the map of an appointment's place when you open it, and links
-you open. Your passwords and sign-in tokens stay in your system's keychain; your mail, its index and
-your conversations, piles and tags stay on your computer.
+choose:
+
+- the mail, calendar and contact servers of your accounts, and the sign-in servers they point it to;
+- while setting up an account whose provider it doesn't recognize, Thunderbird's autoconfiguration
+  service and your domain's own servers, which learn the address's domain;
+- with maps shown (on by default; the calendar's options turn them off), OpenStreetMap's Nominatim, which
+  learns an appointment's location when you open its details, and OpenFreeMap for the map tiles;
+- images in letters you allow, and links you open.
+
+Your mail, its index and your conversations, piles and tags stay on your computer. Passwords and
+sign-in tokens are encrypted in its local database, with each account's key in your system's
+keychain.
 
 ## Third-party software
 

@@ -252,25 +252,26 @@ fn mx(domain: &str) -> Option<Vec<String>> {
             .await
             .ok()
     })?;
-    let exchanges: Vec<_> = response
-        .answers()
-        .iter()
-        .filter_map(|record| match &record.data {
-            RData::MX(mx) => Some(mx),
-            _ => None,
-        })
-        .collect();
-    let best = exchanges.iter().map(|mx| mx.preference).min()?;
+    preferred(
+        response
+            .answers()
+            .iter()
+            .filter_map(|record| match &record.data {
+                RData::MX(mx) => Some((mx.preference, mx.exchange.to_utf8())),
+                _ => None,
+            }),
+    )
+}
+
+/// The hosts of the most preferred (lowest-numbered) mail exchanges, without the root dot.
+fn preferred(exchanges: impl Iterator<Item = (u16, String)>) -> Option<Vec<String>> {
+    let exchanges: Vec<_> = exchanges.collect();
+    let best = exchanges.iter().map(|(preference, _)| *preference).min()?;
     Some(
         exchanges
-            .iter()
-            .filter(|mx| mx.preference == best)
-            .map(|mx| {
-                mx.exchange
-                    .to_utf8()
-                    .trim_end_matches('.')
-                    .to_ascii_lowercase()
-            })
+            .into_iter()
+            .filter(|(preference, _)| *preference == best)
+            .map(|(_, host)| host.trim_end_matches('.').to_ascii_lowercase())
             .collect(),
     )
 }
@@ -280,9 +281,20 @@ mod tests {
     use super::*;
     #[test]
     #[ignore = "queries the system's DNS resolver"]
-    fn a_domain_should_resolve_its_preferred_mail_exchanges() {
-        let hosts = mx("gmail.com").unwrap_or_default();
-        assert_eq!(hosts, ["gmail-smtp-in.l.google.com"]);
+    fn a_domain_should_resolve_its_mail_exchanges() {
+        assert!(mx("gmail.com").is_some_and(|hosts| !hosts.is_empty()));
+    }
+    #[test]
+    fn every_equally_preferred_mail_exchange_should_be_kept_and_backups_left_out() {
+        let records = [
+            (20, "Backup.Example.org.".to_string()),
+            (10, "MX1.example.org.".to_string()),
+            (10, "mx2.example.org.".to_string()),
+        ];
+        assert_eq!(
+            preferred(records.into_iter()),
+            Some(vec!["mx1.example.org".into(), "mx2.example.org".into()])
+        );
     }
     #[test]
     fn icloud_uses_distinct_usernames_and_the_same_password_workflow() {
