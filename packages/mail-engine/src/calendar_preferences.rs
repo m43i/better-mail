@@ -2,7 +2,7 @@ use crate::Engine;
 use mail_core::{Result, Uuid, service};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum WeekStart {
@@ -20,6 +20,7 @@ pub struct CalendarPreferences {
     pub show_weekends: bool,
     pub full_day: bool,
     pub hidden_sources: BTreeSet<Option<Uuid>>,
+    pub hidden_collections: BTreeMap<Uuid, BTreeSet<String>>,
     /// Appointments whose tags are all hidden stay out of view. Untagged appointments always show.
     pub hidden_tags: BTreeSet<Uuid>,
 }
@@ -32,7 +33,27 @@ impl Default for CalendarPreferences {
             show_weekends: true,
             full_day: false,
             hidden_sources: BTreeSet::new(),
+            hidden_collections: BTreeMap::new(),
             hidden_tags: BTreeSet::new(),
+        }
+    }
+}
+
+impl CalendarPreferences {
+    pub fn collection_visible(&self, account: Uuid, collection: Option<&str>) -> bool {
+        !collection.is_some_and(|id| {
+            self.hidden_collections
+                .get(&account)
+                .is_some_and(|ids| ids.contains(id))
+        })
+    }
+
+    pub fn toggle_collection(&mut self, account: Uuid, collection: &str) {
+        let hidden = self.hidden_collections.entry(account).or_default();
+        if !hidden.remove(collection) {
+            hidden.insert(collection.to_owned());
+        } else if hidden.is_empty() {
+            self.hidden_collections.remove(&account);
         }
     }
 }
@@ -79,6 +100,7 @@ mod tests {
             show_weekends: false,
             full_day: true,
             hidden_sources: [None, Some(Uuid::new_v4())].into_iter().collect(),
+            hidden_collections: [(Uuid::new_v4(), BTreeSet::from(["work".into()]))].into(),
             hidden_tags: [Uuid::new_v4()].into_iter().collect(),
         };
         db.set_calendar_preferences(&prefs).unwrap();

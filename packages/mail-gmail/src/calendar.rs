@@ -3,18 +3,24 @@ use mail_http::{Api, execute};
 use reqwest::Method;
 use serde::Deserialize;
 
-pub struct GoogleCalendar(Api);
+pub struct GoogleCalendar(Api, bool);
 impl GoogleCalendar {
     pub fn new(token: String) -> Result<Self> {
-        Ok(Self(Api::new(
-            "https://www.googleapis.com/calendar/v3/",
-            token,
-        )?))
+        Ok(Self(
+            Api::new("https://www.googleapis.com/calendar/v3/", token)?,
+            false,
+        ))
+    }
+
+    pub fn with_calendar_list(mut self, enabled: bool) -> Self {
+        self.1 = enabled;
+        self
     }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Events {
+    #[serde(default)]
     items: Vec<Event>,
     next_page_token: Option<String>,
 }
@@ -46,6 +52,7 @@ impl Event {
             return Ok(None);
         };
         Ok(Some(Appointment {
+            calendar_id: None,
             id: self.id,
             title: self.summary.unwrap_or_default(),
             location: self.location.unwrap_or_default(),
@@ -53,15 +60,54 @@ impl Event {
         }))
     }
 }
-impl CalendarSource for GoogleCalendar {
-    fn appointments(&self, range: DateRange) -> Result<Vec<Appointment>> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CalendarList {
+    #[serde(default)]
+    items: Vec<ListedCalendar>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ListedCalendar {
+    id: String,
+    summary: Option<String>,
+    summary_override: Option<String>,
+    background_color: Option<String>,
+    primary: Option<bool>,
+    access_role: Option<String>,
+}
+
+impl GoogleCalendar {
+    fn listed_calendars(&self) -> Result<Vec<ListedCalendar>> {
+        let mut token = None;
+        let mut calendars = Vec::new();
+        loop {
+            let mut req = self
+                .0
+                .request(Method::GET, &["users", "me", "calendarList"])?
+                .query(&[("minAccessRole", "reader"), ("maxResults", "250")]);
+            if let Some(t) = token {
+                req = req.query(&[("pageToken", t)]);
+            }
+            let page: CalendarList = execute(req)?.json().map_err(service("Google calendars"))?;
+            calendars.extend(page.items);
+            token = page.next_page_token;
+            if token.is_none() {
+                return Ok(calendars);
+            }
+        }
+    }
+
+    fn calendar_events(&self, id: &str, range: DateRange) -> Result<Vec<Appointment>> {
         let (from, to) = range.bounds()?;
         let mut token = None;
         let mut result = Vec::new();
         loop {
             let mut req = self
                 .0
-                .request(Method::GET, &["calendars", "primary", "events"])?
+                .request(Method::GET, &["calendars", id, "events"])?
                 .query(&[
                     ("timeMin", &*from),
                     ("timeMax", &*to),
@@ -87,10 +133,93 @@ impl CalendarSource for GoogleCalendar {
     }
 }
 
+impl CalendarSource for GoogleCalendar {
+    fn appointments(&self, range: DateRange) -> Result<Vec<Appointment>> {
+        self.calendar_events("primary", range)
+    }
+
+    fn agenda(&self, range: DateRange) -> Result<CalendarAgenda> {
+        if !self.1 {
+            return Ok(CalendarAgenda {
+                events: self.appointments(range)?,
+                ..Default::default()
+            });
+        }
+        let mut agenda = CalendarAgenda::default();
+        for calendar in self.listed_calendars()? {
+            let events = self.calendar_events(&calendar.id, range).map(|mut events| {
+                if calendar.primary != Some(true) {
+                    for event in &mut events {
+                        // Only the primary collection used to be visible. Keep its saved tags.
+                        event.id = format!("{}|{}", event.id, calendar.id);
+                    }
+                }
+                events
+            });
+            let writable = matches!(
+                calendar.access_role.as_deref(),
+                Some("owner" | "writer" | "writerWithoutPrivateAccess")
+            );
+            agenda.add_collection(
+                CalendarCollection {
+                    id: calendar.id,
+                    name: calendar
+                        .summary_override
+                        .or(calendar.summary)
+                        .unwrap_or_default(),
+                    color: calendar.background_color,
+                    writable,
+                },
+                events,
+            );
+        }
+        Ok(agenda)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use mockito::Matcher;
+    #[test]
+    fn synced_calendars_should_keep_empty_collections_and_scope_duplicate_event_ids() {
+        let mut server = mockito::Server::new();
+        let _calendars = server.mock("GET", "/users/me/calendarList").match_query(Matcher::Any)
+            .with_body(r##"{"items":[{"id":"personal","summary":"Personal","primary":true,"backgroundColor":"#97cf88"},{"id":"work","summary":"Work","summaryOverride":"Studio"},{"id":"empty","summary":"Travel"}]}"##).create();
+        let appointment = r#"{"items":[{"id":"item","summary":"Review","start":{"date":"2026-04-01"},"end":{"date":"2026-04-02"}}]}"#;
+        for path in ["/calendars/personal/events", "/calendars/work/events"] {
+            server
+                .mock("GET", path)
+                .match_query(Matcher::Any)
+                .with_body(appointment)
+                .create();
+        }
+        let _empty = server
+            .mock("GET", "/calendars/empty/events")
+            .match_query(Matcher::Any)
+            .with_body("{}")
+            .create();
+        let source = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap(), true);
+        let agenda = source
+            .agenda(DateRange {
+                start: "2026-04-01".parse().unwrap(),
+                end: "2026-04-02".parse().unwrap(),
+            })
+            .unwrap();
+        assert_eq!(agenda.collections.len(), 3);
+        assert_eq!(agenda.collections[1].name, "Studio");
+        assert_eq!(agenda.events.len(), 2);
+        assert_eq!(agenda.events[0].id, "item");
+        assert_eq!(agenda.events[1].id, "item|work");
+        assert_eq!(agenda.events[1].calendar_id.as_deref(), Some("work"));
+        let delete = server
+            .mock("DELETE", "/calendars/work/events/item")
+            .with_status(204)
+            .create();
+        source.delete(&agenda.events[1].id).unwrap();
+        delete.assert();
+    }
+
     #[test]
     fn calendar_reads_expanded_instances_across_pages_and_skips_cancellations() {
         let mut server = mockito::Server::new();
@@ -106,7 +235,7 @@ mod tests {
             .match_query(Matcher::UrlEncoded("pageToken".into(), "two".into()))
             .with_body(r#"{"items":[{"id":"meeting","summary":"Site visit","start":{"dateTime":"2026-04-01T09:00:00+02:00"},"end":{"dateTime":"2026-04-01T10:00:00+02:00"}}]}"#)
             .create();
-        let source = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap());
+        let source = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap(), false);
         let items = source
             .appointments(DateRange {
                 start: "2026-04-01".parse().unwrap(),

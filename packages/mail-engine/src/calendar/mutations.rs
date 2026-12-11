@@ -67,8 +67,10 @@ impl Engine {
         event: &Appointment,
     ) -> Result<Snapshot<Appointment>> {
         validated(event)?;
-        let id = self.calendar_writer(account)?.create(request, event)?;
+        let writer = self.calendar_writer(account)?;
+        let id = writer.create(request, event)?;
         let saved = Appointment {
+            calendar_id: writer.created_collection(&id),
             id,
             ..event.clone()
         };
@@ -93,12 +95,16 @@ impl Engine {
             return Err(MailError::StaleMailbox);
         }
         self.calendar_writer(account)?.update(original, edited)?;
+        let edited = Appointment {
+            calendar_id: original.calendar_id.clone(),
+            ..edited.clone()
+        };
         let warning = self
-            .cache_calendar_edit(account, &original.id, Some(edited))
+            .cache_calendar_edit(account, &original.id, Some(&edited))
             .err()
             .map(|e| e.to_string());
         Ok(Snapshot {
-            value: edited.clone(),
+            value: edited,
             warning,
         })
     }
@@ -178,22 +184,22 @@ impl Engine {
                     end: b.parse().ok()?,
                 })
             });
-            let (Some(range), Ok(mut events)) =
-                (range, serde_json::from_slice::<Vec<Appointment>>(&data))
+            let (Some(range), Ok(mut agenda)) =
+                (range, serde_json::from_slice::<CalendarAgenda>(&data))
             else {
                 tx.execute("DELETE FROM cache WHERE rowid=?", [rowid])
                     .map_err(cache)?;
                 continue;
             };
-            events.retain(|e| e.id != id);
+            agenda.events.retain(|e| e.id != id);
             if let Some(event) = updated.filter(|e| range.contains(e)) {
-                events.push(event.clone());
+                agenda.events.push(event.clone());
             }
             tx.execute(
                 "UPDATE cache SET folder=?,data=? WHERE rowid=?",
                 params![
                     revision,
-                    serde_json::to_vec(&events).map_err(service("Calendar cache"))?,
+                    serde_json::to_vec(&agenda).map_err(service("Calendar cache"))?,
                     rowid
                 ],
             )
@@ -216,6 +222,7 @@ mod tests {
         let other = Uuid::new_v4();
         let keys = ["2026-03-01/2026-04-01", "2026-04-01/2026-05-01"];
         let event = Appointment {
+            calendar_id: None,
             id: "same-id".into(),
             title: "Deadline".into(),
             location: "Desk".into(),
@@ -239,7 +246,9 @@ mod tests {
         let cached = |e: &Engine, account: Uuid, range: &str| -> Vec<Appointment> {
             let version = e.calendar_version(account).unwrap();
             let data: Vec<u8>=e.db.query_row("SELECT data FROM cache WHERE account=? AND kind='calendar' AND folder=? AND resource=?",params![account.to_string(),version,range],|r|r.get(0)).unwrap();
-            serde_json::from_slice(&data).unwrap()
+            serde_json::from_slice::<CalendarAgenda>(&data)
+                .unwrap()
+                .events
         };
         e.cache_calendar_edit(target, &event.id, Some(&moved))
             .unwrap();

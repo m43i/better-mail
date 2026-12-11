@@ -30,9 +30,9 @@ impl Engine {
                 Ok(Snapshot { value, warning })
             }
             Err(error) => {
-                let saved:Option<Vec<u8>>=self.db.query_row("SELECT data FROM cache WHERE account=? AND kind=? AND folder=? AND resource=?",params![account,key.kind,key.folder,key.resource],|r|r.get(0)).optional().map_err(service("Offline cache"))?;
-                let Some(data) = saved else { return Err(error) };
-                let value = serde_json::from_slice(&data).map_err(service("Offline cache"))?;
+                let Some(value) = self.cached(&account, &key)? else {
+                    return Err(error);
+                };
                 Ok(Snapshot {
                     value,
                     warning: Some(format!("Showing the saved copy · {error}")),
@@ -40,6 +40,25 @@ impl Engine {
             }
         }
     }
+    pub(super) fn cached<T: DeserializeOwned>(
+        &self,
+        account: &str,
+        key: &Key<'_>,
+    ) -> Result<Option<T>> {
+        let saved: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT data FROM cache WHERE account=? AND kind=? AND folder=? AND resource=?",
+                params![account, key.kind, key.folder, key.resource],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(service("Offline cache"))?;
+        saved
+            .map(|data| serde_json::from_slice(&data).map_err(service("Offline cache")))
+            .transpose()
+    }
+
     pub(super) fn cache_store<T: Serialize>(
         &mut self,
         account: &str,

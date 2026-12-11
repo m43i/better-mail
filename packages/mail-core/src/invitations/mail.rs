@@ -71,6 +71,7 @@ impl MeetingRequest {
                     None
                 } else {
                     Some(Appointment {
+                        calendar_id: None,
                         id: uid.clone(),
                         title: e.get_summary().unwrap_or_default().into(),
                         location: e.get_location().unwrap_or_default().into(),

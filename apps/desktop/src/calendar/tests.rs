@@ -27,6 +27,95 @@ fn runtime(width: f32, period: Period) -> Runtime<State> {
 }
 
 #[test]
+fn an_appointment_in_a_read_only_collection_should_be_locked() {
+    let rt = runtime(1280., Period::Week);
+    let mut state = rt.state;
+    let (source, event) = state
+        .calendar
+        .events
+        .iter()
+        .find(|(_, appointment)| appointment.calendar_id.as_deref() == Some("client-work"))
+        .unwrap()
+        .clone();
+    assert!(state.can_edit_appointment(source, &event));
+    state
+        .calendar
+        .collections
+        .get_mut(&source.unwrap())
+        .unwrap()[0]
+        .writable = false;
+    assert!(!state.can_edit_appointment(source, &event));
+}
+#[test]
+fn hiding_a_synced_calendar_should_keep_other_calendars_from_the_same_account_visible() {
+    let mut rt = runtime(1280., Period::Week);
+    let account = rt.state.accounts[1].id;
+    let c = &rt.state.calendar;
+    let row = |id: &str| {
+        c.events
+            .iter()
+            .find(|(owner, e)| *owner == Some(account) && e.calendar_id.as_deref() == Some(id))
+            .unwrap()
+            .1
+            .clone()
+    };
+    let work = row("client-work");
+    let travel = row("travel");
+    let palette =
+        crate::ui::components::Palette::from_colors(&rt.state.appearance.colors(true, None, false));
+    assert_ne!(
+        views::event_color(&rt.state, Some(account), &work, palette),
+        views::event_color(&rt.state, Some(account), &travel, palette),
+    );
+    let key = format!("sidebar-collection-{account}-client-work");
+    click(&mut rt, &key);
+    assert!(
+        !rt.state
+            .calendar
+            .visible(&rt.state.tags.book, Some(account), &work)
+    );
+    assert!(
+        rt.state
+            .calendar
+            .visible(&rt.state.tags.book, Some(account), &travel)
+    );
+}
+
+#[test]
+fn the_week_grid_should_scroll_through_all_twenty_four_hours() {
+    let mut rt = runtime(1280., Period::Week);
+    rt.update(|s, _| s.calendar.date = NaiveDate::from_ymd_opt(2001, 1, 3).unwrap());
+    frame(&mut rt);
+    let ([_, _, _, height], _) = rt.presented("calendar-grid").unwrap();
+    assert!(height >= 24. * 56.);
+    let viewport = rt.presented("calendar-time-scroll").unwrap().0;
+    rt.set_wheel_glide(false);
+    let (x, y) = (viewport[0] + 20., viewport[1] + 50.);
+    rt.wheel(x, y, 1500.);
+    frame(&mut rt);
+    let (_, at_start) = rt.scroll_offset_f64("calendar-time-scroll").unwrap();
+    assert_eq!(at_start, 0.);
+    rt.wheel(x, y, -1500.);
+    frame(&mut rt);
+    let (_, last_hour_y) = rt.find("calendar-hour-23").unwrap();
+    assert!((viewport[1]..viewport[1] + viewport[3]).contains(&last_hour_y));
+}
+
+#[test]
+fn zooming_the_week_should_keep_the_time_at_the_top_of_the_view() {
+    let mut rt = runtime(1280., Period::Week);
+    let scroll = "calendar-time-scroll";
+    rt.update(|_, tx| tx.scroll_to_instant(scroll, 0., super::timeline::TOP + 10. * 56.));
+    frame(&mut rt);
+    click(&mut rt, "calendar-zoom-in");
+    let (_, after) = rt.scroll_offset_f64(scroll).unwrap();
+    assert_eq!(after, f64::from(super::timeline::TOP) + 10. * 72.);
+    click(&mut rt, "calendar-zoom-out");
+    let (_, after) = rt.scroll_offset_f64(scroll).unwrap();
+    assert_eq!(after, f64::from(super::timeline::TOP) + 10. * 56.);
+}
+
+#[test]
 fn the_desktop_navigator_pages_months_and_selects_a_day_in_the_current_view() {
     let mut rt = runtime(1280., Period::Week);
     let date = rt.state.calendar.date;
@@ -60,6 +149,7 @@ fn a_narrow_calendar_opens_the_navigator_on_request_and_returns_after_a_pick() {
     click(&mut rt, "show-calendar-sidebar");
     assert!(rt.find("calendar-navigator").is_some());
     assert!(rt.find("calendar-timeline").is_none());
+    assert!(rt.find("calendar-zoom-in").is_none());
     let date = rt.state.calendar.date;
     let pick = if date.day() > 1 {
         date.pred_opt().unwrap()

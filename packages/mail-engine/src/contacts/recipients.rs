@@ -185,7 +185,8 @@ impl ContactDirectory {
         let words: Vec<_> = query.split_whitespace().collect();
         let mut best: Vec<((u8, u64), usize)> = Vec::with_capacity(6);
         for (i, (entry, p)) in self.search.iter().zip(&self.people).enumerate() {
-            if excluded.contains(&entry.email)
+            if entry.email.is_empty()
+                || excluded.contains(&entry.email)
                 || !words
                     .iter()
                     .all(|w| entry.name.contains(w) || entry.email.contains(w))
@@ -195,7 +196,7 @@ impl ContactDirectory {
             let exact = entry.email == query || entry.name == query;
             let prefix = entry.email.starts_with(&query)
                 || entry.name.split_whitespace().any(|w| w.starts_with(&query));
-            let mut weight = u64::from(p.id.is_some()) * 48;
+            let mut weight = u64::from(p.is_saved()) * 48;
             for h in &entry.history {
                 let days = now.saturating_sub(h.latest).max(0) as u64 / 86_400_000;
                 let interactions =
@@ -300,9 +301,60 @@ impl Engine {
                     ),
                     name: r.get(1).map_err(db)?,
                     email,
-                    accounts: vec![],
+                    ..Default::default()
                 },
             );
+        }
+        for (account, contacts) in self.saved_address_books()? {
+            for card in contacts {
+                let mut emails: Vec<_> = card
+                    .emails
+                    .into_iter()
+                    .filter_map(|s| s.trim().parse::<lettre::Address>().ok())
+                    .map(|s| s.to_string().to_ascii_lowercase())
+                    .collect();
+                emails.sort_unstable();
+                emails.dedup();
+                let phones: Vec<_> = card
+                    .phones
+                    .into_iter()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if emails.is_empty() && (!card.name.is_empty() || !phones.is_empty()) {
+                    let key = format!("address-book:{account}:{}", card.id);
+                    people.insert(
+                        key.clone(),
+                        Contact {
+                            name: card.name,
+                            accounts: vec![account],
+                            address_books: vec![account],
+                            phones,
+                            provider_key: Some(key),
+                            ..Default::default()
+                        },
+                    );
+                    continue;
+                }
+                for email in emails {
+                    let person = people.entry(email.clone()).or_insert_with(|| Contact {
+                        email,
+                        ..Default::default()
+                    });
+                    if person.id.is_none() && person.name.is_empty() {
+                        person.name.clone_from(&card.name);
+                    }
+                    if !person.address_books.contains(&account) {
+                        person.address_books.push(account);
+                        person.accounts.push(account);
+                    }
+                    for phone in &phones {
+                        if !person.phones.contains(phone) {
+                            person.phones.push(phone.clone());
+                        }
+                    }
+                }
+            }
         }
         let mut history: HashMap<String, Vec<Activity>> = HashMap::new();
         let mut stmt=self.db.prepare("SELECT account,email,name,received,max(sent,submitted),latest FROM recipient_activity r WHERE NOT EXISTS(SELECT 1 FROM accounts WHERE email=r.email) AND NOT EXISTS(SELECT 1 FROM hidden_correspondents WHERE email=r.email) ORDER BY email,latest DESC,account").map_err(db)?;
@@ -312,15 +364,15 @@ impl Engine {
             let account = Uuid::parse_str(&r.get::<_, String>(0).map_err(db)?)
                 .map_err(service("Contact account"))?;
             let person = people.entry(email.clone()).or_insert_with(|| Contact {
-                id: None,
-                name: String::new(),
                 email: email.clone(),
-                accounts: vec![],
+                ..Default::default()
             });
             if person.id.is_none() && person.name.is_empty() {
                 person.name = r.get(2).map_err(db)?;
             }
-            person.accounts.push(account);
+            if !person.accounts.contains(&account) {
+                person.accounts.push(account);
+            }
             history.entry(email).or_default().push(Activity {
                 account,
                 received: r.get(3).map_err(db)?,
@@ -331,7 +383,7 @@ impl Engine {
         let mut people: Vec<_> = people.into_values().collect();
         people.sort_by_cached_key(|c| {
             (
-                c.id.is_none(),
+                !c.is_saved(),
                 c.display_name().to_lowercase(),
                 c.email.to_ascii_lowercase(),
             )

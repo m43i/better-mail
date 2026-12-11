@@ -1,6 +1,6 @@
 mod mutations;
 mod saved;
-use super::{Credentials, Engine, Snapshot};
+use super::{Credentials, Engine, Snapshot, cache::Key};
 use mail_core::{Provider, Result, Uuid, calendar::*};
 pub use mutations::writable_calendar;
 pub fn has_calendar(provider: &Provider) -> bool {
@@ -17,44 +17,91 @@ impl Engine {
         account: Uuid,
         range: DateRange,
     ) -> Result<Snapshot<Vec<Appointment>>> {
-        self.appointments_with_saved(account, range, |_| {})
+        let agenda = self.calendar_agenda_with_saved(account, range, |_| {})?;
+        Ok(Snapshot {
+            value: agenda.value.events,
+            warning: agenda.warning,
+        })
     }
 
     /// Publish the locally available part of the range before contacting its calendar provider.
-    pub fn appointments_with_saved(
+    pub fn calendar_agenda_with_saved(
         &mut self,
         account: Uuid,
         range: DateRange,
-        publish: impl FnOnce(&[Appointment]),
-    ) -> Result<Snapshot<Vec<Appointment>>> {
+        publish: impl FnOnce(&CalendarAgenda),
+    ) -> Result<Snapshot<CalendarAgenda>> {
         let a = self.account(account)?;
         if !has_calendar(&a.provider) {
             return Ok(Snapshot {
-                value: self.accepted_mail_appointments(account, range)?,
+                value: CalendarAgenda {
+                    events: self.accepted_mail_appointments(account, range)?,
+                    ..Default::default()
+                },
                 warning: None,
             });
         }
         let resource = format!("{}/{}", range.start, range.end);
         let version = self.calendar_version(account)?;
         let saved = self.saved_calendar_range(account, &version, range);
-        if let Ok(Some(rows)) = &saved {
-            publish(rows);
+        if let Ok(Some(agenda)) = &saved {
+            publish(agenda);
         }
         let live = self
             .calendar_connection(a, false)
-            .and_then(|source| source.appointments(range));
+            .and_then(|source| source.agenda(range));
+        let key = Key {
+            kind: "calendar",
+            folder: &version,
+            resource: &resource,
+        };
+        self.resolve_agenda(account, &key, live, saved)
+    }
+
+    fn resolve_agenda(
+        &mut self,
+        account: Uuid,
+        key: &Key<'_>,
+        live: Result<CalendarAgenda>,
+        saved: Result<Option<CalendarAgenda>>,
+    ) -> Result<Snapshot<CalendarAgenda>> {
         match live {
-            Ok(value) => {
-                let key = super::cache::Key {
-                    kind: "calendar",
-                    folder: &version,
-                    resource: &resource,
-                };
+            Ok(value) if value.unavailable.is_empty() => {
                 let warning = self
-                    .cache_store(&account.to_string(), &key, &value)
+                    .cache_store(&account.to_string(), key, &value)
                     .err()
                     .map(|e| e.to_string());
                 Ok(Snapshot { value, warning })
+            }
+            Ok(mut value) => {
+                if let Ok(Some(saved)) = saved {
+                    value
+                        .events
+                        .extend(saved.events.into_iter().filter(|event| {
+                            event.calendar_id.as_ref().is_some_and(|id| {
+                                value.unavailable.iter().any(|(failed, _)| id == failed)
+                            })
+                        }));
+                }
+                let warning = value
+                    .unavailable
+                    .iter()
+                    .map(|(id, reason)| {
+                        value
+                            .collections
+                            .iter()
+                            .find(|calendar| &calendar.id == id)
+                            .map_or_else(
+                                || reason.clone(),
+                                |calendar| format!("{} · {reason}", calendar.name),
+                            )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(Snapshot {
+                    value,
+                    warning: Some(warning),
+                })
             }
             Err(error) => match saved? {
                 Some(value) => Ok(Snapshot {
@@ -88,7 +135,11 @@ impl Engine {
         }
         let source: Box<dyn ProviderCalendar> = match (a.provider, c) {
             (Provider::Gmail, Credentials::OAuth { tokens, .. }) => {
-                Box::new(mail_gmail::GoogleCalendar::new(tokens.access)?)
+                let list_calendars = tokens.can_list_google_calendars();
+                Box::new(
+                    mail_gmail::GoogleCalendar::new(tokens.access)?
+                        .with_calendar_list(list_calendars),
+                )
             }
             (Provider::Exchange, Credentials::OAuth { tokens, .. }) => {
                 Box::new(mail_exchange::Exchange::new(tokens.access)?)
@@ -110,7 +161,7 @@ impl Engine {
         Ok(source)
     }
 }
-fn caldav(
+pub(crate) fn caldav(
     host: &str,
     email: String,
     username: String,
@@ -150,26 +201,35 @@ impl Engine {
             if prefs.hidden_sources.contains(&Some(account.id)) {
                 continue;
             }
-            let cached = self.snapshot(
-                account.id,
-                super::cache::Key {
-                    kind: "desktop-calendar",
-                    folder: "",
-                    resource: "",
-                },
-                |engine, id| {
-                    if !has_calendar(&account.provider) {
-                        return engine.accepted_mail_appointments(id, range);
-                    }
-                    engine
-                        .calendar_connection(account.clone(), false)?
-                        .appointments(range)
-                },
-            );
+            let key = Key {
+                kind: "desktop-calendar",
+                folder: "",
+                resource: "",
+            };
+            let live = if has_calendar(&account.provider) {
+                self.calendar_connection(account.clone(), false)
+                    .and_then(|calendar| calendar.agenda(range))
+            } else {
+                self.accepted_mail_appointments(account.id, range)
+                    .map(|events| CalendarAgenda {
+                        events,
+                        ..Default::default()
+                    })
+            };
+            let saved = self.cached(&account.id.to_string(), &key);
+            let cached = self.resolve_agenda(account.id, &key, live, saved);
             match cached {
                 Ok(mut result) => {
-                    result.value.retain(|event| range.contains(event));
-                    sources.insert(Some(account.id), result.value);
+                    result.value.events.retain(|event| {
+                        range.contains(event)
+                            && match event.calendar_id.as_deref() {
+                                Some(collection) => {
+                                    prefs.collection_visible(account.id, Some(collection))
+                                }
+                                None => !prefs.hidden_collections.contains_key(&account.id),
+                            }
+                    });
+                    sources.insert(Some(account.id), result.value.events);
                     if let Some(reason) = result.warning {
                         warnings.push(format!("{} · {reason}", account.email));
                     }

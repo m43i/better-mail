@@ -26,6 +26,7 @@ fn at(day: NaiveDate, h: i64, m: i64) -> DateTime<Utc> {
 fn timed(id: &str, day: NaiveDate, (h, m): (i64, i64), minutes: i64) -> Appointment {
     let start = at(day, h, m);
     Appointment {
+        calendar_id: None,
         id: id.into(),
         title: id.into(),
         location: String::new(),
@@ -90,14 +91,13 @@ fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
         .expect(key)
 }
 
-/// The window point of `minute` after midnight in grid column `column`. The grid starts at
-/// 08:00 whenever nothing is earlier.
+/// The window point of `minute` after midnight in grid column `column`.
 fn grid_point(rt: &Runtime<State>, column: usize, minute: i64, columns: usize) -> (f32, f32) {
     let [x, y, w, _] = rect(rt, "calendar-grid");
     let width = w / columns as f32;
     (
         x + width * (column as f32 + 0.5),
-        y + TOP + (minute - 8 * 60) as f32 * HOUR / 60.,
+        y + TOP + minute as f32 * HOUR / 60.,
     )
 }
 
@@ -337,6 +337,7 @@ fn read_only_calendars_and_repeated_appointments_explain_why_they_dont_move() {
     let shared = timed("shared", day, (10, 0), 60);
     let master = timed(&Uuid::new_v4().to_string(), day, (13, 0), 30);
     let series = Appointment {
+        calendar_id: None,
         id: format!("{}/{day}", master.id),
         ..master.clone()
     };
@@ -403,6 +404,7 @@ fn a_moved_on_device_appointment_is_saved_with_its_notes() {
     assert_eq!(agenda.records[&meeting.id].notes, "Bring proofs");
     // An occurrence of a series is never saved over its master.
     let occurrence = Appointment {
+        calendar_id: None,
         id: format!("{}/{day}", meeting.id),
         ..moved.clone()
     };

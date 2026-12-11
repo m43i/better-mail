@@ -224,6 +224,7 @@ mod tests {
         engine.set_calendar_preferences(&prefs).unwrap();
         let today = Local::now().date_naive();
         let mut record = LocalAppointment::from(Appointment {
+            calendar_id: None,
             id: mail_core::Uuid::new_v4().to_string(),
             title: "Native sync test".into(),
             location: "Desk".into(),

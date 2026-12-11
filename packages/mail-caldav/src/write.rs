@@ -175,6 +175,10 @@ impl CalendarWriter for CalDav {
         }
         Ok(id)
     }
+    fn created_collection(&self, id: &str) -> Option<String> {
+        let (collection, ..) = identity(id).ok()?;
+        Some(collection.trim_end_matches('/').to_owned())
+    }
     fn update(&self, original: &Appointment, edited: &Appointment) -> Result<()> {
         let resource = self.writable_resource(&original.id)?;
         let text = patch(&resource.body, original, edited)?;

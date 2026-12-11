@@ -51,7 +51,7 @@ impl CalendarWriter for Exchange {
         if !patch.is_empty() {
             execute(
                 self.0
-                    .request(Method::PATCH, &["calendar", "events", &original.id])?
+                    .request(Method::PATCH, &["events", &original.id])?
                     .json(&patch),
             )?;
         }
@@ -60,7 +60,7 @@ impl CalendarWriter for Exchange {
     fn delete(&self, id: &str) -> Result<()> {
         let res = self
             .0
-            .request(Method::DELETE, &["calendar", "events", id])?
+            .request(Method::DELETE, &["events", id])?
             .send()
             .map_err(|e| service("Exchange calendar")(e.without_url()))?;
         if res.status() != StatusCode::NOT_FOUND {
@@ -82,6 +82,7 @@ mod tests {
         let api = Exchange(Api::new(&format!("{}/me/", server.url()), "test".into()).unwrap());
         let request = Uuid::new_v4();
         let mut event = Appointment {
+            calendar_id: None,
             id: request.to_string(),
             title: "Meeting".into(),
             location: "HQ".into(),
@@ -96,7 +97,7 @@ mod tests {
             .match_body(Matcher::Json(json!({"transactionId":request,"subject":"Meeting","location":{"displayName":"HQ"},"isAllDay":false,"start":{"dateTime":"2026-04-03T09:00:00","timeZone":"UTC"},"end":{"dateTime":"2026-04-03T10:00:00","timeZone":"UTC"}})))
             .with_status(201).with_body(r#"{"id":"id/occurrence="}"#).create();
         event.id = api.create(request, &event).unwrap();
-        let path = "/me/calendar/events/id%2Foccurrence=";
+        let path = "/me/events/id%2Foccurrence=";
         let change = server
             .mock("PATCH", path)
             .match_body(Matcher::Json(json!({"location":{"displayName":"Studio"}})))

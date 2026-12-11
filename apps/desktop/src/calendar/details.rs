@@ -12,11 +12,7 @@ use mail_engine::LocalAppointment;
 use rune::{El, col, el, row};
 
 pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointment) -> El {
-    let source_name = s
-        .accounts
-        .iter()
-        .find(|a| Some(a.id) == source)
-        .map_or(L::LocalCalendar.get(), |a| &a.email);
+    let source_name = super::views::calendar_name(s, source, event);
     let (first, end) = event.when.days();
     let last = end.pred_opt().unwrap_or(first);
     let day = |d: chrono::NaiveDate| {
@@ -138,7 +134,7 @@ pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointm
                 s.notice.clear();
             }))
             .child(el().grow(1.));
-        if s.can_edit_calendar(source) {
+        if s.can_edit_appointment(source, event) {
             let edit = move |s: &mut State| {
                 let Some((source, event)) = &s.calendar.detail else {
                     return;

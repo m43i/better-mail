@@ -45,6 +45,7 @@ mod tests {
     fn subscription_preserves_dates_and_namespaces_stable_event_ids() {
         let start = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
         let event = Appointment {
+            calendar_id: None,
             id: "private-server-path".into(),
             title: "Meet, plan; finish\nRésumé".into(),
             location: "Desk".into(),

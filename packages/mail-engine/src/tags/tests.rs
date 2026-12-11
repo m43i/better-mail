@@ -125,6 +125,7 @@ fn local_series_share_tags_and_deleting_the_appointment_clears_them() {
     let id = Uuid::new_v4().to_string();
     let start = chrono::Utc::now();
     e.save_appointment(&Appointment {
+        calendar_id: None,
         id: id.clone(),
         title: "Deep work".into(),
         location: String::new(),

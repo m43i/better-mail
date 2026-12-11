@@ -17,6 +17,7 @@ fn editing_a_later_occurrence_uses_the_master_date_notes_and_series_delete_confi
     state.screen = crate::state::Screen::Calendar;
     let day: NaiveDate = "2026-03-03".parse().unwrap();
     let event = Appointment {
+        calendar_id: None,
         id: Uuid::new_v4().to_string(),
         title: "Editorial review".into(),
         location: "Studio".into(),
@@ -36,6 +37,7 @@ fn editing_a_later_occurrence_uses_the_master_date_notes_and_series_delete_confi
     };
     let later: NaiveDate = "2026-03-10".parse().unwrap();
     let occurrence = Appointment {
+        calendar_id: None,
         id: format!("{}/{}", event.id, later),
         when: When::AllDay {
             start: later,

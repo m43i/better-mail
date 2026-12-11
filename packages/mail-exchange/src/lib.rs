@@ -1,4 +1,5 @@
 //! Exchange Online mail through Microsoft Graph v1.0.
+mod address_book;
 mod calendar;
 mod ews;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -68,6 +69,26 @@ struct Message {
     flag: Option<Flag>,
 }
 impl Exchange {
+    fn collection<T: serde::de::DeserializeOwned>(
+        &self,
+        mut request: RequestBuilder,
+        action: &'static str,
+        prefer: Option<&str>,
+    ) -> Result<Vec<T>> {
+        let mut items = Vec::new();
+        loop {
+            if let Some(prefer) = prefer {
+                request = request.header("Prefer", prefer);
+            }
+            let page: Collection<T> = execute(request)?.json().map_err(service(action))?;
+            items.extend(page.value);
+            match page.next {
+                Some(next) => request = self.0.next(&next)?,
+                None => return Ok(items),
+            }
+        }
+    }
+
     pub fn new(token: String) -> Result<Self> {
         Ok(Self(Api::new(
             "https://graph.microsoft.com/v1.0/me/",

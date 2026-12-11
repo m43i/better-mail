@@ -36,32 +36,26 @@ fn directory(s: &State, p: Palette) -> El {
     let mut list = col().px(8.).py(6.).gap(2.);
     let limit = contacts.limit.max(mail_core::PAGE_SIZE);
     let mut count = 0;
-    let mut group = None;
     for person in contacts
         .people
         .iter()
-        .filter(|c| c.matches(query))
+        .filter(|c| c.is_saved() && c.matches(query))
         .take(limit + 1)
     {
         count += 1;
         if count > limit {
             break;
         }
-        let saved = person.id.is_some();
-        if group != Some(saved) {
-            group = Some(saved);
-            let name = if saved { L::SavedContacts } else { L::FromMail };
-            list = list.child(label(name.get(), CAPTION, p.muted).px(8.).py(8.));
-        }
-        let email = person.email.clone();
-        let active = contacts.selected.as_ref() == Some(&email);
+        let email = &person.email;
+        let key = person.key().to_owned();
+        let active = contacts.selected.as_ref() == Some(&key);
         let mut line = col()
             .grow(1.)
             .min_w(0.)
             .gap(2.)
             .child(label(person.display_name(), NAV_ON, p.ink).truncate());
-        if !person.name.is_empty() {
-            line = line.child(label(&email, META, p.muted).truncate());
+        if !person.name.is_empty() && !email.is_empty() {
+            line = line.child(label(email, META, p.muted).truncate());
         }
         list = list.child(
             press(
@@ -80,14 +74,14 @@ fn directory(s: &State, p: Palette) -> El {
                     .hover(if active { p.selected } else { p.hover })
                     .child(initials(person, p, 30.))
                     .child(line),
-                format!("contact-{email}"),
+                format!("contact-{key}"),
                 person.display_name(),
-                move |s| s.select_contact(email.clone()),
+                move |s| s.select_contact(key.clone()),
             )
-            .help(&person.email),
+            .help(person.display_name()),
         );
     }
-    if count == 0 && contacts.loading {
+    if count == 0 && (contacts.loading || !contacts.syncing.is_empty()) {
         list = list.child(label(L::Working.get(), META, p.muted).padding(10.));
     } else if count == 0 && s.busy.is_none() {
         list = list.child(
@@ -121,6 +115,35 @@ fn directory(s: &State, p: Palette) -> El {
     )
     .on_edit(|s: &mut State| &mut s.contacts.query)
     .on_input_change(|s: &mut State, _| s.contacts.limit = mail_core::PAGE_SIZE);
+    let errors = s.accounts.iter().filter_map(|account| {
+        let error = contacts.sync_errors.get(&account.id)?;
+        let id = account.id;
+        let description = match error {
+            mail_core::MailError::ContactConsent => L::AddressBookConsent.get().to_owned(),
+            _ => error.to_string(),
+        };
+        let row = col()
+            .px(12.)
+            .py(5.)
+            .gap(3.)
+            .child(label(&account.email, NAV_ON, p.ink).wrap())
+            .child(label(description, META, p.muted).wrap());
+        Some(if matches!(error, mail_core::MailError::ContactConsent) {
+            row.child(button(
+                p,
+                &format!("contacts-reconnect-{id}"),
+                L::Reconnect,
+                false,
+                move |s| s.reconnect_address_book(id),
+            ))
+        } else {
+            row
+        })
+    });
+    let can_sync = s
+        .accounts
+        .iter()
+        .any(|a| mail_engine::contacts::has_address_book(&a.provider));
     col()
         .h_full()
         .min_w(0.)
@@ -134,6 +157,16 @@ fn directory(s: &State, p: Palette) -> El {
                 .center_y()
                 .border_sides([0., 0., 1., 0.], p.rule)
                 .child(label(L::Contacts.get(), HEADING, p.ink).grow(1.).truncate())
+                .children(can_sync.then(|| {
+                    icon_button(
+                        p,
+                        "refresh-contacts",
+                        L::Refresh,
+                        &REFRESH,
+                        State::sync_address_books,
+                    )
+                    .disabled(!contacts.syncing.is_empty())
+                }))
                 .child(primary_icon_button(
                     p,
                     "new-contact",
@@ -143,7 +176,7 @@ fn directory(s: &State, p: Palette) -> El {
                 )),
         )
         .child(col().px(12.).py(8.).child(search))
-        .child(scroll(list).grow(1.))
+        .child(scroll(list.children(errors)).grow(1.))
 }
 
 fn initials(person: &Contact, p: Palette, size: f32) -> El {
@@ -242,7 +275,7 @@ fn details(s: &State, p: Palette, compact: bool) -> El {
                         .child(icon_button(p, "contact-delete", L::Delete, &TRASH, |s| {
                             s.contacts.page = ContactPage::Delete
                         }));
-                } else {
+                } else if !person.email.is_empty() {
                     header = header.child(icon_button(
                         p,
                         "contact-save-suggestion",
@@ -297,12 +330,29 @@ fn contact_card(s: &State, p: Palette, person: &Contact) -> El {
             .wrap_anywhere()
             .selectable(true),
     );
-    if !person.name.is_empty() {
+    if !person.name.is_empty() && !person.email.is_empty() {
         identity = identity.child(
             label(&person.email, BODY, p.muted)
                 .wrap_anywhere()
                 .selectable(true),
         );
+    }
+    for phone in &person.phones {
+        if phone != person.display_name() {
+            identity = identity.child(label(phone, BODY, p.muted).selectable(true).wrap_anywhere());
+        }
+    }
+    let books: Vec<_> = s
+        .accounts
+        .iter()
+        .filter(|a| person.address_books.contains(&a.id))
+        .map(|a| a.email.as_str())
+        .collect();
+    if !books.is_empty() {
+        let source = L::SyncedContactFrom
+            .get()
+            .replace("{accounts}", &books.join(", "));
+        identity = identity.child(label(source, META, p.muted).wrap_anywhere());
     }
     let mut card = col().w_full().max_w(520.).gap(18.).child(
         row()
