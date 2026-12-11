@@ -28,13 +28,13 @@ impl CalendarWriter for Exchange {
         data.insert("subject".into(), json!(event.title));
         data.insert("location".into(), json!({"displayName":event.location}));
         add_time(&mut data, &event.when);
-        let id: Id = execute(
-            self.0
-                .request(Method::POST, &["calendar", "events"])?
-                .json(&data),
-        )?
-        .json()
-        .map_err(service("Exchange calendar"))?;
+        let path = match event.calendar_id.as_deref() {
+            Some(calendar) => vec!["calendars", calendar, "events"],
+            None => vec!["calendar", "events"],
+        };
+        let id: Id = execute(self.0.request(Method::POST, &path)?.json(&data))?
+            .json()
+            .map_err(service("Exchange calendar"))?;
         Ok(id.id)
     }
     fn update(&self, original: &Appointment, event: &Appointment) -> Result<()> {
@@ -117,5 +117,25 @@ mod tests {
         add.assert();
         change.assert();
         remove.assert();
+    }
+    #[test]
+    fn an_appointment_should_be_created_in_the_calendar_it_names() {
+        let mut server = mockito::Server::new();
+        let api = Exchange(Api::new(&format!("{}/me/", server.url()), "test".into()).unwrap());
+        let event = Appointment {
+            calendar_id: Some("family".into()),
+            id: String::new(),
+            title: "Dinner".into(),
+            location: String::new(),
+            meeting: None,
+            when: When::from_provider("2026-04-03", "2026-04-04", true).unwrap(),
+        };
+        let add = server
+            .mock("POST", "/me/calendars/family/events")
+            .with_status(201)
+            .with_body(r#"{"id":"dinner"}"#)
+            .create();
+        assert_eq!(api.create(Uuid::new_v4(), &event).unwrap(), "dinner");
+        add.assert();
     }
 }

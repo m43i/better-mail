@@ -93,7 +93,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root
     };
     let root = if s.screen == Screen::Calendar {
-        crate::calendar::invites::overlay(s, p, bounds, root)
+        crate::calendar::destination_overlay(
+            s,
+            p,
+            crate::calendar::invites::overlay(s, p, bounds, root),
+        )
     } else {
         root
     };

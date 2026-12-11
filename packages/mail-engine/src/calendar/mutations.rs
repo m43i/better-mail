@@ -70,7 +70,10 @@ impl Engine {
         let writer = self.calendar_writer(account)?;
         let id = writer.create(request, event)?;
         let saved = Appointment {
-            calendar_id: writer.created_collection(&id),
+            calendar_id: event
+                .calendar_id
+                .clone()
+                .or_else(|| writer.created_collection(&id)),
             id,
             ..event.clone()
         };
@@ -222,7 +225,7 @@ mod tests {
         let other = Uuid::new_v4();
         let keys = ["2026-03-01/2026-04-01", "2026-04-01/2026-05-01"];
         let event = Appointment {
-            calendar_id: None,
+            calendar_id: Some("family".into()),
             id: "same-id".into(),
             title: "Deadline".into(),
             location: "Desk".into(),

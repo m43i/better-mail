@@ -34,6 +34,9 @@ pub struct EventForm {
     pub(super) date_picker: Option<(DateField, super::picker::DatePicker)>,
     pub id: String,
     pub source: Option<Uuid>,
+    /// The calendar collection of `source` the appointment is saved in; none means the
+    /// account's default calendar, or this device when `source` is none.
+    pub calendar: Option<String>,
     pub title: TextEdit,
     pub location: TextEdit,
     pub notes: TextEdit,
@@ -55,6 +58,7 @@ impl EventForm {
             date_picker: None,
             id: Uuid::new_v4().to_string(),
             source: None,
+            calendar: None,
             title: TextEdit::default(),
             location: TextEdit::default(),
             notes: TextEdit::default(),
@@ -122,6 +126,7 @@ impl EventForm {
         let (first, end) = e.when.days();
         let mut f = Self::new(first);
         f.id = e.id.clone();
+        f.calendar = e.calendar_id.clone();
         f.title = TextEdit::new(&e.title);
         f.location = TextEdit::new(&e.location);
         f.original = Some(e.when.clone());
@@ -211,7 +216,7 @@ impl EventForm {
     fn appointment(&self) -> Option<Appointment> {
         let when = self.preview()?;
         (!self.title.text.trim().is_empty()).then(|| Appointment {
-            calendar_id: None,
+            calendar_id: self.calendar.clone(),
             id: self.id.clone(),
             title: self.title.text.trim().into(),
             location: self.location.text.trim().into(),

@@ -80,3 +80,14 @@ fn editing_a_later_occurrence_uses_the_master_date_notes_and_series_delete_confi
     assert!(rt.state.calendar.delete_prompt.is_none());
     assert!(rt.state.calendar.detail.is_some());
 }
+
+#[test]
+fn a_new_appointment_should_carry_the_calendar_chosen_for_it() {
+    let mut form = EventForm::new("2026-03-03".parse().unwrap());
+    form.title = TextEdit::new("Dinner");
+    form.calendar = Some("family".into());
+    assert_eq!(
+        form.appointment().unwrap().calendar_id.as_deref(),
+        Some("family")
+    );
+}

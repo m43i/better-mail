@@ -140,6 +140,7 @@ mod tests {
                 name: "Work".into(),
                 color: Some("#8888AA".into()),
                 writable: true,
+                creatable: None,
             }],
             ..Default::default()
         };

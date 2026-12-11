@@ -10,6 +10,7 @@ mod place_map;
 mod sidebar;
 mod timeline;
 mod views;
+pub(crate) use actions::destination_overlay;
 pub use views::view;
 mod editor;
 use crate::{
@@ -52,7 +53,8 @@ pub struct Calendar {
     pub filter: rune::TextEdit,
     /// The month view's selected-day panel; on unless the person closed it.
     pub show_agenda: bool,
-    choosing_destination: Option<String>,
+    /// The form whose calendar list is open.
+    pub(crate) choosing_destination: Option<String>,
     reconnect_calendar: Option<Uuid>,
     /// Narrow windows show the date navigator in place of the grid.
     pub show_sidebar: bool,

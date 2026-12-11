@@ -121,6 +121,16 @@ pub struct CalendarCollection {
     pub color: Option<String>,
     #[serde(default)]
     pub writable: bool,
+    /// Whether new appointments can be added, which providers grant apart from editing
+    /// (CalDAV's `bind`, an own Outlook calendar). `None` when the provider's answer or the saved
+    /// collection doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creatable: Option<bool>,
+}
+impl CalendarCollection {
+    pub fn accepts_new(&self) -> bool {
+        self.creatable == Some(true)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,8 +201,10 @@ pub trait CalendarSource {
     }
 }
 
-/// Reuse the create request ID on a retry. New appointments use the default calendar.
+/// Reuse the create request ID on a retry.
 pub trait CalendarWriter {
+    /// Creates the appointment in the collection its `calendar_id` names, one of the
+    /// account's agenda collections, or in the default calendar when it names none.
     fn create(&self, request: crate::Uuid, event: &Appointment) -> Result<String>;
     /// The collection when the server includes it in a newly created appointment's identity.
     fn created_collection(&self, _id: &str) -> Option<String> {
