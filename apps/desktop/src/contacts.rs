@@ -24,7 +24,6 @@ pub struct Directory {
     pub email: TextEdit,
     pub sender: Option<Uuid>,
     pub recent: Vec<mail_engine::threads::MessageKey>,
-    pub choose_sender: bool,
     pub limit: usize,
     pub loading: bool,
     pub syncing: std::collections::BTreeSet<Uuid>,
@@ -41,7 +40,6 @@ impl Directory {
         self.selected = Some(email);
         self.page = ContactPage::Browse;
         self.sender = None;
-        self.choose_sender = false;
     }
 }
 
@@ -233,7 +231,7 @@ impl State {
         self.contacts.sender = None;
         self.contacts.name = TextEdit::default();
         self.contacts.email = TextEdit::default();
-        self.contacts.choose_sender = false;
+        self.open_select = None;
         self.contacts.page = ContactPage::Edit(None);
         self.notice.clear();
     }
@@ -250,7 +248,7 @@ impl State {
         self.contacts.name = name;
         self.contacts.email = email;
         self.contacts.page = ContactPage::Edit(id);
-        self.contacts.choose_sender = false;
+        self.open_select = None;
         self.notice.clear();
     }
 

@@ -150,11 +150,17 @@ pub fn tag_field(s: &State, p: Palette, target: &TagTarget, key: &str) -> El {
         .expanded(open)
         .help(L::Tags.get()),
     );
-    let mut field = col().w_full().gap(6.).child(line);
     if open {
-        field = field.child(picker(s, p, target, key));
+        let anchor = format!("{key}-tags");
+        super::select::float(super::select::popover(
+            &anchor,
+            320.,
+            picker(s, p, target, key).padding(6.),
+            p,
+            |s| s.tags.picker = None,
+        ));
     }
-    field
+    line
 }
 
 /// Every tag as a checkable chip, followed by "New tag".
@@ -199,7 +205,10 @@ pub fn picker(s: &State, p: Palette, target: &TagTarget, key: &str) -> El {
             .child(label(L::NewTag.get(), META, p.muted)),
         format!("{key}-new-tag"),
         L::NewTag.get(),
-        move |s| s.new_tag(Some(assign.clone()), &return_to),
+        move |s| {
+            s.tags.picker = None;
+            s.new_tag(Some(assign.clone()), &return_to)
+        },
     ))
 }
 

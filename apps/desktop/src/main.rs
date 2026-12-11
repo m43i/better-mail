@@ -69,6 +69,10 @@ fn main() {
                     });
             }),
             ("settings", |s| scenes::settings(s, settings::Tab::General)),
+            ("settings-select", |s| {
+                scenes::settings(s, settings::Tab::General);
+                s.open_select = Some("settings-sync-interval".into());
+            }),
             ("settings-reading", |s| {
                 scenes::settings(s, settings::Tab::Mail)
             }),
@@ -171,7 +175,7 @@ fn main() {
                 let mut form = calendar::EventForm::slot(s.calendar.date, 16 * 60, 17 * 60 + 30);
                 form.source = Some(s.accounts[1].id);
                 form.calendar = Some("travel".into());
-                s.calendar.choosing_destination = Some(form.id.clone());
+                s.open_select = Some("event-destination".into());
                 s.calendar.editor = Some(form);
             }),
             ("calendar-drag", |s| {

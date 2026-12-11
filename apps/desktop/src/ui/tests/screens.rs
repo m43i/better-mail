@@ -1,0 +1,60 @@
+//! Screens and settings pages switch at once: nothing fades, slides or morphs between them.
+use super::*;
+
+/// Presses `trigger`, then checks that one frame later every element in `keys` already shows
+/// where and how it rests.
+fn switches_at_once(rt: &mut Runtime<State>, trigger: &str, keys: &[&str]) {
+    let (x, y) = rt.find(trigger).expect(trigger);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    let first: Vec<_> = keys.iter().map(|k| rt.presented(k)).collect();
+    for _ in 0..60 {
+        rt.frame(1. / 60.);
+    }
+    for (key, first) in keys.iter().zip(first) {
+        let rest = rt.presented(key);
+        assert!(rest.is_some(), "{key} is not shown after {trigger}");
+        assert_eq!(first, rest, "{key} was still moving after {trigger}");
+    }
+}
+
+#[test]
+fn switching_between_mail_calendar_and_contacts_should_not_animate() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 1180.);
+    switches_at_once(
+        &mut rt,
+        "context-calendar",
+        &["calendar-view", "context-rail"],
+    );
+    switches_at_once(
+        &mut rt,
+        "context-contacts",
+        &["contacts-view", "context-rail"],
+    );
+    switches_at_once(&mut rt, "context-mail", &["context-rail"]);
+}
+
+#[test]
+fn opening_settings_and_changing_pages_should_not_animate() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 1180.);
+    switches_at_once(
+        &mut rt,
+        "open-settings",
+        &["settings-dialog", "settings-scroll"],
+    );
+    switches_at_once(
+        &mut rt,
+        "settings-appearance",
+        &["settings-dialog", "settings-scroll"],
+    );
+    switches_at_once(
+        &mut rt,
+        "settings-accounts",
+        &["settings-dialog", "settings-scroll"],
+    );
+}

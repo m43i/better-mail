@@ -32,7 +32,6 @@ pub enum ThemeField {
 /// per colour in each mode, until Save keeps them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeEditor {
-    pub base_open: bool,
     pub confirm_delete: bool,
     /// The theme being changed; None for a new one.
     pub editing: Option<u64>,
@@ -59,7 +58,6 @@ impl ThemeEditor {
     pub fn new(name: &str, base: ThemeId, light: &Colors, dark: &Colors) -> Self {
         let mut editor = Self {
             editing: None,
-            base_open: false,
             confirm_delete: false,
             name: rune::TextEdit::new(name),
             base,

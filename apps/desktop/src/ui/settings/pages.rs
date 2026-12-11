@@ -1,5 +1,7 @@
-use super::CHECK;
-use crate::ui::components::*;
+use crate::ui::{
+    components::*,
+    select::{Choice, Select},
+};
 use crate::{i18n::Label as L, state::State};
 use mail_core::{Provider, Uuid};
 use rune::{El, Icon, TextStyle, col, icon, row, text_input};
@@ -110,7 +112,7 @@ pub(super) fn account_list(s: &State, p: Palette) -> El {
             &FOLDER,
             move |s| {
                 s.settings.mailbox_account = (s.settings.mailbox_account != Some(id)).then_some(id);
-                s.settings.picking_option = None;
+                s.open_select = None;
             },
         ));
         if matches!(account.provider, Provider::Gmail | Provider::Exchange) {
@@ -207,77 +209,36 @@ pub(super) fn account_picker(s: &State, p: Palette, signature: bool) -> El {
             .as_deref()
             .and_then(|v| Uuid::parse_str(v).ok())
     };
-    let title = s
-        .accounts
-        .iter()
-        .find(|a| Some(a.id) == selected)
-        .map(|a| a.email.as_str())
-        .unwrap_or(if signature {
-            L::NoAccounts.get()
-        } else {
-            L::UseCurrentAccount.get()
-        });
-    let row = |name: &str, selected: Option<Uuid>| {
-        let node = rune::row()
-            .w_full()
-            .gap(8.)
-            .px(10.)
-            .h(36.)
-            .center_y()
-            .radius(5.)
-            .hover(p.hover);
-        let node = if let Some(id) = selected {
-            node.child(dot(account_tint(id), 7.))
-        } else {
-            node
-        };
-        node.child(label(name, NAV, p.ink).min_w(0.).grow(1.).truncate())
-    };
-    let mut box_ = group(p).padding(3.).child(
-        press(
-            row(title, selected).child(icon(&DOWN, 15.).color(p.muted)),
-            "settings-account-picker",
-            title,
-            |s| {
-                s.settings.picking_account = !s.settings.picking_account;
-                s.settings.picking_option = None;
-            },
+    let current = (!signature).then(|| {
+        Choice::new(
+            "sender-current",
+            L::UseCurrentAccount.get(),
+            selected.is_none(),
+            |s| s.set_default_sender(None),
         )
-        .expanded(s.settings.picking_account),
-    );
-    if s.settings.picking_account {
-        let mut choices = col().w_full().border_sides([1., 0., 0., 0.], p.rule);
-        if !signature {
-            choices = choices.child(press(
-                row(L::UseCurrentAccount.get(), None),
-                "sender-current",
-                L::UseCurrentAccount.get(),
-                |s| s.set_default_sender(None),
-            ));
-        }
-        for a in &s.accounts {
-            let id = a.id;
-            let mut item = row(&a.email, Some(id));
-            if selected == Some(id) {
-                item = item.child(icon(&CHECK, 15.).color(p.accent));
+    });
+    let accounts = s.accounts.iter().map(|a| {
+        let id = a.id;
+        let key = format!("settings-select-{id}");
+        Choice::new(key, &a.email, selected == Some(id), move |s| {
+            if signature {
+                s.settings.signature_account = Some(id);
+            } else {
+                s.set_default_sender(Some(id));
             }
-            choices = choices.child(press(
-                item,
-                format!("settings-select-{id}"),
-                &a.email,
-                move |s| {
-                    if signature {
-                        s.settings.signature_account = Some(id);
-                        s.settings.picking_account = false;
-                    } else {
-                        s.set_default_sender(Some(id));
-                    }
-                },
-            ));
-        }
-        box_ = box_.child(choices);
-    }
-    box_
+        })
+        .swatch(account_tint(id))
+    });
+    let name = if signature {
+        L::Signatures
+    } else {
+        L::DefaultSender
+    };
+    group(p).padding(3.).child(
+        Select::new("settings-account-picker", name.get())
+            .choices(current.into_iter().chain(accounts))
+            .view(s, p),
+    )
 }
 
 pub(super) fn signatures(s: &State, p: Palette) -> El {

@@ -14,6 +14,7 @@ pub(crate) mod inline_media;
 pub(crate) mod link_prompt;
 mod mail_search;
 mod mailbox;
+pub(crate) mod select;
 mod selection;
 mod sync_status;
 pub(crate) mod tags;
@@ -22,6 +23,8 @@ use crate::state::{Screen, State};
 use components::*;
 use rune::{Cx, El, col, row};
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // Overlays a panicked build left behind belong to no view.
+    drop(select::floating());
     s.appearance.language.activate();
     let accent = cx.accent();
     let default = rune::SystemAccent::DEFAULT.accent(cx.system_dark());
@@ -77,7 +80,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Remove | Screen::Move => mail_dialogs::view(s, p, bounds),
     };
     let root = selection::drag_area(
-        col().key("window").w_full().h_full().child(body),
+        col().key("window").w_full().h_full().child(page(s, body)),
         crate::selection::Place::Window,
     );
     let root = if s.screen == Screen::Mail {
@@ -93,11 +96,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root
     };
     let root = if s.screen == Screen::Calendar {
-        crate::calendar::destination_overlay(
-            s,
-            p,
-            crate::calendar::invites::overlay(s, p, bounds, root),
-        )
+        crate::calendar::invites::overlay(s, p, bounds, root)
     } else {
         root
     };
@@ -122,8 +121,40 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         root
     };
-    let root = tags::dialog(s, p, root);
+    let root = tags::dialog(s, p, root.children(select::floating()));
     selection::drag_overlay(s, p, root)
+}
+
+/// What's on screen as one page: a screen, a calendar period, a settings page. A page switches
+/// at once: it shows whole the frame it opens, and nothing fades, slides or morphs from the page
+/// it replaces, because it shares no element with it.
+fn page_key(s: &State) -> String {
+    let name = match s.settings.origin.unwrap_or(s.screen) {
+        Screen::Mail => "mail",
+        Screen::Calendar => return format!("page-calendar-{:?}", s.calendar.period),
+        Screen::Contacts => "contacts",
+        Screen::Organize => "organize",
+        Screen::Remove | Screen::Move => "mail-dialog",
+        Screen::Accounts
+        | Screen::Preset(_)
+        | Screen::Password
+        | Screen::OAuth(_)
+        | Screen::Servers
+        | Screen::Ews => "setup",
+    };
+    format!("page-{name}")
+}
+
+/// Wraps a page so it switches at once; see [`page_key`].
+fn page(s: &State, content: El) -> El {
+    switches_at_once(col().key(page_key(s)).w_full().h_full().child(content))
+}
+
+/// Shows `element` and what it gains whole, and removes it at once.
+pub(crate) fn switches_at_once(element: El) -> El {
+    element
+        .transition(rune::Transition::none())
+        .instant_entrances()
 }
 
 /// A pile's name, for notices outside the UI.

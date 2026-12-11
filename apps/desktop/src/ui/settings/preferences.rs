@@ -1,8 +1,11 @@
 use super::{
-    BELL, CHECK, language,
+    BELL, language,
     pages::{HINT, PAD, TEXT_INSET, account_picker, card, group, heading, page, select_width},
 };
-use crate::ui::components::*;
+use crate::ui::{
+    components::*,
+    select::{Choice, Select},
+};
 use crate::{i18n::Label as L, state::State};
 use mail_engine::{MailPreferences, SyncInterval};
 use rune::{El, Icon, col, icon, row};
@@ -107,59 +110,23 @@ fn choices<T: Copy + PartialEq + 'static>(
     s: &State,
     p: Palette,
     key: &'static str,
+    name: &str,
     options: &[(T, &str)],
     selected: T,
     change: fn(&mut MailPreferences, T),
 ) -> El {
-    let active = s.settings.picking_option == Some(key);
-    let name = options
-        .iter()
-        .find(|(v, _)| *v == selected)
-        .map(|(_, n)| *n)
-        .unwrap_or_default();
-    let mut control = group(p).padding(3.).child(
-        press(
-            row()
-                .w_full()
-                .min_h(34.)
-                .px(9.)
-                .center_y()
-                .gap(8.)
-                .radius(6.)
-                .hover(p.hover)
-                .child(label(name, NAV, p.ink).grow(1.).min_w(0.).wrap())
-                .child(icon(&DOWN, 15.).color(p.muted)),
-            key,
-            name,
-            move |s| {
-                s.settings.picking_option = (!active).then_some(key);
-                s.settings.picking_account = false;
-            },
-        )
-        .expanded(active),
-    );
-    if active {
-        for (index, &(value, title)) in options.iter().enumerate() {
-            let item = row()
-                .w_full()
-                .min_h(32.)
-                .px(9.)
-                .gap(8.)
-                .center_y()
-                .radius(5.)
-                .hover(p.hover)
-                .child(label(title, NAV, p.ink).min_w(0.).grow(1.).wrap())
-                .children((value == selected).then(|| icon(&CHECK, 15.).color(p.accent)));
-            control = control.child(
-                press(item, format!("{key}-{index}"), title, move |s| {
-                    s.change_mail_preferences(|prefs| change(prefs, value))
-                })
-                .role("radio")
-                .checked(value == selected),
-            );
-        }
-    }
-    control
+    group(p).padding(3.).child(
+        Select::new(key, name)
+            .choices(options.iter().enumerate().map(|(index, &(value, title))| {
+                Choice::new(
+                    format!("{key}-{index}"),
+                    title,
+                    value == selected,
+                    move |s| s.change_mail_preferences(|prefs| change(prefs, value)),
+                )
+            }))
+            .view(s, p),
+    )
 }
 
 pub(super) fn general(s: &State, p: Palette) -> El {
@@ -167,6 +134,7 @@ pub(super) fn general(s: &State, p: Palette) -> El {
         s,
         p,
         "settings-sync-interval",
+        L::SyncFrequency.get(),
         &[
             (SyncInterval::Manual, L::OnlyManually.get()),
             (SyncInterval::OneMinute, "1 min"),
@@ -380,6 +348,7 @@ pub(super) fn composing(s: &State, p: Palette) -> El {
         s,
         p,
         "settings-undo-delay",
+        L::UndoDelay.get(),
         &[
             (0, L::SendImmediately.get()),
             (5, "5 s"),

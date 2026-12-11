@@ -7,11 +7,16 @@ fn render(s: State, width: f32) -> Runtime<State> {
         s,
         |s, cx| {
             let width = cx.layout_size("fixture").unwrap_or([575., 1250.])[0];
-            col().key("fixture").w_full().h_full().child(view(
-                s,
-                Palette::from_colors(&s.appearance.colors(true, None, false)),
-                width,
-            ))
+            col()
+                .key("fixture")
+                .w_full()
+                .h_full()
+                .child(view(
+                    s,
+                    Palette::from_colors(&s.appearance.colors(true, None, false)),
+                    width,
+                ))
+                .children(crate::ui::select::floating())
         },
         (width, 1250.),
         Env::new(true, 1.),

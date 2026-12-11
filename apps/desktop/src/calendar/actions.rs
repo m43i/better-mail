@@ -2,7 +2,14 @@ use super::{
     EventForm,
     views::{collection_color, collection_name},
 };
-use crate::{i18n::Label as L, state::State, ui::components::*};
+use crate::{
+    i18n::Label as L,
+    state::State,
+    ui::{
+        components::*,
+        select::{Choice, Select},
+    },
+};
 use mail_core::{MailError, Result, Uuid, calendar::Appointment};
 use mail_engine::{Engine, Snapshot, writable_calendar};
 use rune::{El, col, el, icon, row};
@@ -177,44 +184,57 @@ pub(super) fn destination(s: &State, p: Palette, form: &EventForm) -> El {
     if s.calendar.detail.is_some() || !s.accounts.iter().any(|a| writable_calendar(&a.provider)) {
         selector = selector.child(label(name, META, p.muted));
     } else {
-        let open = s.calendar.choosing_destination.as_deref() == Some(&form.id);
-        let id = form.id.clone();
         let swatch = match chosen {
             Some((account, calendar)) => dot(collection_color(account, calendar), 8.),
             None => icon(&CALENDAR, 15.).color(p.muted),
         };
+        let trigger = row()
+            .w_full()
+            .h(32.)
+            .center_y()
+            .gap(8.)
+            .px(8.)
+            .radius(6.)
+            .border(1., p.line)
+            .hover(p.hover)
+            .child(swatch)
+            .child(label(name, META, p.ink).grow(1.).min_w(0.).truncate())
+            .child(icon(&DOWN, 12.).color(p.muted));
+        let mut choices = vec![];
+        for (account, options) in destinations(s, p) {
+            for Destination {
+                source,
+                calendar,
+                name,
+                color,
+                key,
+            } in options
+            {
+                let selected = form.source == source && form.calendar == calendar;
+                let choice = Choice::new(
+                    format!("calendar-destination-{key}"),
+                    name,
+                    selected,
+                    move |s| {
+                        if let Some(form) = &mut s.calendar.editor {
+                            form.source = source;
+                            form.calendar = calendar.clone();
+                        }
+                        s.notice.clear();
+                    },
+                )
+                .swatch(color);
+                choices.push(match account {
+                    Some(account) => choice.under(&account.email),
+                    None => choice,
+                });
+            }
+        }
         selector = selector.child(
-            press(
-                row()
-                    .w_full()
-                    .h(32.)
-                    .center_y()
-                    .gap(8.)
-                    .px(8.)
-                    .radius(6.)
-                    .border(1., p.line)
-                    .hover(p.hover)
-                    .child(swatch)
-                    .child(label(name, META, p.ink).grow(1.).min_w(0.).truncate())
-                    .child(icon(&DOWN, 12.).color(p.muted)),
-                "event-destination",
-                &format!("{}: {name}", L::Calendar.get()),
-                move |s| s.calendar.choosing_destination = (!open).then(|| id.clone()),
-            )
-            .role("combobox")
-            // A select opens on Return and the arrows rather than saving the form.
-            .press_on_return()
-            .on_key(
-                move |s: &mut State, event: &rune::KeyEvent, _: &mut rune::Tx| {
-                    let arrow = matches!(event.key, rune::Key::Down | rune::Key::Up);
-                    if arrow && let Some(form) = &s.calendar.editor {
-                        s.calendar.choosing_destination = Some(form.id.clone());
-                    }
-                    arrow
-                },
-            )
-            .expanded(open)
-            .help(L::Calendar.get()),
+            Select::new("event-destination", L::Calendar.get())
+                .trigger(trigger)
+                .choices(choices)
+                .view(s, p),
         );
     }
     if form.source.is_some() && form.source == s.calendar.reconnect_calendar {
@@ -235,95 +255,4 @@ fn chosen_calendar<'a>(
         .iter()
         .find(|c| c.id == id)
         .map(|c| (account, c))
-}
-
-/// The open calendar select's options, anchored below it over the form so nothing moves.
-pub(crate) fn destination_overlay(s: &State, p: Palette, root: El) -> El {
-    let Some(form) = s
-        .calendar
-        .editor
-        .as_ref()
-        .filter(|f| s.calendar.choosing_destination.as_deref() == Some(&f.id))
-    else {
-        return root;
-    };
-    let mut rows = col().w_full().gap(2.);
-    for (account, options) in destinations(s, p) {
-        if let Some(account) = account {
-            rows = rows.child(
-                label(&account.email, CAPTION, p.faint)
-                    .truncate()
-                    .px(10.)
-                    .pt(8.)
-                    .pb(2.),
-            );
-        }
-        for Destination {
-            source,
-            calendar,
-            name,
-            color,
-            key,
-        } in options
-        {
-            let selected = form.source == source && form.calendar == calendar;
-            rows = rows.child(
-                press(
-                    row()
-                        .w_full()
-                        .h(30.)
-                        .center_y()
-                        .px(10.)
-                        .gap(8.)
-                        .radius(5.)
-                        .fill(if selected {
-                            p.selected
-                        } else {
-                            rune::Color::TRANSPARENT
-                        })
-                        .focus_highlight(p.hover)
-                        .hover(p.hover)
-                        .child(dot(color, 7.))
-                        .child(label(name, META, p.ink).grow(1.).min_w(0.).truncate()),
-                    format!("calendar-destination-{key}"),
-                    name,
-                    move |s| {
-                        if let Some(form) = &mut s.calendar.editor {
-                            form.source = source;
-                            form.calendar = calendar.clone();
-                        }
-                        s.calendar.choosing_destination = None;
-                        s.notice.clear();
-                    },
-                )
-                .role("option")
-                .focus_selected(selected),
-            );
-        }
-    }
-    root.child(
-        col()
-            .key("calendar-destination-list")
-            .role("listbox")
-            .label(L::Calendar.get())
-            .focus_group()
-            .items_stretch()
-            .w(300.)
-            .min_h(0.)
-            .radius(8.)
-            .border(1., p.line)
-            .fill(p.card)
-            .shadow(4., 15., rune::Color::BLACK.alpha(0.25))
-            .padding(4.)
-            .hit()
-            .child(scroll(rows).max_h(320.).shrink().min_h(0.))
-            .modal(true, |s: &mut State| s.calendar.choosing_destination = None)
-            .focus_return("event-destination")
-            .anchored_fit(
-                "event-destination",
-                rune::Side::Bottom,
-                rune::Align::Start,
-                4.,
-            ),
-    )
 }

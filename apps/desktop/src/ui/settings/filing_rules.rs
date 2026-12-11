@@ -1,10 +1,9 @@
 use super::pages::{HINT, PAD, group};
-use crate::ui::components::*;
-use crate::{
-    filing_rules::{Picker, RuleForm},
-    i18n::Label as L,
-    state::State,
+use crate::ui::{
+    components::*,
+    select::{Choice, Select},
 };
+use crate::{filing_rules::RuleForm, i18n::Label as L, state::State};
 use mail_engine::rules::{Destination, FilingRule};
 mod builder;
 use rune::{El, col, el, icon, row};
@@ -198,63 +197,24 @@ fn editor(s: &State, p: Palette, f: &RuleForm) -> El {
 fn picker<'a, T: Copy + PartialEq + 'static>(
     s: &State,
     p: Palette,
-    kind: Picker,
     key: &str,
+    name: L,
     current: T,
     items: impl Iterator<Item = (T, String, &'a str)>,
     apply: impl Fn(&mut RuleForm, T) + Copy + 'static,
 ) -> El {
-    let open = s.rules.picker == Some(kind);
-    let mut name = "";
-    let mut choices = col().w_full().gap(2.);
-    for (value, key, title) in items {
-        let on = current == value;
-        if on {
-            name = title;
-        }
-        if open {
-            let item = row()
-                .w_full()
-                .min_h(32.)
-                .px(10.)
-                .gap(6.)
-                .radius(5.)
-                .center_y()
-                .hover(p.hover)
-                .child(label(title, NAV, p.ink).grow(1.).min_w(0.).wrap())
-                .children(on.then(|| icon(&super::CHECK, 15.).color(p.accent)));
-            choices = choices.child(
-                press(item, key, title, move |s| {
-                    if let Some(form) = &mut s.rules.editor {
-                        apply(form, value);
-                    }
-                    s.rules.picker = None;
-                })
-                .role("radio")
-                .checked(on),
-            );
-        }
-    }
-    let trigger = row()
-        .w_full()
-        .min_h(38.)
-        .px(12.)
-        .gap(8.)
-        .radius(7.)
-        .center_y()
-        .hover(p.hover)
-        .child(label(name, BODY, p.ink).grow(1.).min_w(0.).truncate())
-        .child(icon(&DOWN, 14.).color(p.muted));
+    let choices = items.map(|(value, key, title)| {
+        Choice::new(key, title, current == value, move |s| {
+            if let Some(form) = &mut s.rules.editor {
+                apply(form, value);
+            }
+        })
+    });
     col()
         .w_full()
         .radius(7.)
         .fill(p.bg)
         .border(1., p.line)
-        .child(
-            press(trigger, key, name, move |s| {
-                s.rules.picker = (!open).then_some(kind)
-            })
-            .expanded(open),
-        )
-        .children(open.then(|| choices.padding(4.).border_sides([1., 0., 0., 0.], p.rule)))
+        .padding(2.)
+        .child(Select::new(key, name.get()).choices(choices).view(s, p))
 }

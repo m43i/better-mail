@@ -207,8 +207,17 @@ fn a_new_tag_is_assigned_to_the_open_appointment_and_hiding_it_filters_the_week(
     assert!(rt.state.tags.book.has(&target, tag.id));
     click(&mut rt, &format!("event-remove-tag-{}", tag.id));
     assert!(!rt.state.tags.book.has(&target, tag.id));
+    // Creating the tag closed the picker; it opens again to choose.
+    click(&mut rt, "event-tags");
     click(&mut rt, &format!("event-tag-{}", tag.id));
     assert!(rt.state.tags.book.has(&target, tag.id));
+    // The picker stays open for more tags until Escape closes it.
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    frame(&mut rt);
+    assert!(rt.state.tags.picker.is_none());
     click(&mut rt, "back-calendar");
     assert!(rt.find(&key).is_some());
     click(&mut rt, &format!("sidebar-tag-{}", tag.id));
