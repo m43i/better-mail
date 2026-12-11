@@ -1,5 +1,6 @@
 //! Native secondary actions keep their own message identity, independent of the open reader.
 use super::components::*;
+use crate::ui::select::LightDismiss;
 use crate::{
     i18n::Label as L,
     state::{Action, Screen, State},
@@ -550,7 +551,7 @@ pub(super) fn overlay(s: &State, p: Palette, bounds: [f32; 2], root: El) -> El {
         .padding(4.)
         .hit()
         .child(scroll(list))
-        .modal(true, |s: &mut State| s.message_menu = None)
+        .light_dismiss(|s: &mut State| s.message_menu = None)
         .focus_return(menu.return_to.clone())
         .anchored_fit("message-menu-point", Side::Bottom, Align::Start, 0.);
     root.child(

@@ -23,8 +23,7 @@ use crate::state::{Screen, State};
 use components::*;
 use rune::{Cx, El, col, row};
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    // Overlays a panicked build left behind belong to no view.
-    drop(select::floating());
+    select::begin();
     s.appearance.language.activate();
     let accent = cx.accent();
     let default = rune::SystemAccent::DEFAULT.accent(cx.system_dark());

@@ -3,7 +3,7 @@
 //! ([`State::open_select`]); Escape or a press outside closes it.
 use super::components::*;
 use crate::state::State;
-use rune::{Align, Color, El, HasPopup, Key, KeyEvent, Side, Tx, col, icon, row};
+use rune::{Align, Color, El, HasPopup, Key, KeyEvent, Side, Transition, Tx, col, icon, row};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -12,33 +12,45 @@ use std::{
 glyph!(CHECK, "m5 12 5 5 9-10");
 
 thread_local! {
-    static FLOATING: RefCell<Vec<(El, bool)>> = const { RefCell::new(Vec::new()) };
-    static SHOWING: Cell<bool> = const { Cell::new(false) };
+    static FLOATING: RefCell<Vec<El>> = const { RefCell::new(Vec::new()) };
+    static MODAL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Starts building a view: nothing floats and no modal surface shows yet.
+pub(super) fn begin() {
+    FLOATING.with_borrow_mut(Vec::clear);
+    MODAL.set(false);
 }
 
 /// Floats `overlay` over the window. The view attaches it at its root once it's built, outside
 /// every container that would clip it.
 pub fn float(overlay: El) {
-    FLOATING.with_borrow_mut(|f| f.push((overlay, true)));
-}
-
-/// Floats `overlay` like [`float`], for a list that leaves the keyboard with the field it
-/// suggests for, such as recipient suggestions.
-pub fn float_beside(overlay: El) {
-    FLOATING.with_borrow_mut(|f| f.push((overlay, false)));
+    FLOATING.with_borrow_mut(|f| f.push(overlay));
 }
 
 /// The overlays floated while building this view, to attach at its root.
 pub(super) fn floating() -> Vec<El> {
-    let overlays = FLOATING.with_borrow_mut(std::mem::take);
-    SHOWING.set(overlays.iter().any(|(_, modal)| *modal));
-    overlays.into_iter().map(|(overlay, _)| overlay).collect()
+    FLOATING.with_borrow_mut(std::mem::take)
 }
 
-/// Whether the window shows a floating list. It owns the keyboard until it closes, so app
-/// shortcuts wait.
-pub fn showing() -> bool {
-    SHOWING.get()
+/// Whether the last view showed a menu, popover or dialog that closes on a press outside. It
+/// owns the keyboard until it closes, so app shortcuts wait.
+pub fn modal_open() -> bool {
+    MODAL.get()
+}
+
+/// A menu, popover or dialog that closes on Escape or a press outside.
+pub trait LightDismiss {
+    /// Makes this element modal, running `dismiss` on Escape or a press outside, and holds app
+    /// shortcuts while it shows.
+    fn light_dismiss<S: 'static>(self, dismiss: impl Fn(&mut S) + 'static) -> El;
+}
+
+impl LightDismiss for El {
+    fn light_dismiss<S: 'static>(self, dismiss: impl Fn(&mut S) + 'static) -> El {
+        MODAL.set(true);
+        self.modal(true, dismiss)
+    }
 }
 
 /// A card floating below the element keyed `anchor`, aligned to its `align` edge, keyed `{anchor}-list`, holding `content`
@@ -64,7 +76,9 @@ pub fn popover(
         .padding(4.)
         .hit()
         .child(scroll(content.w_full()).max_h(320.).shrink().min_h(0.))
-        .modal(true, close)
+        // It's gone the frame it closes, even when its choice switches the page.
+        .transition(Transition::none())
+        .light_dismiss(close)
         .focus_return(anchor.to_string())
         .anchored_fit(anchor.to_string(), Side::Bottom, align, 4.)
 }

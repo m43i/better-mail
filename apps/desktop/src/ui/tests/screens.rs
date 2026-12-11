@@ -81,3 +81,33 @@ fn account_setup_steps_should_switch_without_morphing() {
         &["google", "exchange"],
     );
 }
+
+#[test]
+fn a_narrow_window_should_switch_from_the_letter_to_the_list_at_once() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 540.);
+    switches_at_once(&mut rt, "back-list", &["mail-panes-list"], &["reader"]);
+}
+
+#[test]
+fn opening_a_theme_editor_should_replace_its_page_at_once() {
+    let mut s = State::default();
+    crate::scenes::settings(&mut s, crate::settings::Tab::Appearance);
+    let mut rt = runtime(s, 1180.);
+    switches_at_once(
+        &mut rt,
+        "theme-claude-duplicate",
+        &["theme-editor"],
+        &["theme-claude-duplicate"],
+    );
+}
+
+#[test]
+fn a_menu_choice_that_switches_screens_should_leave_no_menu_behind() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "more-mail-actions");
+    switches_at_once(&mut rt, "move", &[], &["more-mail-actions-list"]);
+}

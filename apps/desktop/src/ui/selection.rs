@@ -1,6 +1,7 @@
 //! Choosing several rows: check boxes, the bulk toolbar and its menus, sidebar drop targets
 //! and the pile of cards that follows the pointer while rows are dragged.
 use super::components::*;
+use crate::ui::select::LightDismiss;
 use crate::{
     i18n::Label as L,
     selection::{BulkMenu, DropTarget, Filing, MailDrag, Place, SPRING_LOAD},
@@ -434,7 +435,7 @@ pub(super) fn menu_overlay(s: &State, p: Palette, root: El) -> El {
             .padding(4.)
             .hit()
             .child(scroll(list))
-            .modal(true, |s: &mut State| s.selection.menu = None)
+            .light_dismiss(|s: &mut State| s.selection.menu = None)
             .focus_return(anchor)
             .anchored_fit(anchor, Side::Bottom, Align::Start, 4.),
     )

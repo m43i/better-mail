@@ -65,6 +65,19 @@ fn app_shortcuts_should_wait_while_a_popover_is_open() {
 }
 
 #[test]
+fn app_shortcuts_should_wait_while_a_message_menu_is_open() {
+    let mut rt = reader();
+    let account = rt.state.selected_key.as_ref().unwrap().account;
+    let (x, y) = rt.find(&format!("message-{account}-0")).unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(rt.state.message_menu.is_some());
+    rt.update(|s, tx| assert!(!crate::shortcut(s, &command('n'), tx)));
+    assert!(rt.state.draft_window.is_none());
+}
+
+#[test]
 fn more_actions_should_open_over_the_letter_and_close_once_one_is_chosen() {
     let mut rt = reader();
     let letter = rt.find("message-details");

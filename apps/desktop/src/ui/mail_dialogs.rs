@@ -1,4 +1,5 @@
 use super::{components::*, mailbox};
+use crate::ui::select::LightDismiss;
 use crate::{
     i18n::Label as L,
     state::{Action, Screen, State},
@@ -77,7 +78,7 @@ pub(super) fn view(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
         .role("dialog")
         .label(heading.get())
         .hit()
-        .modal(true, dismiss)
+        .light_dismiss(dismiss)
         .child(head)
         .child(scroll(body));
     if s.busy.is_some() || !s.notice.is_empty() {
@@ -141,7 +142,7 @@ pub(super) fn confirm_delete(s: &State, p: Palette, [width, height]: [f32; 2], r
         .fill(p.card)
         .border(1., p.line)
         .hit()
-        .modal(true, cancel)
+        .light_dismiss(cancel)
         .child(label(L::ConfirmPermanent.get(), HEADING, p.ink).wrap());
     if let Some(account) = s.accounts.iter().find(|a| a.id == key.account) {
         card = card.child(label(&account.email, META, p.muted).wrap());
@@ -190,7 +191,7 @@ fn confirm_bulk_delete(s: &State, p: Palette, [width, height]: [f32; 2], root: E
         .fill(p.card)
         .border(1., p.line)
         .hit()
-        .modal(true, cancel)
+        .light_dismiss(cancel)
         .child(label(L::ConfirmPermanentMany.get(), HEADING, p.ink).wrap())
         .child(label(
             format!("{} {}", rows.len(), L::Selected.get()),

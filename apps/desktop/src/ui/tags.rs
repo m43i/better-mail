@@ -1,5 +1,6 @@
 //! Tag chips, the tag picker shared by mail and calendar, and the tag editor dialog.
 use super::components::*;
+use crate::ui::select::LightDismiss;
 use crate::{i18n::Label as L, state::State, tags::TagEditor};
 use mail_engine::tags::{Tag, TagColor, TagTarget};
 use rune::{Color, Cursor, El, col, el, icon, oklch, row};
@@ -357,7 +358,7 @@ pub fn dialog(s: &State, p: Palette, root: El) -> El {
             .center()
             .fill(Color::BLACK.alpha(0.24))
             .child(
-                card.modal(true, |s: &mut State| {
+                card.light_dismiss(|s: &mut State| {
                     if s.busy.is_none() {
                         s.tags.editor = None;
                     }
@@ -423,7 +424,7 @@ pub(super) fn menu_overlay(s: &State, p: Palette, root: El) -> El {
             .hit()
             .child(item("tag-menu-edit", L::EditTag, &PEN, false))
             .child(item("tag-menu-delete", L::DeleteTag, &TRASH, true))
-            .modal(true, |s: &mut State| s.tags.menu = None)
+            .light_dismiss(|s: &mut State| s.tags.menu = None)
             .focus_return(menu.return_to.clone())
             .anchored_fit("tag-menu-point", rune::Side::Bottom, rune::Align::Start, 0.),
     )

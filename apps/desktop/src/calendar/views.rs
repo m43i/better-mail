@@ -1,5 +1,6 @@
 use super::{EventForm, Period, agenda, editor, sidebar};
 use crate::i18n::calendar_locale;
+use crate::ui::select::LightDismiss;
 use crate::{
     i18n::Label as L,
     state::State,
@@ -528,7 +529,7 @@ fn detail_modal(s: &State, p: Palette, source: Option<mail_core::Uuid>, event: &
                 .w_full()
                 .max_w(448.)
                 .shadow(8., 24., Color::BLACK.alpha(0.22))
-                .modal(true, |s: &mut State| {
+                .light_dismiss(|s: &mut State| {
                     s.calendar.detail = None;
                     s.calendar.delete_prompt = None;
                     s.notice.clear();

@@ -1,5 +1,6 @@
 use super::{Period, State};
 use crate::i18n::calendar_locale;
+use crate::ui::select::LightDismiss;
 use crate::{i18n::Label as L, ui::components::*};
 use chrono::{Datelike, Days};
 use mail_core::Uuid;
@@ -293,7 +294,7 @@ pub(super) fn view(s: &State, p: Palette, prefs: &CalendarPreferences) -> El {
         .center()
         .fill(Color::BLACK.alpha(0.24))
         .child(
-            card.modal(true, |s: &mut State| {
+            card.light_dismiss(|s: &mut State| {
                 if s.busy.is_none() {
                     s.calendar.options = None;
                 }

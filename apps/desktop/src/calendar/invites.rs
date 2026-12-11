@@ -1,4 +1,5 @@
 use super::views::{clock, title_of};
+use crate::ui::select::LightDismiss;
 use crate::{
     i18n::{Label as L, calendar_locale},
     state::State,
@@ -264,7 +265,7 @@ pub(crate) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2], root: El
         .border(1., p.line)
         .fill(p.card)
         .hit()
-        .modal(true, close)
+        .light_dismiss(close)
         .focus_return("calendar-inbox")
         .child(header)
         .child(scroll(content));

@@ -1,3 +1,4 @@
+use crate::ui::select::LightDismiss;
 mod filing_rules;
 mod info;
 mod language;
@@ -284,7 +285,13 @@ pub(super) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
             .key(if s.settings.connecting {
                 format!("settings-{}", super::setup_step(s.screen))
             } else {
-                format!("settings-page-{}", s.settings.tab as u8)
+                // A rule or theme editor replaces its page as a page of its own.
+                let editing = s.rules.editor.is_some() || s.theme_editor.is_some();
+                format!(
+                    "settings-page-{}{}",
+                    s.settings.tab as u8,
+                    if editing { "-editor" } else { "" }
+                )
             })
             .grow(1.)
             .min_h(0.)
@@ -319,7 +326,7 @@ pub(super) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
         .role("dialog")
         .label(L::Preferences.get())
         .hit()
-        .modal(true, State::close_settings)
+        .light_dismiss(State::close_settings)
         .focus_return("open-settings")
         .child(body);
     super::switches_at_once(

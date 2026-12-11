@@ -1,3 +1,4 @@
+use crate::ui::select::LightDismiss;
 mod members;
 use super::components::*;
 use crate::{
@@ -156,7 +157,7 @@ pub fn organizer(s: &State, p: Palette, bounds: [f32; 2]) -> El {
         .border(1., p.line)
         .fill(p.card)
         .shadow(8., 28., Color::BLACK.alpha(0.25))
-        .modal(true, State::dismiss_organizer)
+        .light_dismiss(State::dismiss_organizer)
         .padding(18.)
         .gap(12.)
         .child(header);

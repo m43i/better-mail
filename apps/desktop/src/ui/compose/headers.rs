@@ -176,7 +176,7 @@ pub(super) fn view(s: &State, p: Palette, account: mail_core::Uuid, cx: &rune::C
             && let Some(matches) = recipients::list(s, p, picker)
         {
             let width = cx.layout_size(field).map_or(320., |[w, _]| w.max(240.));
-            crate::ui::select::float_beside(matches.w(width).anchored_fit(
+            crate::ui::select::float(matches.w(width).anchored_fit(
                 field,
                 rune::Side::Bottom,
                 rune::Align::Start,

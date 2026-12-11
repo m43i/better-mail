@@ -315,7 +315,7 @@ fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if s.link_prompt.is_some()
         || s.delete_prompt.is_some()
         || s.selection.confirm_permanent.is_some()
-        || ui::select::showing()
+        || ui::select::modal_open()
     {
         return false;
     }
