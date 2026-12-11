@@ -381,7 +381,6 @@ pub(super) fn menu_overlay(s: &State, p: Palette, root: El) -> El {
             .center_y()
             .radius(5.)
             .focus_highlight(p.hover)
-            .hover(p.hover)
             .cursor(Cursor::Pointer)
             .label(name.get())
             .role("menuitem")

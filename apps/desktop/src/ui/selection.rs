@@ -322,7 +322,6 @@ fn menu_item(
         .center_y()
         .radius(5.)
         .focus_highlight(p.hover)
-        .hover(p.hover)
         .cursor(Cursor::Pointer)
         .label(name)
         .role("menuitem")

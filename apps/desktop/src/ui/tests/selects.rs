@@ -325,3 +325,91 @@ fn a_conversations_letters_should_show_which_one_has_focus() {
         .expect("a letter has focus");
     assert_eq!(focused.hover, 1., "{:?} shows its focus", focused.key);
 }
+
+#[test]
+fn a_conversations_letters_should_open_on_the_letter_being_read() {
+    use mail_engine::threads::{Conversation, Member, MessageKey, Pile};
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let open = s.selected_key.clone().expect("a letter is open");
+    let id = "<open@example.org>".to_owned();
+    if let Some((mail, _)) = &mut s.selected {
+        mail.internet_id = Some(id.clone());
+    }
+    // The conversation shows the letter's archived copy; the reader has its inbox copy.
+    let shown = MessageKey {
+        folder: "Archive".into(),
+        ..open.clone()
+    };
+    let letter = |key: &MessageKey, n: u32| Member {
+        key: key.clone(),
+        mail: mail_core::Summary {
+            id: key.id.clone(),
+            from: format!("Sender {n}"),
+            subject: "Plans".into(),
+            date: format!("2026-12-{:02}T09:00:00Z", n + 1),
+            internet_id: Some(format!("<{n}@example.org>")),
+            ..Default::default()
+        },
+    };
+    let mut members: Vec<_> = (0..14)
+        .map(|n| {
+            letter(
+                &MessageKey {
+                    id: format!("older-{n}"),
+                    ..open.clone()
+                },
+                n,
+            )
+        })
+        .collect();
+    let mut last = letter(&shown, 20);
+    last.mail.internet_id = Some(id);
+    members.push(last);
+    let thread = |members| Conversation {
+        id: mail_core::Uuid::from_u128(99),
+        name: String::new(),
+        pile: Pile::Inbox,
+        members,
+    };
+    // The first entry files the inbox copy under the conversation, as the engine does for
+    // every copy; the second is the conversation as shown.
+    s.book = [thread(vec![letter(&open, 0)]), thread(members)]
+        .into_iter()
+        .collect();
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "thread-members");
+    let list = rt.presented("thread-members-list").expect("list").0;
+    let key = format!("member-{}-Archive-{}", shown.account, shown.id);
+    let row = rt.presented(&key).expect("the open letter").0;
+    assert!(
+        row[1] >= list[1] && row[1] + row[3] <= list[1] + list[3],
+        "the open letter {row:?} lies outside the list {list:?}"
+    );
+}
+
+#[test]
+fn a_menu_should_highlight_only_the_action_the_keyboard_moved_to() {
+    let mut rt = reader();
+    press(&mut rt, "more-mail-actions");
+    let (x, y) = rt.find("trash").expect("Trash");
+    rt.pointer_move(x, y);
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Up,
+        mods: Default::default(),
+    });
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    let lit: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.hover > 0.5)
+        .filter_map(|e| e.key)
+        .filter(|k| ["move", "trash", "read-flag"].contains(&k.as_str()))
+        .collect();
+    assert_eq!(lit, ["move"]);
+}

@@ -385,7 +385,6 @@ fn menu_item(
             .center_y()
             .radius(5.)
             .focus_highlight(p.hover)
-            .hover(p.hover)
             .child(icon(glyph, 15.).color(p.muted))
             .child(label(name.get(), NAV, p.ink).grow(1.).min_w(0.).wrap()),
         key,

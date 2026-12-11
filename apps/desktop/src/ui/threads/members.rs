@@ -67,9 +67,10 @@ pub fn thread_header(s: &State, p: Palette) -> El {
                 380.,
                 members,
                 p,
-                s.selected_key
-                    .as_ref()
-                    .map(|k| format!("member-{}-{}-{}", k.account, k.folder, k.id)),
+                visible
+                    .iter()
+                    .find(|m| is_open(s, m))
+                    .map(|m| member_key(&m.key)),
                 |s| s.expanded_thread = None,
             )
             .role("listbox")
@@ -85,6 +86,25 @@ pub fn thread_header(s: &State, p: Palette) -> El {
     .expanded(open)
 }
 
+/// Whether `member` is the letter open in the reader: the same row, or the same letter in
+/// another folder of the account, as the conversation keeps one row per letter.
+fn is_open(s: &State, member: &Member) -> bool {
+    let key = &member.key;
+    let mail = s.edits.visible(key, &member.mail).unwrap_or(&member.mail);
+    s.selected_key.as_ref().is_some_and(|selected| {
+        selected == key
+            || (selected.account == key.account
+                && mail.internet_id.is_some()
+                && s.selected
+                    .as_ref()
+                    .is_some_and(|(m, _)| m.internet_id == mail.internet_id))
+    })
+}
+
+fn member_key(key: &mail_engine::threads::MessageKey) -> String {
+    format!("member-{}-{}-{}", key.account, key.folder, key.id)
+}
+
 fn member_row(
     s: &State,
     p: Palette,
@@ -94,14 +114,7 @@ fn member_row(
 ) -> El {
     let key = member.key.clone();
     let mail = s.edits.visible(&key, &member.mail).unwrap_or(&member.mail);
-    let active = s.selected_key.as_ref().is_some_and(|selected| {
-        selected == &key
-            || (selected.account == key.account
-                && mail.internet_id.is_some()
-                && s.selected
-                    .as_ref()
-                    .is_some_and(|(m, _)| m.internet_id == mail.internet_id))
-    });
+    let active = is_open(s, member);
     let date = message_date(s, member);
     let mut detail = Vec::new();
     if mail.subject != s.shown_title(thread) {
@@ -166,17 +179,12 @@ fn member_row(
         }))
         .child(content);
     let message = mail.clone();
-    press(
-        line,
-        format!("member-{}-{}-{}", key.account, key.folder, key.id),
-        &description,
-        move |s| {
-            s.expanded_thread = None;
-            if !active {
-                s.open_mail_at(key.clone(), message.clone());
-            }
-        },
-    )
+    press(line, member_key(&key), &description, move |s| {
+        s.expanded_thread = None;
+        if !active {
+            s.open_mail_at(key.clone(), message.clone());
+        }
+    })
     .role("option")
     .focus_selected(active)
     .focus_fill(p.hover)
