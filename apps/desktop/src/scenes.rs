@@ -296,7 +296,7 @@ pub fn calendar(s: &mut State) {
             (14, 0),
             90,
             "Winter issue proofs",
-            "Meeting room 2",
+            "https://meet.google.com/rju-wrdr-oeo",
             1,
             Some(production),
         ),
@@ -397,6 +397,7 @@ pub fn calendar(s: &mut State) {
                 id,
                 title: title.into(),
                 location: place.into(),
+                meeting: None,
                 when: When::Timed {
                     start: start.to_utc(),
                     end: start.to_utc() + chrono::Duration::minutes(minutes),
@@ -409,6 +410,7 @@ pub fn calendar(s: &mut State) {
         id: "print-run".into(),
         title: "Winter issue print run".into(),
         location: "Lumen Prints".into(),
+        meeting: None,
         when: When::AllDay {
             start: monday,
             end: monday + Days::new(2),
@@ -427,6 +429,7 @@ pub fn calendar(s: &mut State) {
             id: "market".into(),
             title: "Winter market".into(),
             location: String::new(),
+            meeting: None,
             when: When::AllDay {
                 start: monday + Days::new(5),
                 end: monday + Days::new(6),

@@ -86,6 +86,7 @@ mod tests {
             id: request.to_string(),
             title: "Meeting".into(),
             location: "HQ".into(),
+            meeting: None,
             when: When::from_provider(
                 "2026-04-03T11:00:00+02:00",
                 "2026-04-03T12:00:00+02:00",

@@ -11,7 +11,7 @@ use crate::{
 use chrono::{Datelike, Days, Local, NaiveDate};
 use mail_core::{
     Uuid,
-    calendar::{Appointment, CalendarCollection, When},
+    calendar::{Appointment, CalendarCollection, MeetingService, When},
 };
 use mail_engine::tags::TagTarget;
 use rune::{Color, El, TextStyle, col, el, icon, row};
@@ -103,11 +103,39 @@ pub(super) fn title_of(e: &Appointment) -> &str {
         &e.title
     }
 }
+/// What a conferencing service is called: its own name, or "Online meeting".
+pub(super) fn service_name(service: MeetingService) -> &'static str {
+    match service {
+        MeetingService::GoogleMeet => "Google Meet",
+        MeetingService::Zoom => "Zoom",
+        MeetingService::Teams => "Microsoft Teams",
+        MeetingService::Webex => "Webex",
+        MeetingService::Jitsi => "Jitsi Meet",
+        MeetingService::Whereby => "Whereby",
+        MeetingService::FaceTime => "FaceTime",
+        MeetingService::GoTo => "GoTo Meeting",
+        MeetingService::BigBlueButton => "BigBlueButton",
+        MeetingService::Discord => "Discord",
+        MeetingService::Other => L::OnlineMeeting.get(),
+    }
+}
+/// Where an appointment happens, in a line: its place, or the service it is joined on when
+/// its location is only the meeting link.
+pub(super) fn where_of(e: &Appointment) -> String {
+    let place = e.place();
+    if !place.is_empty() {
+        return place;
+    }
+    e.meeting_link()
+        .map(|link| service_name(link.service).to_owned())
+        .unwrap_or_default()
+}
 /// The spoken and tooltip description: title, time, place and tags.
 pub(super) fn event_hint(s: &State, source: Option<Uuid>, e: &Appointment) -> String {
     let mut hint = format!("{} · {}", title_of(e), clock(e));
-    if !e.location.is_empty() {
-        hint = format!("{hint} · {}", e.location);
+    let place = where_of(e);
+    if !place.is_empty() {
+        hint = format!("{hint} · {place}");
     }
     if let Some(collection) = s.calendar.collection(source, e) {
         hint = format!("{hint} · {}", collection_name(collection));
@@ -136,8 +164,9 @@ pub(super) fn event_link(
 ) -> El {
     let color = event_color(s, source, e, p);
     let mut when = clock(e);
-    if !e.location.is_empty() {
-        when = format!("{when} · {}", e.location);
+    let place = where_of(e);
+    if !place.is_empty() {
+        when = format!("{when} · {place}");
     }
     press(
         row()

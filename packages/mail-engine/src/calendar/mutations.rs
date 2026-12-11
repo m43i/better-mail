@@ -226,9 +226,11 @@ mod tests {
             id: "same-id".into(),
             title: "Deadline".into(),
             location: "Desk".into(),
+            meeting: None,
             when: When::from_provider("2026-03-26", "2026-03-27", true).unwrap(),
         };
         let moved = Appointment {
+            meeting: None,
             when: When::from_provider("2026-04-08", "2026-04-09", true).unwrap(),
             ..event.clone()
         };

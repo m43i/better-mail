@@ -17,6 +17,7 @@ mod calendar_preferences;
 pub mod contacts;
 pub use calendar_preferences::{CalendarPreferences, WeekStart};
 mod credentials;
+pub mod places;
 mod preferences;
 pub use preferences::{MailPreferences, MailboxOptions, SyncInterval};
 pub mod rules;

@@ -3,6 +3,9 @@ use mail_core::{AddressBookContact, MailError, Provider, Result, Uuid, service};
 use mail_oauth::Cloud;
 use rusqlite::params;
 
+pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS address_books(
+    account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, data BLOB NOT NULL);";
+
 pub fn has_address_book(provider: &Provider) -> bool {
     match provider {
         Provider::Imap { incoming, .. } => {

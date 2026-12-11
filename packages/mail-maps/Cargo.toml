@@ -1,0 +1,18 @@
+[package]
+name = "mail-maps"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+mail-core.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+linkify = "0.10"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Windows links MapLibre's static archive only after its SQLite object is removed and the MSVC
+# runtime matches (see ADR 0001); until the build does that, Windows shows places as text.
+[target.'cfg(not(target_os = "windows"))'.dependencies]
+maplibre-native-ffi = "=0.202610.3"

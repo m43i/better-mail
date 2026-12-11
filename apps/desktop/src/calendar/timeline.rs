@@ -324,7 +324,7 @@ fn block(
                 color,
                 title_of(&event),
                 clock(&event),
-                &event.location,
+                &super::views::where_of(&event),
                 width,
                 height,
             )),
@@ -415,6 +415,7 @@ fn clock_of(when: &When) -> String {
         id: String::new(),
         title: String::new(),
         location: String::new(),
+        meeting: None,
         when: when.clone(),
     })
 }

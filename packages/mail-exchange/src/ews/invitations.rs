@@ -23,6 +23,7 @@ impl InvitationSource for ExchangeServer {
                         id: id(n, "ItemId")?,
                         title: value(n, "Subject").into(),
                         location: value(n, "Location").into(),
+                        meeting: None,
                         when: When::from_provider(
                             value(n, "Start"),
                             value(n, "End"),

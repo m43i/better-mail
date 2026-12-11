@@ -144,6 +144,7 @@ fn appointments_survive_restart_and_include_only_overlapping_dates() {
         id: Uuid::new_v4().to_string(),
         title: "Deadline".into(),
         location: "Studio".into(),
+        meeting: None,
         when: When::from_provider("2026-03-28", "2026-03-31", true).unwrap(),
     };
     e.save_appointment(&event).unwrap();

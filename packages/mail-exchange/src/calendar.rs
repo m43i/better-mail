@@ -13,6 +13,12 @@ struct Event {
     original_start_time_zone: Option<String>,
     is_all_day: bool,
     is_cancelled: bool,
+    online_meeting: Option<OnlineMeeting>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OnlineMeeting {
+    join_url: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +54,7 @@ impl Event {
                 .location
                 .and_then(|l| l.display_name)
                 .unwrap_or_default(),
+            meeting: self.online_meeting.and_then(|m| m.join_url),
             when,
         })
     }
@@ -107,7 +114,7 @@ impl Exchange {
             ("$top", "1000"),
             (
                 "$select",
-                "id,subject,location,start,end,originalStartTimeZone,isAllDay,isCancelled",
+                "id,subject,location,start,end,originalStartTimeZone,isAllDay,isCancelled,onlineMeeting",
             ),
         ]);
         self.collection::<Event>(req, "Exchange calendar", Some("outlook.timezone=\"UTC\""))?
@@ -142,6 +149,15 @@ impl CalendarSource for Exchange {
 mod tests {
     use super::*;
     use mail_http::Api;
+    #[test]
+    fn an_online_meeting_should_become_the_appointments_meeting_link() {
+        let json = r#"{"id":"1","subject":"Sync","start":{"dateTime":"2026-12-11T10:00:00"},"end":{"dateTime":"2026-12-11T11:00:00"},"isAllDay":false,"isCancelled":false,"onlineMeeting":{"joinUrl":"https://teams.microsoft.com/l/meetup-join/abc"}}"#;
+        let event: Event = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            event.appointment().unwrap().meeting.as_deref(),
+            Some("https://teams.microsoft.com/l/meetup-join/abc")
+        );
+    }
     #[test]
     fn one_failed_calendar_should_keep_the_successful_calendar_and_its_permissions() {
         let mut server = mockito::Server::new();

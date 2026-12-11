@@ -30,6 +30,7 @@ fn timed(id: &str, day: NaiveDate, (h, m): (i64, i64), minutes: i64) -> Appointm
         id: id.into(),
         title: id.into(),
         location: String::new(),
+        meeting: None,
         when: When::Timed {
             start,
             end: start + Duration::minutes(minutes),
@@ -390,6 +391,7 @@ fn a_moved_on_device_appointment_is_saved_with_its_notes() {
         })
         .unwrap();
     let moved = Appointment {
+        meeting: None,
         when: adjusted(&meeting.when, Edge::Move, 1, 30).unwrap(),
         ..meeting.clone()
     };

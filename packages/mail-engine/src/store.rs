@@ -44,12 +44,12 @@ impl Engine {
             db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .map_err(service("Account store"))
         };
-        if version(&db)? != 4 {
+        if version(&db)? != 5 {
             let tx =
                 rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
                     .map_err(service("Account store"))?;
             let current = version(&tx)?;
-            if !(0..=4).contains(&current) {
+            if !(0..=5).contains(&current) {
                 return Err(MailError::Invalid(
                     "This mail store requires a newer version of Better Mail.".into(),
                 ));
@@ -78,6 +78,15 @@ impl Engine {
                 tx.pragma_update(None, "user_version", 4)
                     .map_err(service("Account store"))?;
             }
+            if current < 5 {
+                // Stores created before provider address books and place maps gain their tables.
+                tx.execute_batch(crate::contacts::address_book::SCHEMA)
+                    .map_err(service("Address book"))?;
+                tx.execute_batch(crate::places::SCHEMA)
+                    .map_err(service("Places"))?;
+                tx.pragma_update(None, "user_version", 5)
+                    .map_err(service("Account store"))?;
+            }
             tx.commit().map_err(service("Account store"))?;
         }
         Ok(Self { db })
@@ -85,7 +94,6 @@ impl Engine {
     fn initialize(db: &Connection) -> Result<()> {
         db.execute_batch("
             CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL COLLATE NOCASE UNIQUE, profile TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS address_books(account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS calendar_versions(account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, version TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS appointments(id TEXT PRIMARY KEY,data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS calendar_preferences(id INTEGER PRIMARY KEY CHECK(id=1),data BLOB NOT NULL);

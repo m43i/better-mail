@@ -17,6 +17,7 @@ fn series(when: When, frequency: Frequency) -> LocalAppointment {
             id: Uuid::new_v4().to_string(),
             title: "Proofs".into(),
             location: "Library".into(),
+            meeting: None,
             when,
         },
         notes: "Bring marked copies.".into(),

@@ -25,6 +25,7 @@ struct Events {
     next_page_token: Option<String>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Event {
     id: String,
     summary: Option<String>,
@@ -32,6 +33,20 @@ struct Event {
     status: Option<String>,
     start: Option<Moment>,
     end: Option<Moment>,
+    hangout_link: Option<String>,
+    conference_data: Option<Conference>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Conference {
+    #[serde(default)]
+    entry_points: Vec<EntryPoint>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryPoint {
+    entry_point_type: Option<String>,
+    uri: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,11 +66,19 @@ impl Event {
         let (Some(start), Some(end)) = (a.date.or(a.date_time), b.date.or(b.date_time)) else {
             return Ok(None);
         };
+        // The video entry point is the conference, whichever service added it.
+        let video = self.conference_data.and_then(|c| {
+            c.entry_points
+                .into_iter()
+                .find(|e| e.entry_point_type.as_deref() == Some("video"))
+                .and_then(|e| e.uri)
+        });
         Ok(Some(Appointment {
             calendar_id: None,
             id: self.id,
             title: self.summary.unwrap_or_default(),
             location: self.location.unwrap_or_default(),
+            meeting: video.or(self.hangout_link),
             when: When::from_provider(&start, &end, all_day)?,
         }))
     }
@@ -181,6 +204,32 @@ impl CalendarSource for GoogleCalendar {
 mod tests {
     use super::*;
     use mockito::Matcher;
+    #[test]
+    fn a_conference_should_become_the_appointments_meeting_link() {
+        let event = |extra: &str| {
+            let json = format!(
+                r#"{{"id":"1","start":{{"date":"2026-12-11"}},"end":{{"date":"2026-12-12"}}{extra}}}"#
+            );
+            serde_json::from_str::<Event>(&json)
+                .unwrap()
+                .appointment()
+                .unwrap()
+                .unwrap()
+                .meeting
+        };
+        assert_eq!(
+            event(r#","hangoutLink":"https://meet.google.com/abc-defg-hij""#).as_deref(),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
+        assert_eq!(
+            event(
+                r#","conferenceData":{"entryPoints":[{"entryPointType":"phone","uri":"tel:+1"},{"entryPointType":"video","uri":"https://us02web.zoom.us/j/42"}]}"#
+            )
+            .as_deref(),
+            Some("https://us02web.zoom.us/j/42")
+        );
+        assert_eq!(event(""), None);
+    }
     #[test]
     fn synced_calendars_should_keep_empty_collections_and_scope_duplicate_event_ids() {
         let mut server = mockito::Server::new();

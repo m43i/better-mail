@@ -191,6 +191,18 @@ pub(super) fn view(s: &State, p: Palette, prefs: &CalendarPreferences) -> El {
         prefs.publish_to_desktop,
         |o| o.publish_to_desktop = !o.publish_to_desktop,
     ));
+    if mail_engine::places::AVAILABLE {
+        fields = fields
+            .child(toggle(
+                p,
+                "calendar-place-maps".into(),
+                L::ShowPlaceMaps.get(),
+                None,
+                prefs.show_maps,
+                |o| o.show_maps = !o.show_maps,
+            ))
+            .child(label(L::PlaceMapsHint.get(), META, p.muted).wrap());
+    }
     if prefs.publish_to_desktop {
         fields = fields.child(label(L::NativeCalendarHint.get(), META, p.muted).wrap());
         if let Some(address) = s.calendar.native.address.clone() {

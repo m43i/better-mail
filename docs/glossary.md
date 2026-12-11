@@ -15,6 +15,8 @@
 - **Tag** is a named color saved on this device that marks conversations and appointments. Provider labels, categories and calendars are separate and unchanged.
 - **Selection** is the set of message-list rows chosen together with Ctrl/Cmd-click, Shift-click, their check boxes or the keyboard. **Bulk actions** and dragging rows onto a pile, tag or account folder in the sidebar file the whole selection.
 - **Date navigator** is the month beside the calendar grid. It pages independently and selects the day the grid shows.
+- **Meeting link** is the web address an appointment is joined at (Google Meet, Zoom, Teams, Jitsi, BigBlueButton, Discord and others). It comes from the provider's conference data or is recognised in the location or invitation notes, and shows as a join button.
+- **Place map** is the street map of the place an appointment's location names, found on OpenStreetMap. A location that names no place, such as a room or a meeting link, stays text.
 
 - **Mail search** combines free text with account, address, subject, date, and message-state criteria.
 - **Filing rule** files a newly indexed inbox conversation into Reply Later, Set Aside, Feed or Paper Trail when its sender and subject match.
