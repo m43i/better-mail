@@ -3,7 +3,7 @@
 //! ([`State::open_select`]); Escape or a press outside closes it.
 use super::components::*;
 use crate::state::State;
-use rune::{Align, Color, El, HasPopup, Key, KeyEvent, Side, Transition, Tx, col, icon, row};
+use rune::{Align, Color, El, HasPopup, Key, KeyEvent, Side, Tx, col, icon, row};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -42,14 +42,15 @@ pub fn modal_open() -> bool {
 /// A menu, popover or dialog that closes on Escape or a press outside.
 pub trait LightDismiss {
     /// Makes this element modal, running `dismiss` on Escape or a press outside, and holds app
-    /// shortcuts while it shows.
+    /// shortcuts while it shows. It appears whole and is gone the frame it closes, and what
+    /// changes inside it lands at once.
     fn light_dismiss<S: 'static>(self, dismiss: impl Fn(&mut S) + 'static) -> El;
 }
 
 impl LightDismiss for El {
     fn light_dismiss<S: 'static>(self, dismiss: impl Fn(&mut S) + 'static) -> El {
         MODAL.set(true);
-        self.modal(true, dismiss)
+        super::switches_at_once(self).modal(true, dismiss)
     }
 }
 
@@ -76,8 +77,6 @@ pub fn popover(
         .padding(4.)
         .hit()
         .child(scroll(content.w_full()).max_h(320.).shrink().min_h(0.))
-        // It's gone the frame it closes, even when its choice switches the page.
-        .transition(Transition::none())
         .light_dismiss(close)
         .focus_return(anchor.to_string())
         .anchored_fit(anchor.to_string(), Side::Bottom, align, 4.)

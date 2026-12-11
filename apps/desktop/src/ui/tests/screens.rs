@@ -87,7 +87,7 @@ fn a_narrow_window_should_switch_from_the_letter_to_the_list_at_once() {
     let mut s = State::default();
     crate::scenes::mailbox(&mut s);
     let mut rt = runtime(s, 540.);
-    switches_at_once(&mut rt, "back-list", &["mail-panes-list"], &["reader"]);
+    switches_at_once(&mut rt, "back-list", &["mail-panes"], &["reader"]);
 }
 
 #[test]
@@ -110,4 +110,50 @@ fn a_menu_choice_that_switches_screens_should_leave_no_menu_behind() {
     let mut rt = runtime(s, 1180.);
     press(&mut rt, "more-mail-actions");
     switches_at_once(&mut rt, "move", &[], &["more-mail-actions-list"]);
+}
+
+#[test]
+fn a_menu_choice_that_opens_a_dialog_should_leave_no_menu_behind() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 1180.);
+    let account = rt.state.selected_key.as_ref().unwrap().account;
+    let (x, y) = rt.find(&format!("message-{account}-0")).unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    for _ in 0..15 {
+        rt.frame(1. / 60.);
+    }
+    switches_at_once(
+        &mut rt,
+        "context-organize",
+        &["thread-organizer"],
+        &["message-menu"],
+    );
+}
+
+#[test]
+fn showing_every_license_should_replace_the_info_page_at_once() {
+    let mut s = State::default();
+    crate::scenes::settings(&mut s, crate::settings::Tab::Info);
+    let mut rt = runtime(s, 1180.);
+    switches_at_once(
+        &mut rt,
+        "info-licenses",
+        &["settings-scroll"],
+        &["info-licenses"],
+    );
+}
+
+#[test]
+fn a_narrow_window_should_switch_from_a_contact_to_the_directory_at_once() {
+    let mut s = State::default();
+    crate::scenes::contacts(&mut s);
+    let mut rt = runtime(s, 540.);
+    switches_at_once(
+        &mut rt,
+        "contact-back",
+        &["contacts-view"],
+        &["contact-back"],
+    );
 }

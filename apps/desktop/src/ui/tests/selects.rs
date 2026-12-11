@@ -109,3 +109,16 @@ fn the_compact_settings_navigation_should_open_a_page_from_the_keyboard() {
     assert!(rt.state.settings.tab == crate::settings::Tab::Appearance);
     assert!(!rt.state.settings.navigation_open);
 }
+
+#[test]
+fn a_conversations_letters_should_open_over_the_letter_and_close_once_one_is_picked() {
+    let mut rt = reader();
+    let letter = rt.find("message-details");
+    press(&mut rt, "thread-members");
+    assert!(rt.find("thread-members-list").is_some());
+    assert_eq!(rt.find("message-details"), letter);
+    let account = rt.state.accounts[0].id;
+    press(&mut rt, &format!("member-{account}-Inbox-5"));
+    assert!(rt.state.expanded_thread.is_none());
+    assert!(rt.find("thread-members-list").is_none());
+}

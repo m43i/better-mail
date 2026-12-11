@@ -17,16 +17,9 @@ pub fn workspace(s: &State, p: Palette, width: f32) -> El {
     let show_folders = !compact || s.show_folders;
     let reading = (s.reader.pending.is_some() || s.selected.is_some()) && !s.reader_leaving()
         || s.triage.is_some();
-    // A narrow window shows one pane at a time and switches between them at once.
-    let shown = match (compact, show_folders, reading) {
-        (false, ..) => "mail-panes",
-        (true, true, _) => "mail-panes-folders",
-        (true, false, false) => "mail-panes-list",
-        (true, false, true) => "mail-panes-reader",
-    };
-    let mut panes = row().key(shown).w_full().grow(1.).min_h(0.);
+    let mut panes = row().key("mail-panes").w_full().grow(1.).min_h(0.);
     if compact {
-        panes = super::switches_at_once(reader::measure_reader(panes, true));
+        panes = reader::measure_reader(panes, true);
     }
     if show_folders {
         panes = panes.child(sidebar(s, p.sidebar(), compact));

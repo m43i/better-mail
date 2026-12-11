@@ -134,22 +134,14 @@ fn page_key(s: &State) -> String {
         Screen::Contacts => "contacts",
         Screen::Organize => "organize",
         Screen::Remove | Screen::Move => "mail-dialog",
-        setup => return format!("page-{}", setup_step(setup)),
+        Screen::Accounts
+        | Screen::Preset(_)
+        | Screen::Password
+        | Screen::OAuth(_)
+        | Screen::Servers
+        | Screen::Ews => "setup",
     };
     format!("page-{name}")
-}
-
-/// The account setup step `screen` shows, naming its provider, so each step is a page of its own.
-pub(crate) fn setup_step(screen: Screen) -> String {
-    match screen {
-        Screen::Preset(preset) => format!("setup-{preset:?}"),
-        Screen::OAuth(mail_engine::Cloud::Google) => "setup-google".into(),
-        Screen::OAuth(mail_engine::Cloud::Microsoft) => "setup-microsoft".into(),
-        Screen::Password => "setup-password".into(),
-        Screen::Servers => "setup-servers".into(),
-        Screen::Ews => "setup-ews".into(),
-        _ => "setup".into(),
-    }
 }
 
 /// Wraps a page so it switches at once; see [`page_key`].
@@ -157,11 +149,13 @@ fn page(s: &State, content: El) -> El {
     switches_at_once(col().key(page_key(s)).w_full().h_full().child(content))
 }
 
-/// Shows `element` and what it gains whole, and removes it at once.
+/// Shows `element` whole and removes it at once, and lands every change inside it at once:
+/// what it gains or loses, its layout, opacity and transforms. Colours keep their springs.
 pub(crate) fn switches_at_once(element: El) -> El {
     element
         .transition(rune::Transition::none())
         .instant_entrances()
+        .instant_changes()
 }
 
 /// A pile's name, for notices outside the UI.

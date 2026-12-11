@@ -38,7 +38,6 @@ pub fn thread_header(s: &State, p: Palette) -> El {
     let count = format!("{} {}", visible.len(), L::Messages.get());
     let summary = people.join(", ");
     let disclosure_label = format!("{} · {count} · {summary}", L::Conversation.get());
-    let mut header = col().w_full().gap(2.);
     let disclosure = row()
         .w_full()
         .h(32.)
@@ -51,29 +50,36 @@ pub fn thread_header(s: &State, p: Palette) -> El {
         .child(label(&count, META, p.ink))
         .child(label(summary, META, p.muted).grow(1.).min_w(0.).truncate())
         .child(icon(if open { &DOWN } else { &ARROW }, 13.).color(p.muted));
-    header = header.child(
-        press(disclosure, "thread-members", &disclosure_label, move |s| {
-            s.expanded_thread = (!open).then_some(id)
-        })
-        .expanded(open),
-    );
+    // The conversation's letters float below it as a list to pick from.
     if open {
         let cross_account = t
             .members
             .iter()
             .any(|m| m.key.account != t.members[0].key.account);
-        let mut members = col()
-            .w_full()
-            .gap(2.)
-            .role("listbox")
-            .label(L::Conversation.get())
-            .focus_group();
+        let mut members = col().w_full().gap(2.);
         for member in &visible {
             members = members.child(member_row(s, p, t, member, cross_account));
         }
-        header = header.child(scroll(members).max_h(224.));
+        crate::ui::select::float(
+            crate::ui::select::popover(
+                "thread-members",
+                rune::Align::Start,
+                380.,
+                members,
+                p,
+                |s| s.expanded_thread = None,
+            )
+            .role("listbox")
+            .label(L::Conversation.get())
+            .focus_group(),
+        );
     }
-    header
+    press(disclosure, "thread-members", &disclosure_label, move |s| {
+        s.expanded_thread = (!open).then_some(id)
+    })
+    .has_popup(rune::HasPopup::Listbox)
+    .controls("thread-members-list")
+    .expanded(open)
 }
 
 fn member_row(
@@ -162,6 +168,7 @@ fn member_row(
         format!("member-{}-{}-{}", key.account, key.folder, key.id),
         &description,
         move |s| {
+            s.expanded_thread = None;
             if !active {
                 s.open_mail_at(key.clone(), message.clone());
             }

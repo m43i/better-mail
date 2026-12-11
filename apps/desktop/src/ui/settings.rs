@@ -283,15 +283,9 @@ pub(super) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
     let body_content = super::switches_at_once(
         col()
             .key(if s.settings.connecting {
-                format!("settings-{}", super::setup_step(s.screen))
+                "settings-connect".into()
             } else {
-                // A rule or theme editor replaces its page as a page of its own.
-                let editing = s.rules.editor.is_some() || s.theme_editor.is_some();
-                format!(
-                    "settings-page-{}{}",
-                    s.settings.tab as u8,
-                    if editing { "-editor" } else { "" }
-                )
+                format!("settings-page-{}", s.settings.tab as u8)
             })
             .grow(1.)
             .min_h(0.)

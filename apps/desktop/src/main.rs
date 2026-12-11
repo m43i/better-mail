@@ -56,6 +56,10 @@ fn main() {
         scenes: &[
             ("manual-setup", |s| s.login.manual_open = true),
             ("mailbox", scenes::mailbox),
+            ("mailbox-letters", |s| {
+                scenes::mailbox(s);
+                s.expanded_thread = s.current_thread().map(|t| t.id);
+            }),
             ("mailbox-more-actions", |s| {
                 scenes::mailbox(s);
                 s.more_mail_actions = true;
