@@ -447,6 +447,7 @@ fn new_appointments_should_choose_among_an_accounts_writable_calendars_rather_th
         name: id.into(),
         color: None,
         writable,
+        creatable: None,
     };
     s.calendar.collections.insert(
         account,
@@ -480,6 +481,40 @@ fn new_appointments_should_choose_among_an_accounts_writable_calendars_rather_th
         (form.source, form.calendar.as_deref()),
         (Some(account), Some("family"))
     );
+}
+
+#[test]
+fn return_and_the_arrows_on_the_calendar_select_should_open_it_rather_than_save() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "context-calendar");
+    press(&mut rt, "new-event");
+    let key = |rt: &mut Runtime<State>, key| {
+        rt.key(rune::KeyEvent {
+            key,
+            mods: Default::default(),
+        });
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+    };
+    for opener in [rune::Key::Enter, rune::Key::Down] {
+        press(&mut rt, "event-destination");
+        key(&mut rt, rune::Key::Escape);
+        assert!(rt.find("calendar-destination-list").is_none());
+        key(&mut rt, opener.clone());
+        assert!(
+            rt.find("calendar-destination-list").is_some(),
+            "{opener:?} left the select closed"
+        );
+        assert!(
+            rt.state.calendar.editor.is_some(),
+            "{opener:?} saved the form"
+        );
+        assert!(rt.state.notice.is_empty(), "{opener:?} tried to save");
+        key(&mut rt, rune::Key::Escape);
+    }
 }
 
 mod reply_preferences;

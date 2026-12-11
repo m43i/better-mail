@@ -37,18 +37,20 @@ impl CalendarWriter for GoogleCalendar {
         // UUID hex is a valid base32hex Google event ID. A retry addresses the same event.
         let id = request.simple().to_string();
         let calendar = event.calendar_id.as_deref().unwrap_or("primary");
+        // Appointments outside the primary calendar name their calendar, as the agenda reads
+        // them. Learn which it is before creating, so a failed lookup creates nothing.
+        let primary = calendar == "primary" || self.is_primary(calendar)?;
+        let identity = |id: String| {
+            if primary {
+                id
+            } else {
+                format!("{id}|{calendar}")
+            }
+        };
         let (start, end) = moments(&event.when);
         let response = self.0.request(Method::POST,&["calendars",calendar,"events"])?
             .json(&json!({"id":id,"summary":event.title,"location":event.location,"start":start,"end":end}))
             .send().map_err(|e| service("Google Calendar")(e.without_url()))?;
-        // Appointments outside the primary calendar name their calendar, as the agenda reads them.
-        let identity = |id: String| -> Result<String> {
-            Ok(if calendar == "primary" || self.is_primary(calendar)? {
-                id
-            } else {
-                format!("{id}|{calendar}")
-            })
-        };
         if response.status() == StatusCode::CONFLICT {
             // Recover only our original insertion, never overwrite a conflicting event.
             let prior: super::Event = execute(
@@ -63,7 +65,7 @@ impl CalendarWriter for GoogleCalendar {
                 && saved.location == event.location
                 && saved.when == event.when
             {
-                return identity(id);
+                return Ok(identity(id));
             }
             return Err(MailError::Invalid(
                 "This appointment already exists with different details. Refresh the calendar."
@@ -75,7 +77,7 @@ impl CalendarWriter for GoogleCalendar {
             .map_err(|e| service("Google Calendar")(e.without_url()))?
             .json()
             .map_err(service("Google Calendar"))?;
-        identity(created.id)
+        Ok(identity(created.id))
     }
 
     fn created_collection(&self, id: &str) -> Option<String> {
@@ -262,5 +264,31 @@ mod tests {
             .with_body(json!({"id":"me@example.com","primary":true}).to_string())
             .create();
         assert_eq!(source.create(request, &event).unwrap(), id);
+    }
+    #[test]
+    fn a_failed_calendar_lookup_should_create_nothing() {
+        let mut server = mockito::Server::new();
+        let source = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap(), true);
+        let event = Appointment {
+            calendar_id: Some("family@group.calendar.google.com".into()),
+            id: String::new(),
+            title: "Dinner".into(),
+            location: String::new(),
+            meeting: None,
+            when: When::from_provider("2026-04-04", "2026-04-05", true).unwrap(),
+        };
+        server
+            .mock(
+                "GET",
+                "/users/me/calendarList/family@group.calendar.google.com",
+            )
+            .with_status(503)
+            .create();
+        let add = server
+            .mock("POST", "/calendars/family@group.calendar.google.com/events")
+            .expect(0)
+            .create();
+        assert!(source.create(Uuid::new_v4(), &event).is_err());
+        add.assert();
     }
 }

@@ -103,6 +103,7 @@ impl GraphCalendar {
             name: self.name,
             color,
             writable: self.can_edit.unwrap_or(false),
+            creatable: None,
         }
     }
 }

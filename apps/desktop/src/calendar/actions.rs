@@ -134,7 +134,7 @@ fn destinations(s: &State, p: Palette) -> Vec<(Option<&mail_core::Account>, Vec<
         let options = match s.calendar.collections.get(&id) {
             Some(calendars) if !calendars.is_empty() => calendars
                 .iter()
-                .filter(|c| c.writable)
+                .filter(|c| c.accepts_new())
                 .map(|c| Destination {
                     source: Some(id),
                     calendar: Some(c.id.clone()),
@@ -198,6 +198,17 @@ pub(super) fn destination(s: &State, p: Palette, form: &EventForm) -> El {
                 "event-destination",
                 L::Calendar.get(),
                 move |s| s.calendar.choosing_destination = (!open).then(|| id.clone()),
+            )
+            // A select opens on Return and the arrows rather than saving the form.
+            .press_on_return()
+            .on_key(
+                move |s: &mut State, event: &rune::KeyEvent, _: &mut rune::Tx| {
+                    let arrow = matches!(event.key, rune::Key::Down | rune::Key::Up);
+                    if arrow && let Some(form) = &s.calendar.editor {
+                        s.calendar.choosing_destination = Some(form.id.clone());
+                    }
+                    arrow
+                },
             )
             .expanded(open)
             .help(L::Calendar.get()),

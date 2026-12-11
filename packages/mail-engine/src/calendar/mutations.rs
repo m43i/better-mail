@@ -225,7 +225,7 @@ mod tests {
         let other = Uuid::new_v4();
         let keys = ["2026-03-01/2026-04-01", "2026-04-01/2026-05-01"];
         let event = Appointment {
-            calendar_id: None,
+            calendar_id: Some("family".into()),
             id: "same-id".into(),
             title: "Deadline".into(),
             location: "Desk".into(),
