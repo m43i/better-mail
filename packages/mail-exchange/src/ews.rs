@@ -598,7 +598,7 @@ impl mail_core::calendar::CalendarSource for ExchangeServer {
                     name,
                     color: None,
                     writable: false,
-                    creatable: None,
+                    creatable: Some(false),
                 },
                 events,
             );

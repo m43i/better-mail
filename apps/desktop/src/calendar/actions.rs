@@ -110,8 +110,9 @@ pub(super) fn reconnect(s: &State, p: Palette, source: Option<Uuid>) -> El {
 }
 
 /// A place a new appointment can be saved: this device, or a calendar of a writable account.
-/// Accounts read their calendars from the agenda; one whose list isn't known yet, such as a
-/// Google account without calendar-list access, offers its default calendar.
+/// Accounts read their calendars from the agenda; one whose list or creation rights aren't
+/// known yet, such as a Google account without calendar-list access, offers its default
+/// calendar.
 struct Destination<'a> {
     source: Option<Uuid>,
     calendar: Option<String>,
@@ -131,8 +132,9 @@ fn destinations(s: &State, p: Palette) -> Vec<(Option<&mail_core::Account>, Vec<
     let mut groups = vec![(None, vec![device])];
     for account in s.accounts.iter().filter(|a| writable_calendar(&a.provider)) {
         let id = account.id;
+        // Calendars saved before providers reported creation rights count as unknown.
         let options = match s.calendar.collections.get(&id) {
-            Some(calendars) if !calendars.is_empty() => calendars
+            Some(calendars) if calendars.iter().any(|c| c.creatable.is_some()) => calendars
                 .iter()
                 .filter(|c| c.accepts_new())
                 .map(|c| Destination {

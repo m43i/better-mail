@@ -200,7 +200,7 @@ impl CalendarSource for GoogleCalendar {
                         .unwrap_or_default(),
                     color: calendar.background_color,
                     writable,
-                    creatable: None,
+                    creatable: Some(writable),
                 },
                 events,
             );

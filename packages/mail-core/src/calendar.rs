@@ -121,14 +121,15 @@ pub struct CalendarCollection {
     pub color: Option<String>,
     #[serde(default)]
     pub writable: bool,
-    /// Whether new appointments can be added, where the provider grants that apart from
-    /// editing (CalDAV's `bind`); otherwise `writable` decides.
+    /// Whether new appointments can be added, which providers grant apart from editing
+    /// (CalDAV's `bind`, an own Outlook calendar). `None` is unknown: a collection saved before
+    /// providers reported it, until the next refresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creatable: Option<bool>,
 }
 impl CalendarCollection {
     pub fn accepts_new(&self) -> bool {
-        self.creatable.unwrap_or(self.writable)
+        self.creatable == Some(true)
     }
 }
 

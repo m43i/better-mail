@@ -447,7 +447,7 @@ fn new_appointments_should_choose_among_an_accounts_writable_calendars_rather_th
         name: id.into(),
         color: None,
         writable,
-        creatable: None,
+        creatable: Some(writable),
     };
     s.calendar.collections.insert(
         account,
@@ -515,6 +515,31 @@ fn return_and_the_arrows_on_the_calendar_select_should_open_it_rather_than_save(
         assert!(rt.state.notice.is_empty(), "{opener:?} tried to save");
         key(&mut rt, rune::Key::Escape);
     }
+}
+
+#[test]
+fn calendars_saved_without_creation_rights_should_offer_the_default_calendar() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let account = s.accounts[1].id;
+    let saved: mail_core::calendar::CalendarCollection =
+        serde_json::from_str(r#"{"id":"delegated","name":"Boss","color":null,"writable":true}"#)
+            .unwrap();
+    s.calendar.collections.insert(account, vec![saved]);
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, "context-calendar");
+    press(&mut rt, "new-event");
+    press(&mut rt, "event-destination");
+    assert!(
+        rt.find(&format!("calendar-destination-{account}-delegated"))
+            .is_none()
+    );
+    press(&mut rt, &format!("calendar-destination-{account}"));
+    let form = rt.state.calendar.editor.as_ref().unwrap();
+    assert_eq!(
+        (form.source, form.calendar.as_deref()),
+        (Some(account), None)
+    );
 }
 
 mod reply_preferences;
