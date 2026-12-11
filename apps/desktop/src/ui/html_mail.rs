@@ -30,10 +30,24 @@ pub(crate) struct Document {
     loading: Option<Arc<()>>,
     pub failed: bool,
 }
+/// How the reader shows an HTML body.
+pub(crate) enum Reading {
+    /// A designed letter, drawn as authored.
+    Designed(Document),
+    /// Plain HTML, in the structured reader.
+    Plain(mail_core::StructuredBody),
+    /// Too large for either; the letter's stored structured body stands.
+    Stored,
+}
+
 impl Document {
-    pub fn parse(raw: &str, images: &mut ReaderImages) -> Option<Self> {
-        let source = Source::parse(raw, images)?;
-        Some(Self {
+    pub fn read(raw: &str, images: &mut ReaderImages) -> Reading {
+        let source = match Source::parse(raw, images) {
+            source::Parsed::Designed(source) => source,
+            source::Parsed::Plain(body) => return Reading::Plain(body),
+            source::Parsed::TooLarge => return Reading::Stored,
+        };
+        Reading::Designed(Self {
             remote: source.remote.clone(),
             source: Arc::new(source),
             probe: format!("mail-viewport-{}", mail_core::Uuid::new_v4()),
@@ -43,6 +57,13 @@ impl Document {
             loading: None,
             failed: false,
         })
+    }
+    /// The designed letter in `raw`, if it is one.
+    pub fn parse(raw: &str, images: &mut ReaderImages) -> Option<Self> {
+        match Self::read(raw, images) {
+            Reading::Designed(document) => Some(document),
+            Reading::Plain(_) | Reading::Stored => None,
+        }
     }
     pub(crate) fn prepare_for_open(
         &mut self,
@@ -116,9 +137,6 @@ impl Document {
         }
     }
 }
-
-/// HTML beyond this size reads in the structured reader.
-pub(crate) const MAX_HTML_BYTES: usize = 2 * 1024 * 1024;
 
 /// Key of the reader's scroll viewport, which long letters measure their tiles against.
 pub(crate) const READER_SCROLL: &str = "reader-scroll";
@@ -440,6 +458,20 @@ mod tests {
         scroll_to_end(&mut rt, false);
         let (drawn, _) = drawn(&rt);
         assert!(drawn.contains(&0), "{drawn:?}");
+    }
+
+    #[test]
+    fn a_letter_lays_out_the_same_at_every_display_scale() {
+        let html = r#"<style>@media (min-height: 700px) { .tall { height: 300px } }</style>
+            <table width="100%"><tr><td><div class="tall">Hi</div></td></tr></table>"#;
+        let images = ReaderImages::default();
+        let doc = Document::parse(html, &mut ReaderImages::default()).unwrap();
+        let height = |scale| {
+            Layout::render(&doc.source, &images, 500, scale, || true)
+                .unwrap()
+                .height
+        };
+        assert_eq!(height(1.), height(2.));
     }
 
     #[test]

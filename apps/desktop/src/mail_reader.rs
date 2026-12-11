@@ -258,23 +258,25 @@ impl State {
                     return Ok(None);
                 }
                 let mut images = ReaderImages::from_letter(&snapshot.value);
-                let document = snapshot
+                use crate::ui::html_mail::{Document, Reading};
+                let reading = snapshot
                     .value
                     .html
                     .as_deref()
-                    .and_then(|html| crate::ui::html_mail::Document::parse(html, &mut images));
-                let letter = &mut snapshot.value;
-                if document.is_none()
-                    && let Some(html) = letter.html.as_deref()
-                    && html.len() <= crate::ui::html_mail::MAX_HTML_BYTES
-                {
-                    // Plain HTML reads in the structured reader. Letters cached by an earlier
-                    // version were read without preserving `pre-wrap` whitespace.
-                    let (body, spans, blocks) = mail_core::html_body(html);
-                    if !blocks.is_empty() {
-                        (letter.body, letter.spans, letter.blocks) = (body, spans, blocks);
+                    .map(|html| Document::read(html, &mut images));
+                let document = match reading {
+                    Some(Reading::Designed(document)) => Some(document),
+                    // Plain HTML reads in the structured reader. Read it again from this parse:
+                    // letters cached by an earlier version lost `pre-wrap` line breaks.
+                    Some(Reading::Plain((body, spans, blocks))) => {
+                        if !blocks.is_empty() {
+                            let letter = &mut snapshot.value;
+                            (letter.body, letter.spans, letter.blocks) = (body, spans, blocks);
+                        }
+                        None
                     }
-                }
+                    Some(Reading::Stored) | None => None,
+                };
                 if document.is_some()
                     && let Ok(saved) = e.saved_remote_images(&key)
                 {

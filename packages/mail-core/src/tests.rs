@@ -279,6 +279,10 @@ fn designed(html: &str) -> bool {
     crate::designed_html(&scraper::Html::parse_document(html))
 }
 
+fn structured(html: &str) -> String {
+    crate::html_body(&scraper::Html::parse_document(html)).0
+}
+
 #[test]
 fn html_that_only_marks_up_text_should_read_as_plain_text() {
     let assistant = r##"<div style="white-space: pre-wrap">Hi,<br><br>Reply here or forward me a thread.
@@ -302,6 +306,8 @@ fn html_with_its_own_design_should_be_drawn_as_authored() {
         r#"<html><head><style>.card { border: 1px solid; width: 600px }</style></head><body><p class="card">Terms</p></body></html>"#,
         r#"<style>@media (max-width: 480px) { #background { background-color: #202124 !important } }</style><p>Hi</p>"#,
         r#"<style>.preview { display: none }</style><p class="preview">Preheader</p><p>Hi</p>"#,
+        r#"<style>.preview { visibility: hidden }</style><p class="preview">Preheader</p><p>Hi</p>"#,
+        r#"<style>.message { white-space: pre-wrap }</style><div class="message">Hi</div>"#,
         r#"<table width="600"><tr><td>Newsletter</td></tr></table>"#,
         r##"<div bgcolor="#000000">Dark</div>"##,
         r##"<div style="background-color:#001a2e;color:white">Banner</div>"##,
@@ -334,8 +340,32 @@ fn hidden_markup_should_not_give_plain_mail_a_design() {
 
 #[test]
 fn pre_wrap_html_should_keep_its_line_breaks_and_indentation() {
-    let (body, ..) = crate::html_body(
+    let body = structured(
         "<div style=\"white-space: pre-wrap\">Line one\nLine two\n    indented<br>after</div>",
     );
     assert_eq!(body, "Line one\nLine two\n    indented\nafter");
+}
+
+#[test]
+fn preserved_text_should_stay_apart_from_the_words_around_it() {
+    let body = structured(r#"<p>Meet <span style="white-space: pre-wrap">at</span> noon</p>"#);
+    assert_eq!(body, "Meet at noon");
+}
+
+#[test]
+fn pre_line_html_should_keep_line_breaks_and_collapse_spaces() {
+    let body = structured("<div style=\"white-space: pre-line\">One   two\n   three</div>");
+    assert_eq!(body, "One two\nthree");
+}
+
+#[test]
+fn a_display_none_overridden_later_in_the_style_should_keep_its_content() {
+    let html = r#"<p>Hello</p><div style="display: none; display: block">World</div>"#;
+    assert!(structured(html).contains("World"));
+}
+
+#[test]
+fn fallback_content_of_embedded_media_should_stay_hidden() {
+    let html = r#"<p>Hi</p><video><a href="https://example.org/clip.mp4">Download</a></video>"#;
+    assert!(!structured(html).contains("Download"));
 }

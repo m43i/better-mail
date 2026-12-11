@@ -276,6 +276,13 @@ impl PixbufContainer {
         self.clip_mask_dirty = !self.clip_stack.is_empty();
     }
 
+    /// Better Mail: the viewport litehtml lays out against (media queries, viewport units),
+    /// independent of the surface allocated for drawing.
+    pub fn set_viewport(&mut self, width: f32, height: f32) {
+        self.viewport.width = width;
+        self.viewport.height = height;
+    }
+
     /// Logical document coordinates to the surface.
     fn transform(&self) -> Transform {
         Transform::from_row(
@@ -1169,7 +1176,9 @@ impl DocumentContainer for PixbufContainer {
             tiny_skia::Point::from_xy(border.x + end.x, border.y + end.y),
             stops,
             SpreadMode::Pad,
-            transform,
+            // Better Mail: the fill below maps document to surface coordinates for the shader
+            // too, so the gradient is built in document coordinates.
+            Transform::identity(),
         );
 
         if let Some(shader) = shader {
@@ -1226,7 +1235,9 @@ impl DocumentContainer for PixbufContainer {
             r,
             stops,
             SpreadMode::Pad,
-            transform,
+            // Better Mail: the fill below maps document to surface coordinates for the shader
+            // too, so the gradient is built in document coordinates.
+            Transform::identity(),
         );
 
         if let Some(shader) = shader {

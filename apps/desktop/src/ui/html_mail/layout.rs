@@ -26,6 +26,8 @@ const EAGER_PIXELS: f32 = 12_000_000.;
 const FIRST_TILES: u32 = 3;
 /// Layout area in CSS pixels beyond which a letter uses the structured reader.
 const MAX_AREA: f32 = 120_000_000.;
+/// The reader height litehtml lays out against, for media queries and viewport units.
+const VIEWPORT_HEIGHT: f32 = 800.;
 /// How far beyond the viewport, in points, tiles of a long letter stay drawn.
 const LOOKAHEAD: f32 = 1200.;
 /// Mail is authored for a white page; transparent areas show that page.
@@ -58,6 +60,8 @@ struct Tile {
 struct Live {
     document: OwnedDocument<PixbufContainer>,
     paper_width: f32,
+    /// The document height in CSS pixels.
+    height: f32,
     scale: f32,
     rows: u32,
 }
@@ -73,11 +77,19 @@ impl Live {
         let top = index
             .checked_mul(TILE_ROWS)
             .filter(|top| *top < self.rows)?;
+        // In whole CSS pixels covering the tile: litehtml rounds the clip it gives the page's
+        // root background, which would otherwise leave a seam at fractional scales.
+        let (from, to) = (
+            (top as f32 / self.scale).floor(),
+            ((top + TILE_ROWS) as f32 / self.scale)
+                .ceil()
+                .min(self.height),
+        );
         let clip = Position {
             x: 0.,
-            y: top as f32 / self.scale,
+            y: from,
             width: self.paper_width,
-            height: TILE_ROWS as f32 / self.scale,
+            height: to - from,
         };
         let canvas = self.document.container();
         canvas.set_origin(top);
@@ -128,6 +140,8 @@ impl Layout {
         // document is drawn as is.
         let mut canvas =
             PixbufContainer::new_with_scale(width, tile_surface(display_scale), display_scale);
+        // The tile surface depends on the scale; the layout must not.
+        canvas.set_viewport(width as f32, VIEWPORT_HEIGHT);
         for key in &source.images {
             if let Some(image) = images.get(key) {
                 load(&mut canvas, &format!("bm-inline:{key}"), image);
@@ -157,6 +171,7 @@ impl Layout {
             // Fonts are created at the surface scale, so a narrower fit lays out again.
             let mut canvas = document.into_container();
             canvas.resize_with_scale(paper_width as u32, tile_surface(scale), scale);
+            canvas.set_viewport(paper_width, VIEWPORT_HEIGHT);
             document = OwnedDocument::from_html(&source.html, canvas, None, None).ok()?;
             let _ = document.render(width as f32);
             // Media queries and font metrics can change with the final surface size.
@@ -179,6 +194,7 @@ impl Layout {
         let mut live = Live {
             document,
             paper_width,
+            height,
             scale,
             rows,
         };
@@ -390,8 +406,9 @@ fn load(canvas: &mut PixbufContainer, src: &str, pixels: &Pixels) {
 
 impl Drop for Layout {
     fn drop(&mut self) {
-        if self.live {
-            let id = self.id;
+        let id = self.id;
+        // Kept on the thread that laid it out: the layout worker, or a test without one.
+        if self.live && LIVE.with_borrow_mut(|kept| kept.remove(&id)).is_none() {
             super::queue_layout(Box::new(move || {
                 LIVE.with_borrow_mut(|kept| kept.remove(&id));
             }));

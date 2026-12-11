@@ -23,16 +23,26 @@ fn escaped(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// What reading an HTML body found.
+pub(super) enum Parsed {
+    Designed(Source),
+    /// Plain HTML, as the structured reader shows it.
+    Plain(mail_core::StructuredBody),
+    /// Too large to read again; the stored structured body stands.
+    TooLarge,
+}
+
 impl Source {
-    /// None when the letter is too large, or is not a designed letter and reads in the
-    /// structured reader instead.
-    pub fn parse(raw: &str, images: &mut ReaderImages) -> Option<Self> {
-        if raw.len() > super::MAX_HTML_BYTES {
-            return None;
+    pub fn parse(raw: &str, images: &mut ReaderImages) -> Parsed {
+        if raw.len() > 2 * 1024 * 1024 {
+            return Parsed::TooLarge;
         }
         let doc = Html::parse_document(raw);
-        if doc.tree.nodes().take(12001).count() > 12000 || !mail_core::designed_html(&doc) {
-            return None;
+        if doc.tree.nodes().take(12001).count() > 12000 {
+            return Parsed::TooLarge;
+        }
+        if !mail_core::designed_html(&doc) {
+            return Parsed::Plain(mail_core::html_body(&doc));
         }
         let mut source = Self {
             html: String::with_capacity(raw.len()),
@@ -42,7 +52,7 @@ impl Source {
         };
         source.write(doc.root_element(), images, &mut 12_000_000, 0);
         source.html = litehtml::html::preprocess_attrs(&source.html);
-        Some(source)
+        Parsed::Designed(source)
     }
     fn write(
         &mut self,

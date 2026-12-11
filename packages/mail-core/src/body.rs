@@ -44,8 +44,18 @@ struct Context {
     kind: BodyKind,
     quote_depth: u8,
     list_depth: u8,
-    /// Inside `white-space: pre-wrap` and its relatives, which keep line breaks and spaces.
-    preserve: bool,
+    white_space: WhiteSpace,
+}
+
+/// How a `white-space` style treats the text inside it.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum WhiteSpace {
+    #[default]
+    Collapse,
+    /// `pre`, `pre-wrap` and `break-spaces` keep spaces and line breaks.
+    Preserve,
+    /// `pre-line` keeps line breaks and collapses spaces.
+    Lines,
 }
 
 #[derive(Default)]
@@ -115,10 +125,35 @@ impl Body {
     }
 
     fn prose(&mut self, text: &str, ctx: &Context) {
-        if ctx.kind == BodyKind::Preformatted || ctx.preserve {
-            self.append(text, ctx);
-            return;
+        let lines;
+        let kept = match ctx.white_space {
+            _ if ctx.kind == BodyKind::Preformatted => text,
+            WhiteSpace::Preserve => text,
+            WhiteSpace::Lines => {
+                lines = collapse_spaces(text);
+                &lines
+            }
+            WhiteSpace::Collapse => return self.words(text, ctx),
+        };
+        // Kept text carries its own spaces; one still pending from the text before separates them.
+        if self.space
+            && self.open.is_some()
+            && !kept.starts_with(char::is_whitespace)
+            && !self.text.ends_with(char::is_whitespace)
+        {
+            self.append(
+                " ",
+                &Context {
+                    style: BodySpan::default(),
+                    ..ctx.clone()
+                },
+            );
         }
+        self.append(kept, ctx);
+        self.space = false;
+    }
+
+    fn words(&mut self, text: &str, ctx: &Context) {
         let words = text.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
         if !words.is_empty() {
             if self.open.is_some()
@@ -160,15 +195,17 @@ impl Body {
     ) {
         let el = node.value();
         let name = el.name();
-        if matches!(
-            name,
-            "head" | "script" | "style" | "template" | "iframe" | "object" | "embed" | "svg"
-        ) || el.attr("hidden").is_some()
+        let style = el.attr("style").unwrap_or_default();
+        if matches!(name, "head" | "style")
+            || stripped(name)
+            || el.attr("hidden").is_some()
             || el.attr("aria-hidden") == Some("true")
+            || declared(style, "display").is_some_and(|v| v == "none")
+            || declared(style, "visibility").is_some_and(|v| v == "hidden")
         {
             return;
         }
-        for declaration in el.attr("style").unwrap_or_default().split(';') {
+        for declaration in style.split(';') {
             let Some((key, value)) = declaration.split_once(':') else {
                 continue;
             };
@@ -178,17 +215,16 @@ impl Body {
                 .trim()
                 .to_ascii_lowercase();
             match key.trim().to_ascii_lowercase().as_str() {
-                "display" if value == "none" => return,
-                "visibility" if value == "hidden" => return,
                 "font-weight" => {
                     ctx.style.bold = value == "bold" || value.parse::<u16>().is_ok_and(|w| w >= 600)
                 }
                 "font-style" => ctx.style.italic = matches!(value.as_str(), "italic" | "oblique"),
                 "white-space" => {
-                    ctx.preserve = matches!(
-                        value.as_str(),
-                        "pre" | "pre-wrap" | "pre-line" | "break-spaces"
-                    )
+                    ctx.white_space = match value.as_str() {
+                        "pre" | "pre-wrap" | "break-spaces" => WhiteSpace::Preserve,
+                        "pre-line" => WhiteSpace::Lines,
+                        _ => WhiteSpace::Collapse,
+                    }
                 }
                 _ => {}
             }
@@ -327,33 +363,12 @@ pub fn designed_html(html: &Html) -> bool {
     false
 }
 
-/// Markup neither reader shows: hidden elements and the embedded content the renderer strips.
+/// Markup neither reader shows.
 fn hidden(node: ElementRef<'_>) -> bool {
     let el = node.value();
     el.attr("hidden").is_some()
-        || matches!(
-            el.name(),
-            "script"
-                | "template"
-                | "noscript"
-                | "iframe"
-                | "object"
-                | "embed"
-                | "svg"
-                | "audio"
-                | "video"
-                | "input"
-        )
-        || el.attr("style").unwrap_or_default().split(';').any(|d| {
-            d.split_once(':').is_some_and(|(property, value)| {
-                property.trim().eq_ignore_ascii_case("display")
-                    && value
-                        .trim()
-                        .trim_end_matches("!important")
-                        .trim()
-                        .eq_ignore_ascii_case("none")
-            })
-        })
+        || stripped(el.name())
+        || declared(el.attr("style").unwrap_or_default(), "display").is_some_and(|v| v == "none")
 }
 
 fn designed(node: ElementRef<'_>) -> bool {
@@ -408,8 +423,9 @@ fn designed_stylesheet(css: &str) -> bool {
     })
 }
 
-/// Whether declarations go beyond styling text. An inline `display: none` hides its element from
-/// both readers; in a stylesheet only the authored layout would apply it.
+/// Whether declarations go beyond styling text. The structured reader applies `display: none`,
+/// `visibility` and `white-space` only from inline styles; in a stylesheet only the authored
+/// layout would apply them.
 fn designed_declarations(css: &str, inline: bool) -> bool {
     css.split(';').any(|declaration| {
         let Some((property, value)) = declaration.split_once(':') else {
@@ -417,7 +433,8 @@ fn designed_declarations(css: &str, inline: bool) -> bool {
         };
         let property = property.trim().to_ascii_lowercase();
         let value = value.trim().trim_end_matches("!important").trim();
-        !(text_property(&property)
+        let inline_only = matches!(property.as_str(), "visibility" | "white-space");
+        !((text_property(&property) && (inline || !inline_only))
             || (inline && property == "display" && value.eq_ignore_ascii_case("none"))
             || (matches!(property.as_str(), "background" | "background-color")
                 && plain_paper(value)))
@@ -469,15 +486,87 @@ fn text_property(property: &str) -> bool {
         )
 }
 
-/// The structured body of an HTML message: its text, inline styles and blocks.
-pub fn html_body(html: &str) -> (String, Vec<BodySpan>, Vec<BodyBlock>) {
-    let body = Body::html(Html::parse_document(html).root_element());
+/// `pre-line` text: runs of spaces and tabs become one space, and none stays beside a line break.
+fn collapse_spaces(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut space = false;
+    for c in text.chars() {
+        match c {
+            ' ' | '\t' | '\r' => space = true,
+            '\n' => {
+                while out.ends_with(' ') {
+                    out.pop();
+                }
+                out.push('\n');
+                space = false;
+            }
+            c => {
+                if space && !out.ends_with('\n') {
+                    out.push(' ');
+                }
+                space = false;
+                out.push(c);
+            }
+        }
+    }
+    if space && !out.ends_with('\n') {
+        out.push(' ');
+    }
+    out
+}
+
+/// The value an inline style gives `property`, lowercased: the last declaration wins unless an
+/// earlier one is `!important`.
+fn declared(style: &str, property: &str) -> Option<String> {
+    let mut found: Option<(String, bool)> = None;
+    for declaration in style.split(';') {
+        let Some((key, value)) = declaration.split_once(':') else {
+            continue;
+        };
+        if !key.trim().eq_ignore_ascii_case(property) {
+            continue;
+        }
+        let value = value.trim().to_ascii_lowercase();
+        let important = value.ends_with("!important");
+        if found.as_ref().is_some_and(|(_, kept)| *kept && !important) {
+            continue;
+        }
+        let value = value.trim_end_matches("!important").trim().to_string();
+        found = Some((value, important));
+    }
+    found.map(|(value, _)| value)
+}
+
+/// Embedded content neither reader shows: the HTML renderer strips it, the structured reader
+/// skips it.
+fn stripped(name: &str) -> bool {
+    matches!(
+        name,
+        "script"
+            | "template"
+            | "noscript"
+            | "iframe"
+            | "object"
+            | "embed"
+            | "svg"
+            | "audio"
+            | "video"
+            | "input"
+    )
+}
+
+/// A letter's text with its inline styles and blocks, as the structured reader shows it.
+pub type StructuredBody = (String, Vec<BodySpan>, Vec<BodyBlock>);
+
+/// The structured body of an HTML message.
+pub fn html_body(html: &Html) -> StructuredBody {
+    let body = Body::html(html.root_element());
     (body.text, body.spans, body.blocks)
 }
 
 pub(crate) fn read(message: &Message<'_>) -> (String, Vec<BodySpan>, Vec<BodyBlock>) {
     if let Some(PartType::Html(html)) = message.html_part(0).map(|p| &p.body) {
-        let body = html_body(html);
+        let body = html_body(&Html::parse_document(html));
         if !body.2.is_empty()
             || !matches!(
                 message.text_part(0).map(|p| &p.body),
