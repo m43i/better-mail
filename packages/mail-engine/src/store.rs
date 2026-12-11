@@ -85,6 +85,7 @@ impl Engine {
     fn initialize(db: &Connection) -> Result<()> {
         db.execute_batch("
             CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL COLLATE NOCASE UNIQUE, profile TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS address_books(account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS calendar_versions(account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE, version TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS appointments(id TEXT PRIMARY KEY,data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS calendar_preferences(id INTEGER PRIMARY KEY CHECK(id=1),data BLOB NOT NULL);

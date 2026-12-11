@@ -19,6 +19,7 @@ impl InvitationSource for ExchangeServer {
                 }) {
                     let identifier = first(n, "ItemId")?;
                     let event = Appointment {
+                        calendar_id: None,
                         id: id(n, "ItemId")?,
                         title: value(n, "Subject").into(),
                         location: value(n, "Location").into(),

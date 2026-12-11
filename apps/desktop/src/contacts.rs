@@ -2,7 +2,7 @@ use crate::{
     i18n::Label,
     state::{Screen, State},
 };
-use mail_core::{Draft, Uuid};
+use mail_core::{Draft, MailError, Uuid};
 use mail_engine::contacts::Contact;
 use rune::TextEdit;
 
@@ -27,13 +27,15 @@ pub struct Directory {
     pub choose_sender: bool,
     pub limit: usize,
     pub loading: bool,
+    pub syncing: std::collections::BTreeSet<Uuid>,
+    pub sync_errors: std::collections::BTreeMap<Uuid, MailError>,
     revision: u64,
 }
 
 impl Directory {
     pub fn selected_person(&self) -> Option<&Contact> {
         let email = self.selected.as_deref()?;
-        self.people.iter().find(|c| c.email == email)
+        self.people.iter().find(|c| c.key() == email)
     }
     pub fn select(&mut self, email: String) {
         self.selected = Some(email);
@@ -84,6 +86,49 @@ impl State {
         self.contacts.limit = mail_core::PAGE_SIZE;
         self.notice.clear();
         self.reload_contacts();
+        self.sync_address_books();
+    }
+
+    pub fn sync_address_books(&mut self) {
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        for account in &self.accounts {
+            let id = account.id;
+            if !mail_engine::contacts::has_address_book(&account.provider)
+                || !self.contacts.syncing.insert(id)
+            {
+                continue;
+            }
+            self.contacts.sync_errors.remove(&id);
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                let result = mail_engine::Engine::open().and_then(|mut e| e.sync_address_book(id));
+                handle.update(move |s, _| {
+                    s.contacts.syncing.remove(&id);
+                    if !s.accounts.iter().any(|a| a.id == id) {
+                        return;
+                    }
+                    match result {
+                        Ok(()) => s.reload_contacts(),
+                        Err(error) => {
+                            s.contacts.sync_errors.insert(id, error);
+                        }
+                    }
+                });
+            });
+        }
+    }
+
+    pub fn reconnect_address_book(&mut self, account: Uuid) {
+        self.run(
+            Label::Browser,
+            move |e| e.reconnect(account),
+            |s, ()| {
+                s.sync_address_books();
+                s.reload_calendar();
+            },
+        );
     }
 
     pub fn reload_contacts(&mut self) {
@@ -128,7 +173,7 @@ impl State {
                 .people
                 .iter()
                 .find(|c| c.email.eq_ignore_ascii_case(&sender.email))
-                .map(|c| (c.email.clone(), c.id.is_some()));
+                .map(|c| (c.email.clone(), c.is_saved()));
             if let Some((email, saved)) = known {
                 s.select_contact(email);
                 if !saved {
@@ -158,6 +203,9 @@ impl State {
 
     pub fn contact_sender(&self) -> Option<Uuid> {
         let person = self.contacts.selected_person()?;
+        if person.email.is_empty() {
+            return None;
+        }
         let configured = |id: &Uuid| self.accounts.iter().any(|a| a.id == *id);
         self.contacts
             .sender

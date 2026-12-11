@@ -37,7 +37,18 @@ pub enum MailError {
     StaleMailbox,
     #[error("Reconnect {0} to grant permission to edit its calendar.")]
     CalendarConsent(String),
+    #[error("Reconnect this account to grant access to its address book.")]
+    ContactConsent,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AddressBookContact {
+    /// Opaque provider identity, scoped to the connected account.
+    pub id: String,
+    pub name: String,
+    pub emails: Vec<String>,
+    pub phones: Vec<String>,
+}
+
 pub type Result<T> = std::result::Result<T, MailError>;
 
 pub fn service<E: std::fmt::Display>(name: &'static str) -> impl FnOnce(E) -> MailError {

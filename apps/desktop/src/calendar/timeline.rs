@@ -21,7 +21,11 @@ use mail_core::{
 use mail_engine::tags::TagBook;
 use rune::{Cursor, Drag, El, TextStyle, Tx, col, el, row};
 
-pub(super) const HOUR: f32 = 56.;
+const HOUR_HEIGHTS: [f32; 5] = [32., 44., 56., 72., 96.];
+pub(super) const DEFAULT_ZOOM: usize = 2;
+#[cfg(test)]
+pub(super) const HOUR: f32 = HOUR_HEIGHTS[DEFAULT_ZOOM];
+const SCROLLER: &str = "calendar-time-scroll";
 pub(super) const GUTTER: f32 = 58.;
 /// Space above the first hour line so its label is not clipped.
 pub(super) const TOP: f32 = 10.;
@@ -179,10 +183,10 @@ fn zone_name() -> String {
         .unwrap_or_else(|| now.with_timezone(&Local).format("%:z").to_string())
 }
 
-/// Where the grid draws: the first hour shown and the width of a day column.
+/// Geometry shared by drawing, hit-testing, and drag gestures.
 #[derive(Clone, Copy)]
 struct Grid {
-    first: u32,
+    hour: f32,
     day_width: f32,
     columns: usize,
     single: bool,
@@ -190,13 +194,13 @@ struct Grid {
 
 impl Grid {
     fn y(self, minute: u32) -> f32 {
-        TOP + (minute as f32 - self.first as f32 * 60.) * HOUR / 60.
+        TOP + minute as f32 * self.hour / 60.
     }
     fn minute(self, y: f32) -> f32 {
-        self.first as f32 * 60. + (y - TOP) * 60. / HOUR
+        (y - TOP) * 60. / self.hour
     }
     fn height(self, start: u32, end: u32) -> f32 {
-        ((end - start) as f32 * HOUR / 60.).max(20.) - 2.
+        ((end - start) as f32 * self.hour / 60.).max(20.) - 2.
     }
     /// Whole columns the pointer travelled, kept inside the visible days.
     fn days(self, dx: f32, column: usize) -> i64 {
@@ -206,18 +210,6 @@ impl Grid {
         ((dx / self.day_width).round() as i64)
             .clamp(-(column as i64), (self.columns - 1 - column) as i64)
     }
-}
-
-/// Hours a new appointment being written needs on screen, so the grid shows its proposal.
-fn preview_hours(c: &Calendar, days: &[NaiveDate]) -> impl Iterator<Item = (u32, u32)> {
-    let when = c
-        .editor
-        .as_ref()
-        .filter(|f| f.is_new())
-        .and_then(|f| f.preview());
-    days.iter()
-        .filter_map(move |d| span_on(when.as_ref()?, *d))
-        .map(|(a, b, ..)| (a / 60, b.div_ceil(60)))
 }
 
 /// The text inside a block: title, time and, when tall enough, the place.
@@ -264,7 +256,13 @@ fn block_body(
 }
 
 /// A grab strip along one edge of a block that changes the appointment's length.
-fn resize_handle(slot: &Slot<'_>, edge: Edge, key: &str, [width, height]: [f32; 2]) -> El {
+fn resize_handle(
+    slot: &Slot<'_>,
+    edge: Edge,
+    key: &str,
+    grid: Grid,
+    [width, height]: [f32; 2],
+) -> El {
     let (start, end) = (i64::from(slot.start), i64::from(slot.end));
     let bounds = match edge {
         Edge::Start => (-start, end - start - SHORTEST),
@@ -284,7 +282,7 @@ fn resize_handle(slot: &Slot<'_>, edge: Edge, key: &str, [width, height]: [f32; 
                 &event,
                 edge,
                 bounds,
-                (0, d.dy * 60. / HOUR),
+                (0, d.dy * 60. / grid.hour),
                 Phase::of(d),
             );
         })
@@ -358,10 +356,16 @@ fn block(
     );
     if matches!(event.when, When::Timed { .. }) && height >= 22. {
         if !slot.before {
-            block = block.child(resize_handle(slot, Edge::Start, &key, [width, height]));
+            block = block.child(resize_handle(
+                slot,
+                Edge::Start,
+                &key,
+                grid,
+                [width, height],
+            ));
         }
         if !slot.after {
-            block = block.child(resize_handle(slot, Edge::End, &key, [width, height]));
+            block = block.child(resize_handle(slot, Edge::End, &key, grid, [width, height]));
         }
     }
     block
@@ -372,7 +376,7 @@ fn block(
                 &event,
                 Edge::Move,
                 bounds,
-                (grid.days(d.dx, column), d.dy * 60. / HOUR),
+                (grid.days(d.dx, column), d.dy * 60. / grid.hour),
                 Phase::of(d),
             );
         })
@@ -407,6 +411,7 @@ fn proposal(
 
 fn clock_of(when: &When) -> String {
     clock(&Appointment {
+        calendar_id: None,
         id: String::new(),
         title: String::new(),
         location: String::new(),
@@ -425,36 +430,15 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
         .filter(|d| c.show_day(*d))
         .collect();
     let day_slots: Vec<_> = days.iter().map(|d| slots(c, tags, *d)).collect();
-    let (first, last) = if c.preferences.full_day {
-        (0, 24)
-    } else {
-        (
-            day_slots
-                .iter()
-                .flatten()
-                .map(|s| s.start / 60)
-                .chain(preview_hours(c, &days).map(|(a, _)| a))
-                .min()
-                .unwrap_or(8)
-                .min(8),
-            day_slots
-                .iter()
-                .flatten()
-                .map(|s| s.end.div_ceil(60))
-                .chain(preview_hours(c, &days).map(|(_, b)| b))
-                .max()
-                .unwrap_or(19)
-                .clamp(19, 24),
-        )
-    };
+    let hour = HOUR_HEIGHTS[c.zoom];
     let count = days.len().max(1) as f32;
     let day_width = ((width - GUTTER - SCROLLBAR) / count).floor().max(24.);
     let total = day_width * count;
-    let height = (last - first) as f32 * HOUR;
+    let height = 24. * hour;
     let today = Local::now().date_naive();
     let single = c.period == Period::Day;
     let grid = Grid {
-        first,
+        hour,
         day_width,
         columns: days.len().max(1),
         single,
@@ -615,16 +599,17 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
     let now = Local::now();
     let minute = now.hour() * 60 + now.minute();
     let now_index = days.iter().position(|d| *d == today);
-    let now_shown = now_index.is_some() && minute >= first * 60 && minute <= last * 60;
+    let now_shown = now_index.is_some();
     let mut times = el().w(GUTTER).h(grid_height);
-    for hour in first..=last {
+    for hour in 0..=24 {
         // The current time label replaces an hour label it would collide with.
         if now_shown && (minute as i64 - hour as i64 * 60).abs() < 16 {
             continue;
         }
         times = times.child(
-            label(format!("{:02}:00", hour % 24), HOUR_LABEL, p.faint)
-                .absolute(0., TOP + (hour - first) as f32 * HOUR - 7.)
+            label(format!("{hour:02}:00"), HOUR_LABEL, p.faint)
+                .key(format!("calendar-hour-{hour}"))
+                .absolute(0., grid.y(hour * 60) - 7.)
                 .w(GUTTER - 10.)
                 .align(rune::Align::End),
         );
@@ -643,9 +628,9 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
             s.create_gesture(day, grid.minute(d.y), Phase::of(d));
         });
     let quiet = p.bg.mix(p.rule, 0.7);
-    for hour in first..=last {
+    for hour in 0..=24 {
         columns = columns.child(
-            el().absolute(0., TOP + (hour - first) as f32 * HOUR)
+            el().absolute(0., grid.y(hour * 60))
                 .size(total, 1.)
                 .fill(quiet),
         );
@@ -713,8 +698,6 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
             let Some((a, b, ..)) = span_on(&when, *date) else {
                 continue;
             };
-            let a = a.max(first * 60);
-            let b = b.min(last * 60).max(a + 1);
             let size = [day_width - 6., grid.height(a, b)];
             columns = columns.child(
                 proposal(p, color, &title, &when, size)
@@ -725,7 +708,7 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
         }
     }
     if let Some(index) = now_index.filter(|_| now_shown) {
-        let y = TOP + (minute - first * 60) as f32 * HOUR / 60.;
+        let y = grid.y(minute);
         let x = index as f32 * day_width;
         columns = columns
             .child(
@@ -753,7 +736,26 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
                 .child(label(now.format("%H:%M").to_string(), HOUR_LABEL, p.accent)),
         );
     }
-    let body = row().w_full().child(times).child(columns);
+    let offset = c.time_offset.clone();
+    let body = row()
+        .key(if c.preferences.full_day {
+            "midnight-grid"
+        } else {
+            "workday-grid"
+        })
+        .w_full()
+        .h(grid_height)
+        .min_h(grid_height)
+        .on_mount(|s: &mut State, tx| {
+            let start = if s.calendar.preferences.full_day {
+                0.
+            } else {
+                8.
+            };
+            tx.scroll_to_instant(SCROLLER, 0., start * HOUR_HEIGHTS[s.calendar.zoom]);
+        })
+        .child(times)
+        .child(columns);
     col()
         .key("calendar-timeline")
         .w_full()
@@ -761,7 +763,63 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
         .min_h(0.)
         .child(headers)
         .child(all_day)
-        .child(scroll(col().w_full().child(body)).grow(1.))
+        .child(
+            scroll(col().w_full().child(body))
+                .key(SCROLLER)
+                .grow(1.)
+                .on_scroll_offset(move |pos| offset.set(pos.offset[1])),
+        )
+}
+
+glyph!(ZOOM_OUT, "M5 12h14");
+glyph!(ZOOM_IN, "M5 12h14 M12 5v14");
+
+pub(super) fn zoom_controls(s: &State, p: Palette) -> El {
+    let zoom = s.calendar.zoom;
+    row().center_y().children(
+        [
+            (
+                "calendar-zoom-out",
+                L::CalendarZoomOut,
+                &ZOOM_OUT,
+                zoom.checked_sub(1),
+            ),
+            (
+                "calendar-zoom-in",
+                L::CalendarZoomIn,
+                &ZOOM_IN,
+                (zoom + 1 < HOUR_HEIGHTS.len()).then_some(zoom + 1),
+            ),
+        ]
+        .into_iter()
+        .map(|(key, name, glyph, next)| {
+            el().key(key)
+                .label(name.get())
+                .help(name.get())
+                .role("button")
+                .cursor(Cursor::Pointer)
+                .size(26., 28.)
+                .center()
+                .radius(6.)
+                .hover(p.hover)
+                .focusable(true)
+                .disabled(next.is_none())
+                .child(rune::icon(glyph, 15.).color(if next.is_some() { p.muted } else { p.faint }))
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Some(next) = next {
+                        let offset = s.calendar.time_offset.get();
+                        let scale = HOUR_HEIGHTS[next] / HOUR_HEIGHTS[s.calendar.zoom];
+                        let anchored = if offset > TOP {
+                            TOP + (offset - TOP) * scale
+                        } else {
+                            offset
+                        };
+                        s.calendar.zoom = next;
+                        tx.scroll_to_instant(SCROLLER, 0., anchored);
+                    }
+                })
+        }),
+    )
 }
 
 #[cfg(test)]

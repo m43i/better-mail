@@ -11,7 +11,7 @@ use crate::{
 use chrono::{Datelike, Days, Local, NaiveDate};
 use mail_core::{
     Uuid,
-    calendar::{Appointment, When},
+    calendar::{Appointment, CalendarCollection, When},
 };
 use mail_engine::tags::TagTarget;
 use rune::{Color, El, TextStyle, col, el, icon, row};
@@ -42,12 +42,55 @@ pub(super) fn clock(e: &Appointment) -> String {
 pub(super) fn tint(source: Option<Uuid>, p: Palette) -> Color {
     source.map(account_tint).unwrap_or(p.accent)
 }
+pub(super) fn collection_name(collection: &CalendarCollection) -> &str {
+    if collection.name.is_empty() {
+        L::UnnamedCalendar.get()
+    } else {
+        &collection.name
+    }
+}
+
+pub(super) fn collection_color(account: Uuid, collection: &CalendarCollection) -> Color {
+    collection
+        .color
+        .as_deref()
+        .and_then(rune::color::hex)
+        .map(|color| color.alpha(1.))
+        .unwrap_or_else(|| {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut hash = DefaultHasher::new();
+            (account, &collection.id).hash(&mut hash);
+            rune::oklch(0.65, 0.12, (hash.finish() % 360) as f32)
+        })
+}
+
+pub(super) fn calendar_name<'a>(s: &'a State, source: Option<Uuid>, e: &Appointment) -> &'a str {
+    if let Some(collection) = s.calendar.collection(source, e) {
+        return collection_name(collection);
+    }
+    s.accounts
+        .iter()
+        .find(|a| Some(a.id) == source)
+        .map_or(L::LocalCalendar.get(), |a| &a.email)
+}
+
 /// The first visible tag colors an appointment; untagged ones use their calendar's color.
 pub(super) fn event_color(s: &State, source: Option<Uuid>, e: &Appointment, p: Palette) -> Color {
     s.shown_tags(&TagTarget::appointment(source, &e.id))
         .into_iter()
         .find(|t| !s.calendar.preferences.hidden_tags.contains(&t.id))
-        .map_or_else(|| tint(source, p), |t| tag_color(t.color, p))
+        .map_or_else(
+            || {
+                source
+                    .and_then(|id| {
+                        s.calendar
+                            .collection(source, e)
+                            .map(|calendar| collection_color(id, calendar))
+                    })
+                    .unwrap_or_else(|| tint(source, p))
+            },
+            |t| tag_color(t.color, p),
+        )
 }
 /// The soft surface behind an appointment.
 pub(super) fn event_fill(color: Color, p: Palette) -> Color {
@@ -65,6 +108,9 @@ pub(super) fn event_hint(s: &State, source: Option<Uuid>, e: &Appointment) -> St
     let mut hint = format!("{} · {}", title_of(e), clock(e));
     if !e.location.is_empty() {
         hint = format!("{hint} · {}", e.location);
+    }
+    if let Some(collection) = s.calendar.collection(source, e) {
+        hint = format!("{hint} · {}", collection_name(collection));
     }
     for tag in s.shown_tags(&TagTarget::appointment(source, &e.id)) {
         hint = format!("{hint} · {}", tag.name);
@@ -172,6 +218,7 @@ struct Fit {
     panel: bool,
     /// Everything fits on one line; otherwise the controls take a second line.
     single_line: bool,
+    time_grid: bool,
 }
 
 fn header(s: &State, p: Palette, fit: Fit) -> El {
@@ -249,6 +296,7 @@ fn header(s: &State, p: Palette, fit: Fit) -> El {
             )
             .to_string()
     };
+    let timed = fit.time_grid;
     let nav = row()
         .gap(1.)
         .center_y()
@@ -266,10 +314,12 @@ fn header(s: &State, p: Palette, fit: Fit) -> El {
         }))
         .child(icon_button(p, "next-month", L::Next, &ARROW, |s| {
             s.shift_calendar(true)
-        }));
+        }))
+        .children((timed && !fit.single_line).then(|| super::timeline::zoom_controls(s, p)));
     let mut actions = row()
         .gap(if tight { 2. } else { 6. })
         .center_y()
+        .children((timed && fit.single_line).then(|| super::timeline::zoom_controls(s, p)))
         .child(super::invites::trigger(s, p))
         .child(icon_button(
             p,
@@ -479,6 +529,7 @@ pub fn view(s: &State, p: Palette, width: f32) -> El {
         navigator,
         panel: panel_fits,
         single_line: content >= 1040.,
+        time_grid: c.period == Period::Day || (c.period == Period::Week && content >= 560.),
     };
     let mut shell = row()
         .key("calendar-shell")
@@ -513,7 +564,7 @@ pub fn view(s: &State, p: Palette, width: f32) -> El {
     column = column.child(match c.period {
         Period::Month => month_grid(s, p, content, compact),
         Period::Year => year(s, p, content),
-        Period::Week if content < 560. => agenda(s, p),
+        Period::Week if !fit.time_grid => agenda(s, p),
         _ => super::timeline::view(s, p, content),
     });
     let body = row()

@@ -161,7 +161,7 @@ pub fn adjusted(when: &When, edge: Edge, days: i64, minutes: i64) -> Option<When
 
 /// Why an appointment can't be dragged, or `None` when it can.
 pub(crate) fn locked(s: &State, source: Option<Uuid>, event: &Appointment) -> Option<L> {
-    if !s.can_edit_calendar(source) {
+    if !s.can_edit_appointment(source, event) {
         return Some(L::ReadOnlyCalendar);
     }
     let series = source.is_none()

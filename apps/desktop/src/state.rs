@@ -180,6 +180,8 @@ impl State {
                 s.sync_native_calendar(true);
                 s.reload_tags();
                 if !s.accounts.is_empty() {
+                    s.reload_contacts();
+                    s.sync_address_books();
                     if let Some(handle) = s.handle.clone() {
                         s.downloads.catch_up(handle);
                     }
@@ -551,6 +553,7 @@ impl State {
     fn added(&mut self, account: Account) {
         let id = account.id;
         self.accounts.push(account);
+        self.sync_address_books();
         if self.calendar.preferences.publish_to_desktop {
             self.sync_native_calendar(true);
         }
@@ -568,6 +571,10 @@ impl State {
             move |e| e.remove(id),
             move |s, ()| {
                 s.accounts.retain(|a| a.id != id);
+                s.contacts.sync_errors.remove(&id);
+                s.reload_contacts();
+                s.calendar.collections.remove(&id);
+                s.calendar.events.retain(|(source, _)| *source != Some(id));
                 if s.calendar.preferences.publish_to_desktop {
                     s.sync_native_calendar(true);
                 }

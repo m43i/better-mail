@@ -195,6 +195,7 @@ fn calendar_should_show_the_same_appointment_across_periods() {
     crate::scenes::mailbox(&mut s);
     let d = s.calendar.date;
     let event = Appointment {
+        calendar_id: None,
         id: "abc".into(),
         title: "Editorial meeting".into(),
         location: "Studio".into(),
@@ -324,6 +325,34 @@ fn contacts_can_search_edit_and_compose_from_a_chosen_account_on_a_narrow_window
 }
 
 #[test]
+fn the_contacts_view_should_show_synced_contacts_and_keep_mail_suggestions_out_of_the_list() {
+    let mut s = State::default();
+    crate::scenes::contacts(&mut s);
+    let account = s.accounts[1].id;
+    let key = format!("address-book:{account}:studio");
+    let mut people = std::mem::take(&mut s.contacts.people).to_vec();
+    people.push(mail_engine::contacts::Contact {
+        name: "Studio phone".into(),
+        address_books: vec![account],
+        phones: vec!["+49 555 123".into()],
+        provider_key: Some(key.clone()),
+        ..Default::default()
+    });
+    s.contacts.people = people.into_iter().collect();
+    let mut rt = runtime(s, 1180.);
+    assert!(rt.find("contact-morgan@example.org").is_none());
+    assert!(rt.find("contact-hello@example.com").is_some());
+    press(&mut rt, &format!("contact-{key}"));
+    assert!(rt.find("contact-compose").is_none());
+    assert!(
+        rt.accessibility_tree()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label().or(node.value()) == Some("+49 555 123"))
+    );
+}
+
+#[test]
 fn contacts_rail_opens_directory_and_an_existing_contact_can_be_edited() {
     let mut s = State::default();
     crate::scenes::contacts(&mut s);
@@ -404,8 +433,6 @@ fn appointment_destination_picker_targets_the_selected_cloud_account_and_omits_r
         rt.state.calendar.editor.as_ref().unwrap().source,
         Some(account)
     );
-    assert!(rt.state.can_edit_calendar(Some(account)));
-    assert!(!rt.state.can_edit_calendar(Some(readonly)));
 }
 
 mod reply_preferences;

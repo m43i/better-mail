@@ -19,7 +19,7 @@ use chrono::{Datelike, Days, Local, Months, NaiveDate};
 pub use editor::EventForm;
 use mail_core::{
     Uuid,
-    calendar::{Appointment, DateRange},
+    calendar::{Appointment, CalendarAgenda, CalendarCollection, DateRange},
 };
 use mail_engine::{
     CalendarPreferences, Engine, WeekStart,
@@ -40,6 +40,7 @@ pub struct Calendar {
     pub preferences: CalendarPreferences,
     options: Option<CalendarPreferences>,
     pub events: Vec<(Option<Uuid>, Appointment)>,
+    pub(crate) collections: std::collections::BTreeMap<Uuid, Vec<CalendarCollection>>,
     pub local_records: std::collections::HashMap<String, mail_engine::LocalAppointment>,
     pub delete_prompt: Option<(Option<Uuid>, String)>,
     pub editor: Option<EventForm>,
@@ -56,6 +57,8 @@ pub struct Calendar {
     pub show_sidebar: bool,
     /// First day of the month the navigator shows when it differs from the selected date's.
     navigator: Option<NaiveDate>,
+    zoom: usize,
+    time_offset: std::rc::Rc<std::cell::Cell<f32>>,
     request: u64,
     pending: usize,
     warnings: Vec<String>,
@@ -70,6 +73,7 @@ impl Default for Calendar {
             preferences: CalendarPreferences::default(),
             options: None,
             events: vec![],
+            collections: Default::default(),
             local_records: Default::default(),
             delete_prompt: None,
             editor: None,
@@ -81,6 +85,8 @@ impl Default for Calendar {
             reconnect_calendar: None,
             show_sidebar: false,
             navigator: None,
+            zoom: timeline::DEFAULT_ZOOM,
+            time_offset: Default::default(),
             request: 0,
             pending: 0,
             warnings: vec![],
@@ -97,6 +103,25 @@ impl Calendar {
                 (start.with_timezone(&Local).date_naive(), Some(start))
             }
         });
+    }
+
+    fn replace_agenda(&mut self, account: Option<Uuid>, agenda: CalendarAgenda) {
+        if let Some(id) = account {
+            self.collections.insert(id, agenda.collections);
+        }
+        self.replace_events(account, agenda.events);
+    }
+
+    fn collection(
+        &self,
+        account: Option<Uuid>,
+        event: &Appointment,
+    ) -> Option<&CalendarCollection> {
+        let id = event.calendar_id.as_deref()?;
+        self.collections
+            .get(&account?)?
+            .iter()
+            .find(|calendar| calendar.id == id)
     }
 
     pub fn message_date(&self, date: chrono::DateTime<chrono::Utc>) -> String {
@@ -149,7 +174,14 @@ impl Calendar {
     }
     /// Hidden calendars stay out of view, as do appointments whose tags are all hidden.
     pub fn visible(&self, tags: &TagBook, source: Option<Uuid>, event: &Appointment) -> bool {
-        if self.preferences.hidden_sources.contains(&source) || !self.matches(event) {
+        if self.preferences.hidden_sources.contains(&source)
+            || source.is_some_and(|id| {
+                !self
+                    .preferences
+                    .collection_visible(id, event.calendar_id.as_deref())
+            })
+            || !self.matches(event)
+        {
             return false;
         }
         let on = tags.on(&TagTarget::appointment(source, &event.id));
@@ -247,20 +279,27 @@ impl State {
             std::thread::spawn(move || {
                 let result = Engine::open().and_then(|mut e| match account {
                     Some(id) => e
-                        .appointments_with_saved(id, range, |events| {
-                            let events = events.to_vec();
+                        .calendar_agenda_with_saved(id, range, |agenda| {
+                            let agenda = agenda.clone();
                             handle.update_if(move |s, _| {
                                 if s.calendar.request != request {
                                     return false;
                                 }
-                                s.calendar.replace_events(Some(id), events);
+                                s.calendar.replace_agenda(Some(id), agenda);
                                 true
                             });
                         })
                         .map(|s| (s.value, s.warning, None)),
-                    None => e
-                        .local_agenda(range)
-                        .map(|v| (v.events, None, Some(v.records))),
+                    None => e.local_agenda(range).map(|v| {
+                        (
+                            CalendarAgenda {
+                                events: v.events,
+                                ..Default::default()
+                            },
+                            None,
+                            Some(v.records),
+                        )
+                    }),
                 });
                 handle.update(move |s, _| {
                     let c = &mut s.calendar;
@@ -269,11 +308,11 @@ impl State {
                     }
                     c.pending = c.pending.saturating_sub(1);
                     match result {
-                        Ok((rows, warning, local)) => {
+                        Ok((agenda, warning, local)) => {
                             if let Some(records) = local {
                                 c.local_records = records;
                             }
-                            c.replace_events(account, rows);
+                            c.replace_agenda(account, agenda);
                             if let Some(w) = warning {
                                 c.warnings.push(format!("{name} · {w}"));
                             }
@@ -292,11 +331,13 @@ impl State {
         change(&mut prefs);
         let apply = |s: &mut State, prefs: CalendarPreferences| {
             let reload = s.calendar.preferences.hidden_sources != prefs.hidden_sources;
+            let publishing_changed =
+                reload || s.calendar.preferences.hidden_collections != prefs.hidden_collections;
             s.calendar.preferences = prefs;
+            if publishing_changed && s.calendar.preferences.publish_to_desktop {
+                s.sync_native_calendar(true);
+            }
             if reload {
-                if s.calendar.preferences.publish_to_desktop {
-                    s.sync_native_calendar(true);
-                }
                 s.reload_calendar();
             }
         };

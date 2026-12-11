@@ -186,13 +186,13 @@ catalog! {
     ContactName: "Name","Name","Nom";
     NewContact: "New contact","Neuer Kontakt","Nouveau contact";
     SearchContacts: "Search contacts","Kontakte suchen","Rechercher un contact";
+    AddressBookConsent: "Reconnect to sync this address book.","Erneut verbinden, um dieses Adressbuch zu synchronisieren.","Reconnectez le compte pour synchroniser ce carnet d’adresses.";
     NoContacts: "No contacts yet","Noch keine Kontakte","Aucun contact pour le moment";
     NoMatchingContacts: "No matching contacts","Keine passenden Kontakte","Aucun contact correspondant";
     SelectContact: "Select a contact","Kontakt auswählen","Sélectionnez un contact";
-    SavedContacts: "Saved contacts","Gespeicherte Kontakte","Contacts enregistrés";
-    FromMail: "From mail","Aus E-Mails","Issus des e-mails";
     DeleteContact: "Delete contact?","Kontakt löschen?","Supprimer le contact ?";
-    SaveContact: "Save contact","Kontakt speichern","Enregistrer le contact";
+    SaveContact: "Save a local copy","Lokale Kopie speichern","Enregistrer une copie locale";
+    SyncedContactFrom: "Synced from {accounts}","Synchronisiert über {accounts}","Synchronisé depuis {accounts}";
     EnterMail: "Enter your email","Gib deine E-Mail-Adresse ein","Saisissez votre adresse e-mail";
     FindProvider: "We’ll find the settings for your mailbox.","Wir suchen die Einstellungen für dein Postfach.","Nous trouverons les paramètres de votre boîte mail.";
     Continue: "Continue","Weiter","Continuer";
@@ -271,7 +271,10 @@ catalog! {
     NativeCalendarConnected: "Better Mail is linked to your desktop calendar.","Better Mail ist mit deinem Systemkalender verbunden.","Better Mail est lié au calendrier du bureau.";
     NativeCalendarHandedOff: "Confirm the subscription in your calendar app.","Bestätige das Abonnement in deiner Kalender-App.","Confirmez l’abonnement dans votre application de calendrier.";
     NativeCalendarCopyHint: "Copy the subscription link and add it in a calendar app on this device.","Kopiere den Abo-Link und füge ihn in einer Kalender-App auf diesem Gerät hinzu.","Copiez le lien d’abonnement dans une application de calendrier de cet appareil.";
-    FullDayTimeline: "24-hour timeline","24-Stunden-Zeitleiste","Afficher les 24 heures";
+    UnnamedCalendar: "Unnamed calendar","Unbenannter Kalender","Calendrier sans nom";
+    FullDayTimeline: "Start the time grid at midnight","Zeitraster um Mitternacht beginnen","Commencer la grille horaire à minuit";
+    CalendarZoomOut: "Zoom out of time grid","Zeitraster verkleinern","Réduire le zoom de la grille horaire";
+    CalendarZoomIn: "Zoom in on time grid","Zeitraster vergrößern","Agrandir la grille horaire";
     Week: "Week","Woche","Semaine";
     Month: "Month","Monat","Mois";
     Year: "Year","Jahr","Année";

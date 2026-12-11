@@ -131,6 +131,39 @@ impl ExchangeServer {
         }
         read(root)
     }
+    fn folders_of_class(&self, class: &str, kind: &str) -> Result<Vec<(String, String)>> {
+        let deleted: std::collections::HashSet<_> = self
+            .folders_in("deleteditems", class, kind)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let mut folders = self.folders_in("msgfolderroot", class, kind)?;
+        folders.retain(|(id, _)| !deleted.contains(id));
+        Ok(folders)
+    }
+
+    fn folders_in(&self, parent: &str, class: &str, kind: &str) -> Result<Vec<(String, String)>> {
+        let mut folders = Vec::new();
+        let mut start = 0;
+        loop {
+            let body = format!(
+                r#"<m:FindFolder Traversal="Deep"><m:FolderShape><t:BaseShape>Default</t:BaseShape></m:FolderShape><m:IndexedPageFolderView MaxEntriesReturned="100" Offset="{start}" BasePoint="Beginning"/><m:Restriction><t:IsEqualTo><t:FieldURI FieldURI="folder:FolderClass"/><t:FieldURIOrConstant><t:Constant Value="{class}"/></t:FieldURIOrConstant></t:IsEqualTo></m:Restriction><m:ParentFolderIds><t:DistinguishedFolderId Id="{parent}"/></m:ParentFolderIds></m:FindFolder>"#
+            );
+            let next = self.call("FindFolder", &body, |root| {
+                let root = first(root, "RootFolder")?;
+                for folder in first(root, "Folders")?
+                    .children()
+                    .filter(|n| n.has_tag_name((T, kind)))
+                {
+                    folders.push((id(folder, "FolderId")?, value(folder, "DisplayName").into()));
+                }
+                offset(root, start)
+            })?;
+            let Some(next) = next else { return Ok(folders) };
+            start = next;
+        }
+    }
+
     fn distinguished(&self, folder: &str) -> Result<String> {
         self.call("GetFolder",&format!(r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds><t:DistinguishedFolderId Id="{}"/></m:FolderIds></m:GetFolder>"#,escape(folder)),|root|id(root,"FolderId"))
     }
@@ -441,23 +474,29 @@ impl Outbox for ExchangeServer {
     }
 }
 
-impl mail_core::calendar::CalendarSource for ExchangeServer {
-    fn appointments(
+impl ExchangeServer {
+    fn calendar_events(
         &self,
+        folder: Option<&str>,
         range: mail_core::calendar::DateRange,
     ) -> Result<Vec<mail_core::calendar::Appointment>> {
         use mail_core::calendar::*;
         let (start, end) = range.bounds()?;
+        let parent = folder.map_or_else(
+            || r#"<t:DistinguishedFolderId Id="calendar"/>"#.to_owned(),
+            |id| format!(r#"<t:FolderId Id="{}"/>"#, escape(id)),
+        );
         let request = format!(
-            r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="calendar:Location"/><t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/><t:FieldURI FieldURI="calendar:IsAllDayEvent"/></t:AdditionalProperties></m:ItemShape><m:CalendarView StartDate="{start}" EndDate="{end}"/><m:ParentFolderIds><t:DistinguishedFolderId Id="calendar"/></m:ParentFolderIds></m:FindItem>"#
+            r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="calendar:Location"/><t:FieldURI FieldURI="calendar:Start"/><t:FieldURI FieldURI="calendar:End"/><t:FieldURI FieldURI="calendar:IsAllDayEvent"/></t:AdditionalProperties></m:ItemShape><m:CalendarView StartDate="{start}" EndDate="{end}"/><m:ParentFolderIds>{parent}</m:ParentFolderIds></m:FindItem>"#
         );
         let (rows, complete) = self.call("FindItem", &request, |root| {
-            let folder = first(root, "RootFolder")?;
-            let rows = folder
+            let results = first(root, "RootFolder")?;
+            let rows = results
                 .descendants()
                 .filter(|n| n.has_tag_name((T, "CalendarItem")))
                 .map(|n| {
                     Ok(Appointment {
+                        calendar_id: None,
                         id: id(n, "ItemId")?,
                         title: value(n, "Subject").into(),
                         location: value(n, "Location").into(),
@@ -471,7 +510,7 @@ impl mail_core::calendar::CalendarSource for ExchangeServer {
                 .collect::<Result<Vec<_>>>()?;
             Ok((
                 rows,
-                folder.attribute("IncludesLastItemInRange") != Some("false"),
+                results.attribute("IncludesLastItemInRange") != Some("false"),
             ))
         })?;
         if complete {
@@ -483,19 +522,25 @@ impl mail_core::calendar::CalendarSource for ExchangeServer {
                 "Exchange returned an incomplete calendar day.".into(),
             ));
         }
-        let mut events = self.appointments(DateRange {
-            start: range.start,
-            end: middle,
-        })?;
+        let mut events = self.calendar_events(
+            folder,
+            DateRange {
+                start: range.start,
+                end: middle,
+            },
+        )?;
         let mut ids = events
             .iter()
             .map(|e| e.id.clone())
             .collect::<std::collections::HashSet<_>>();
         events.extend(
-            self.appointments(DateRange {
-                start: middle,
-                end: range.end,
-            })?
+            self.calendar_events(
+                folder,
+                DateRange {
+                    start: middle,
+                    end: range.end,
+                },
+            )?
             .into_iter()
             .filter(|e| ids.insert(e.id.clone())),
         );
@@ -530,4 +575,35 @@ mod tests {
         post.assert();
     }
 }
+impl mail_core::calendar::CalendarSource for ExchangeServer {
+    fn appointments(
+        &self,
+        range: mail_core::calendar::DateRange,
+    ) -> Result<Vec<mail_core::calendar::Appointment>> {
+        self.calendar_events(None, range)
+    }
+
+    fn agenda(
+        &self,
+        range: mail_core::calendar::DateRange,
+    ) -> Result<mail_core::calendar::CalendarAgenda> {
+        use mail_core::calendar::{CalendarAgenda, CalendarCollection};
+        let mut agenda = CalendarAgenda::default();
+        for (id, name) in self.folders_of_class("IPF.Appointment", "CalendarFolder")? {
+            let events = self.calendar_events(Some(&id), range);
+            agenda.add_collection(
+                CalendarCollection {
+                    id,
+                    name,
+                    color: None,
+                    writable: false,
+                },
+                events,
+            );
+        }
+        Ok(agenda)
+    }
+}
+
+mod address_book;
 mod invitations;

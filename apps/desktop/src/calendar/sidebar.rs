@@ -1,5 +1,8 @@
 //! The date navigator with calendar and tag visibility. Every change here stays on this device.
-use super::{Period, views::tint};
+use super::{
+    Period,
+    views::{collection_color, collection_name, tint},
+};
 use crate::{
     i18n::{Label as L, calendar_locale},
     state::State,
@@ -235,6 +238,30 @@ pub(super) fn view(s: &State, p: Palette, compact: bool) -> El {
             .role("checkbox")
             .checked(visible),
         );
+        if let Some(account) = source
+            && let Some(collections) = c.collections.get(&account)
+        {
+            for calendar in collections {
+                let id = calendar.id.clone();
+                let name = collection_name(calendar);
+                let checked = visible && c.preferences.collection_visible(account, Some(&id));
+                calendars = calendars.child(
+                    press(
+                        visibility(p, name, collection_color(account, calendar), checked).ml(16.),
+                        format!("sidebar-collection-{account}-{id}"),
+                        name,
+                        move |s| {
+                            s.change_calendar_preferences(|prefs| {
+                                prefs.toggle_collection(account, &id)
+                            })
+                        },
+                    )
+                    .role("checkbox")
+                    .checked(checked)
+                    .disabled(!visible),
+                );
+            }
+        }
     }
     body = body.child(calendars);
     body = body.child(caption(

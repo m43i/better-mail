@@ -98,7 +98,7 @@ mod tests {
         let base = "/calendars/primary/events";
         let get=server.mock("GET",base).match_query(mockito::Matcher::Any).with_body(r#"{"items":[{"id":"inv","etag":"v2","summary":"Design","start":{"date":"2026-12-11"},"end":{"date":"2026-12-12"},"organizer":{"email":"host@example.org"},"attendees":[{"email":"alias@example.org","self":true,"responseStatus":"needsAction"},{"email":"other@example.org","responseStatus":"accepted"}]}]}"#).create();
         let patch=server.mock("PATCH","/calendars/primary/events/inv").match_query(mockito::Matcher::UrlEncoded("sendUpdates".into(),"all".into())).match_header("if-match","v2").match_body(mockito::Matcher::Json(json!({"attendeesOmitted":true,"attendees":[{"email":"alias@example.org","responseStatus":"accepted"}]}))).create();
-        let api = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap());
+        let api = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap(), false);
         let inbox = api.invitations("account@example.org").unwrap();
         api.respond(&inbox[0], Rsvp::Accept).unwrap();
         get.assert();

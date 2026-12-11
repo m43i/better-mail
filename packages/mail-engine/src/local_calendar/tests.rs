@@ -13,6 +13,7 @@ fn range(a: &str, b: &str) -> DateRange {
 fn series(when: When, frequency: Frequency) -> LocalAppointment {
     LocalAppointment {
         event: Appointment {
+            calendar_id: None,
             id: Uuid::new_v4().to_string(),
             title: "Proofs".into(),
             location: "Library".into(),

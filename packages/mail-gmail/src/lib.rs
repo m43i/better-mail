@@ -1,4 +1,6 @@
 //! Gmail labels and messages through the Gmail v1 API.
+mod address_book;
+pub use address_book::address_book_contacts;
 mod calendar;
 use base64::{
     Engine as _,

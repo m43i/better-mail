@@ -96,6 +96,26 @@ pub(super) fn view(s: &State, p: Palette, prefs: &CalendarPreferences) -> El {
                 }
             },
         ));
+        let Some(account) = source else { continue };
+        let Some(collections) = s.calendar.collections.get(&account) else {
+            continue;
+        };
+        let shown = !prefs.hidden_sources.contains(&source);
+        for calendar in collections {
+            let id = calendar.id.clone();
+            fields = fields.child(
+                toggle(
+                    p,
+                    format!("calendar-collection-{account}-{id}"),
+                    super::views::collection_name(calendar),
+                    Some(super::views::collection_color(account, calendar)),
+                    shown && prefs.collection_visible(account, Some(&id)),
+                    move |prefs| prefs.toggle_collection(account, &id),
+                )
+                .ml(16.)
+                .disabled(!shown),
+            );
+        }
     }
     let mut days = row()
         .role("radiogroup")
@@ -291,10 +311,15 @@ impl State {
                 let source_changed = s.calendar.preferences.hidden_sources != prefs.hidden_sources;
                 let range_changed = old_week_start != prefs.week_start
                     && matches!(s.calendar.period, Period::Week | Period::Month);
+                let collections_changed =
+                    s.calendar.preferences.hidden_collections != prefs.hidden_collections;
                 let changed = s.calendar.preferences.publish_to_desktop != prefs.publish_to_desktop;
                 s.calendar.native.connect_when_ready = changed && prefs.publish_to_desktop;
                 s.calendar.preferences = prefs;
-                if changed || (source_changed && s.calendar.preferences.publish_to_desktop) {
+                if changed
+                    || ((source_changed || collections_changed)
+                        && s.calendar.preferences.publish_to_desktop)
+                {
                     s.sync_native_calendar(true);
                 }
                 s.calendar.options = None;

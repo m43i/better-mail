@@ -83,12 +83,13 @@ impl CalendarWriter for GoogleCalendar {
             patch.insert("end".into(), end);
         }
         if !patch.is_empty() {
+            let (id, calendar) = original
+                .id
+                .split_once('|')
+                .unwrap_or((&original.id, "primary"));
             execute(
                 self.0
-                    .request(
-                        Method::PATCH,
-                        &["calendars", "primary", "events", &original.id],
-                    )?
+                    .request(Method::PATCH, &["calendars", calendar, "events", id])?
                     .json(&patch),
             )?;
         }
@@ -96,9 +97,10 @@ impl CalendarWriter for GoogleCalendar {
     }
 
     fn delete(&self, id: &str) -> Result<()> {
+        let (id, calendar) = id.split_once('|').unwrap_or((id, "primary"));
         let res = self
             .0
-            .request(Method::DELETE, &["calendars", "primary", "events", id])?
+            .request(Method::DELETE, &["calendars", calendar, "events", id])?
             .send()
             .map_err(|e| service("Google Calendar")(e.without_url()))?;
         if !matches!(res.status(), StatusCode::NOT_FOUND | StatusCode::GONE) {
@@ -117,11 +119,12 @@ mod tests {
     #[test]
     fn primary_calendar_uses_stable_id_and_patches_only_edited_fields() {
         let mut server = mockito::Server::new();
-        let source = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap());
+        let source = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap(), false);
         let request = Uuid::new_v4();
         let id = request.simple().to_string();
         let path = format!("/calendars/primary/events/{id}");
         let mut event = Appointment {
+            calendar_id: None,
             id: request.to_string(),
             title: "Deadline".into(),
             location: "Desk".into(),
@@ -155,10 +158,11 @@ mod tests {
     #[test]
     fn retry_after_an_ambiguous_google_creation_recovers_matching_event() {
         let mut server = mockito::Server::new();
-        let source = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap());
+        let source = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap(), false);
         let request = Uuid::new_v4();
         let id = request.simple().to_string();
         let event = Appointment {
+            calendar_id: None,
             id: request.to_string(),
             title: "Trip".into(),
             location: String::new(),

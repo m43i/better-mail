@@ -10,7 +10,7 @@ impl Engine {
         account: Uuid,
         revision: &str,
         range: DateRange,
-    ) -> Result<Option<Vec<Appointment>>> {
+    ) -> Result<Option<CalendarAgenda>> {
         let sql =
             "SELECT resource,data FROM cache WHERE account=?1 AND kind='calendar' AND folder=?2
             AND substr(resource,1,instr(resource,'/')-1) < ?3
@@ -28,6 +28,7 @@ impl Engine {
         let mut covered: Vec<DateRange> = Vec::new();
         let mut missing = vec![range];
         let mut events = BTreeMap::new();
+        let mut collections = None;
         while !missing.is_empty()
             && let Some(row) = rows.next().map_err(db)?
         {
@@ -43,9 +44,10 @@ impl Engine {
                 continue;
             }
             let bytes: Vec<u8> = row.get(1).map_err(db)?;
-            let items: Vec<Appointment> =
+            let agenda: CalendarAgenda =
                 serde_json::from_slice(&bytes).map_err(service("Saved appointments"))?;
-            for item in items {
+            collections.get_or_insert(agenda.collections);
+            for item in agenda.events {
                 if range.contains(&item) && !covered.iter().any(|r| r.contains(&item)) {
                     events.entry(item.id.clone()).or_insert(item);
                 }
@@ -69,13 +71,91 @@ impl Engine {
                 .collect();
             covered.push(page);
         }
-        Ok((!covered.is_empty()).then(|| events.into_values().collect()))
+        Ok(collections.map(|collections| CalendarAgenda {
+            events: events.into_values().collect(),
+            collections,
+            ..Default::default()
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failed_collection_refresh_should_keep_saved_events_for_only_that_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Engine::open_at(dir.path()).unwrap();
+        let account = Uuid::new_v4();
+        let key = Key {
+            kind: "calendar",
+            folder: "",
+            resource: "2026-04-01/2026-05-01",
+        };
+        let event = |collection: &str, id: &str| Appointment {
+            calendar_id: Some(collection.into()),
+            id: id.into(),
+            title: id.into(),
+            location: String::new(),
+            when: When::from_provider("2026-04-01", "2026-04-02", true).unwrap(),
+        };
+        let saved = CalendarAgenda {
+            events: vec![event("one", "old"), event("two", "saved")],
+            ..Default::default()
+        };
+        let live = CalendarAgenda {
+            events: vec![event("one", "new")],
+            unavailable: vec![("two".into(), "Unavailable".into())],
+            ..Default::default()
+        };
+        let result = db
+            .resolve_agenda(account, &key, Ok(live), Ok(Some(saved)))
+            .unwrap();
+        let ids = result
+            .value
+            .events
+            .iter()
+            .map(|appointment| appointment.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["new", "saved"]);
+        assert_eq!(result.warning.as_deref(), Some("Unavailable"));
+    }
+
+    #[test]
+    fn saved_ranges_should_keep_metadata_for_calendars_with_no_appointments() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Engine::open_at(dir.path()).unwrap();
+        let account = Uuid::new_v4();
+        db.db
+            .execute(
+                "INSERT INTO accounts VALUES(?, 'cal@example.org','{}')",
+                [account.to_string()],
+            )
+            .unwrap();
+        let agenda = CalendarAgenda {
+            events: vec![],
+            collections: vec![CalendarCollection {
+                id: "/calendar/work".into(),
+                name: "Work".into(),
+                color: Some("#8888AA".into()),
+                writable: true,
+            }],
+            ..Default::default()
+        };
+        db.db.execute(
+            "INSERT INTO cache(account,kind,folder,resource,data) VALUES(?,'calendar','','2026-04-01/2026-05-01',?)",
+            params![account.to_string(), serde_json::to_vec(&agenda).unwrap()],
+        ).unwrap();
+        let day = DateRange {
+            start: "2026-04-16".parse().unwrap(),
+            end: "2026-04-17".parse().unwrap(),
+        };
+        assert_eq!(
+            db.saved_calendar_range(account, "", day).unwrap(),
+            Some(agenda)
+        );
+    }
+
     #[test]
     fn cached_months_open_as_days_and_newer_empty_days_remove_stale_appointments() {
         let dir = tempfile::tempdir().unwrap();
@@ -88,6 +168,7 @@ mod tests {
             )
             .unwrap();
         let event = Appointment {
+            calendar_id: None,
             id: "1".into(),
             title: "Review".into(),
             location: String::new(),
@@ -107,14 +188,18 @@ mod tests {
         };
         add("2026-03-01/2026-04-01", std::slice::from_ref(&event));
         assert_eq!(
-            db.saved_calendar_range(account, "", day).unwrap(),
+            db.saved_calendar_range(account, "", day)
+                .unwrap()
+                .map(|a| a.events),
             Some(vec![event])
         );
         add("2026-03-26/2026-03-27", &[]);
         drop(db);
         let db = Engine::open_at(dir.path()).unwrap();
         assert_eq!(
-            db.saved_calendar_range(account, "", month).unwrap(),
+            db.saved_calendar_range(account, "", month)
+                .unwrap()
+                .map(|a| a.events),
             Some(vec![])
         );
         assert_eq!(db.saved_calendar_range(account, "old", day).unwrap(), None);

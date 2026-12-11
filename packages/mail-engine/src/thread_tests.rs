@@ -140,6 +140,7 @@ fn appointments_survive_restart_and_include_only_overlapping_dates() {
     let dir = tempfile::tempdir().unwrap();
     let e = Engine::open_at(dir.path()).unwrap();
     let event = Appointment {
+        calendar_id: None,
         id: Uuid::new_v4().to_string(),
         title: "Deadline".into(),
         location: "Studio".into(),

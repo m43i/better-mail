@@ -73,6 +73,9 @@ impl When {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Appointment {
+    /// The provider's calendar collection ID, scoped to the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_id: Option<String>,
     pub id: String,
     pub title: String,
     pub location: String,
@@ -107,13 +110,91 @@ pub fn local_day_start(day: NaiveDate) -> Result<DateTime<Utc>> {
         .map(|t| t.to_utc())
         .ok_or_else(|| MailError::Invalid("Unsupported calendar date.".into()))
 }
-pub trait CalendarSource {
-    fn appointments(&self, range: DateRange) -> Result<Vec<Appointment>>;
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarCollection {
+    pub id: String,
+    pub name: String,
+    /// Provider-supplied RGB or RGBA hex color.
+    pub color: Option<String>,
+    #[serde(default)]
+    pub writable: bool,
 }
 
-/// Writes target one provider's default calendar. Reuse the create request ID on a retry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredAgenda")]
+pub struct CalendarAgenda {
+    pub events: Vec<Appointment>,
+    pub collections: Vec<CalendarCollection>,
+    /// Failed collection reads belong to this request and are never cached.
+    #[serde(skip)]
+    pub unavailable: Vec<(String, String)>,
+}
+
+impl CalendarAgenda {
+    pub fn add_collection(
+        &mut self,
+        collection: CalendarCollection,
+        events: Result<Vec<Appointment>>,
+    ) {
+        match events {
+            Ok(events) => self.events.extend(events.into_iter().map(|mut event| {
+                event.calendar_id = Some(collection.id.clone());
+                event
+            })),
+            Err(error) => self
+                .unavailable
+                .push((collection.id.clone(), error.to_string())),
+        }
+        self.collections.push(collection);
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredAgenda {
+    Current {
+        events: Vec<Appointment>,
+        collections: Vec<CalendarCollection>,
+    },
+    Legacy(Vec<Appointment>),
+}
+impl From<StoredAgenda> for CalendarAgenda {
+    fn from(value: StoredAgenda) -> Self {
+        match value {
+            StoredAgenda::Current {
+                events,
+                collections,
+            } => Self {
+                events,
+                collections,
+                unavailable: vec![],
+            },
+            StoredAgenda::Legacy(events) => Self {
+                events,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+pub trait CalendarSource {
+    fn appointments(&self, range: DateRange) -> Result<Vec<Appointment>>;
+
+    fn agenda(&self, range: DateRange) -> Result<CalendarAgenda> {
+        Ok(CalendarAgenda {
+            events: self.appointments(range)?,
+            ..Default::default()
+        })
+    }
+}
+
+/// Reuse the create request ID on a retry. New appointments use the default calendar.
 pub trait CalendarWriter {
     fn create(&self, request: crate::Uuid, event: &Appointment) -> Result<String>;
+    /// The collection when the server includes it in a newly created appointment's identity.
+    fn created_collection(&self, _id: &str) -> Option<String> {
+        None
+    }
     fn update(&self, original: &Appointment, edited: &Appointment) -> Result<()>;
     fn delete(&self, id: &str) -> Result<()>;
 }

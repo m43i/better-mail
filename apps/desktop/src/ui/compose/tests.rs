@@ -92,7 +92,7 @@ fn recipient_completion_replaces_one_mailbox_and_respects_the_keyboard_selection
         id: None,
         name: name.into(),
         email: email.into(),
-        accounts: vec![],
+        ..Default::default()
     })
     .collect();
     let mut rt = Runtime::new(state, ui::view, (518., 650.), Env::new(true, 1.));

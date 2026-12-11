@@ -250,7 +250,7 @@ pub fn tags(s: &mut State) -> [Uuid; 4] {
 /// A week with tagged, overlapping, long, all-day and hidden appointments around today.
 pub fn calendar(s: &mut State) {
     use chrono::{Datelike, Days, Local, TimeZone};
-    use mail_core::calendar::{Appointment, When};
+    use mail_core::calendar::{Appointment, CalendarCollection, When};
     use mail_engine::tags::TagTarget;
     mailbox(s);
     s.screen = Screen::Calendar;
@@ -258,6 +258,29 @@ pub fn calendar(s: &mut State) {
     let d = s.calendar.date;
     let monday = d - Days::new(u64::from(d.weekday().num_days_from_monday()));
     let accounts = [Some(s.accounts[0].id), Some(s.accounts[1].id), None];
+    s.calendar.collections.insert(
+        s.accounts[1].id,
+        vec![
+            CalendarCollection {
+                id: "client-work".into(),
+                name: "Client work".into(),
+                color: Some("#956CCF".into()),
+                writable: true,
+            },
+            CalendarCollection {
+                id: "travel".into(),
+                name: "Travel".into(),
+                color: Some("#29887D".into()),
+                writable: true,
+            },
+            CalendarCollection {
+                id: "personal".into(),
+                name: "Personal".into(),
+                color: Some("#C46237".into()),
+                writable: true,
+            },
+        ],
+    );
     let timed = [
         (
             0,
@@ -353,6 +376,13 @@ pub fn calendar(s: &mut State) {
         else {
             continue;
         };
+        let calendar_id = (source == 1).then(|| {
+            if title == "Coastal archive visit" {
+                "travel".into()
+            } else {
+                "client-work".into()
+            }
+        });
         let source = accounts[source];
         let id = i.to_string();
         if let Some(tag) = tag {
@@ -363,6 +393,7 @@ pub fn calendar(s: &mut State) {
         s.calendar.events.push((
             source,
             Appointment {
+                calendar_id,
                 id,
                 title: title.into(),
                 location: place.into(),
@@ -374,6 +405,7 @@ pub fn calendar(s: &mut State) {
         ));
     }
     let print_run = Appointment {
+        calendar_id: None,
         id: "print-run".into(),
         title: "Winter issue print run".into(),
         location: "Lumen Prints".into(),
@@ -391,6 +423,7 @@ pub fn calendar(s: &mut State) {
     s.calendar.events.push((
         None,
         Appointment {
+            calendar_id: None,
             id: "market".into(),
             title: "Winter market".into(),
             location: String::new(),
@@ -463,6 +496,11 @@ pub fn contacts(s: &mut State) {
         name: name.into(),
         email: email.into(),
         accounts: vec![s.accounts[i % s.accounts.len()].id],
+        address_books: (email == "hello@example.com")
+            .then(|| s.accounts[1].id)
+            .into_iter()
+            .collect(),
+        ..Default::default()
     })
     .collect();
     s.select_contact("avery@example.org".into());

@@ -123,7 +123,10 @@ pub(super) fn account_list(s: &State, p: Palette) -> El {
                     s.run(
                         L::Browser,
                         move |e| e.reconnect(id),
-                        move |s, ()| s.load_inbox(id, false),
+                        move |s, ()| {
+                            s.sync_address_books();
+                            s.load_inbox(id, false);
+                        },
                     );
                 },
             ));

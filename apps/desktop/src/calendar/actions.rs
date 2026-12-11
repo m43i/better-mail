@@ -5,12 +5,17 @@ use mail_engine::{Engine, Snapshot, writable_calendar};
 use rune::{El, col, el, icon, row};
 
 impl State {
-    pub fn can_edit_calendar(&self, source: Option<Uuid>) -> bool {
-        source.is_none_or(|id| {
-            self.accounts
-                .iter()
-                .any(|a| a.id == id && writable_calendar(&a.provider))
-        })
+    pub fn can_edit_appointment(&self, source: Option<Uuid>, event: &Appointment) -> bool {
+        (event.calendar_id.is_none()
+            || self
+                .calendar
+                .collection(source, event)
+                .is_some_and(|calendar| calendar.writable))
+            && source.is_none_or(|id| {
+                self.accounts
+                    .iter()
+                    .any(|a| a.id == id && writable_calendar(&a.provider))
+            })
     }
     pub fn save_cloud_event(&mut self, account: Uuid, event: Appointment) {
         let original = match &self.calendar.detail {
@@ -102,11 +107,18 @@ pub(super) fn reconnect(s: &State, p: Palette, source: Option<Uuid>) -> El {
 }
 
 pub(super) fn destination(s: &State, p: Palette, form: &EventForm) -> El {
-    let name = s
+    let account_name = s
         .accounts
         .iter()
         .find(|a| Some(a.id) == form.source)
         .map_or(L::LocalCalendar.get(), |a| &a.email);
+    let name = s
+        .calendar
+        .detail
+        .as_ref()
+        .map_or(account_name, |(source, event)| {
+            super::views::calendar_name(s, *source, event)
+        });
     let mut selector = col().w_full().gap(4.);
     if s.calendar.detail.is_some() || !s.accounts.iter().any(|a| writable_calendar(&a.provider)) {
         selector = selector.child(label(name, META, p.muted));

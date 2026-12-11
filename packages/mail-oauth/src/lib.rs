@@ -104,6 +104,41 @@ impl Tokens {
             })
     }
 
+    pub fn can_list_google_calendars(&self) -> bool {
+        self.scope
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .any(|scope| {
+                matches!(
+                    scope,
+                    "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
+                        | "https://www.googleapis.com/auth/calendar.calendarlist"
+                        | "https://www.googleapis.com/auth/calendar.readonly"
+                        | "https://www.googleapis.com/auth/calendar"
+                )
+            })
+    }
+
+    pub fn can_read_contacts(&self, provider: Cloud) -> bool {
+        self.scope
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .any(|scope| match provider {
+                Cloud::Google => matches!(
+                    scope,
+                    "https://www.googleapis.com/auth/contacts.readonly"
+                        | "https://www.googleapis.com/auth/contacts"
+                ),
+                Cloud::Microsoft => {
+                    let name = scope.trim_start_matches("https://graph.microsoft.com/");
+                    name.eq_ignore_ascii_case("Contacts.Read")
+                        || name.eq_ignore_ascii_case("Contacts.ReadWrite")
+                }
+            })
+    }
+
     pub fn expires_soon(&self) -> bool {
         self.expires <= now() + 60
     }
@@ -114,12 +149,12 @@ impl<'a> Registration<'a> {
             Cloud::Google => (
                 "https://accounts.google.com/o/oauth2/v2/auth",
                 "https://oauth2.googleapis.com/token",
-                "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events",
+                "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/contacts.readonly",
             ),
             Cloud::Microsoft => (
                 "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
                 "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-                "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite",
+                "offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite Contacts.Read",
             ),
         };
         if config.client_id.trim().is_empty() {
@@ -137,7 +172,7 @@ impl<'a> Registration<'a> {
     }
     pub fn with_permanent_delete(mut self, enabled: bool) -> Self {
         if enabled && self.cloud == Cloud::Google {
-            self.scope = "https://mail.google.com/ https://www.googleapis.com/auth/calendar.events";
+            self.scope = "https://mail.google.com/ https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/contacts.readonly";
         }
         self
     }

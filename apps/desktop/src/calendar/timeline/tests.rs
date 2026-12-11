@@ -11,6 +11,7 @@ fn all_day(id: &str, start: &str, days: u64) -> (Option<Uuid>, Appointment) {
     (
         None,
         Appointment {
+            calendar_id: None,
             id: id.into(),
             title: id.into(),
             location: String::new(),
@@ -31,6 +32,7 @@ fn timed(id: &str, date: &str, (h, m): (u32, u32), minutes: i64) -> (Option<Uuid
     (
         None,
         Appointment {
+            calendar_id: None,
             id: id.into(),
             title: id.into(),
             location: String::new(),

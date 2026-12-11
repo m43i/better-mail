@@ -1,18 +1,22 @@
-//! Device-local contacts and correspondents discovered in indexed mail.
+//! Address-book contacts and recipient suggestions.
 use crate::Engine;
 use lettre::message::{Mailbox, Mailboxes};
 use mail_core::{MailError, Result, Uuid, service};
 use rusqlite::{ErrorCode, params};
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Contact {
-    /// Saved contacts have a stable ID. A suggested address can be saved through `save_contact`.
+    /// ID of a contact saved on this device.
     pub id: Option<Uuid>,
     pub name: String,
     pub email: String,
-    /// Accounts which have received mail from this address.
+    /// Accounts with correspondence or a synced address-book entry for this address.
     pub accounts: Vec<Uuid>,
+    pub address_books: Vec<Uuid>,
+    pub phones: Vec<String>,
+    /// Stable row key for synced contacts that have no email address.
+    pub provider_key: Option<String>,
 }
 
 impl Contact {
@@ -24,21 +28,35 @@ impl Contact {
             name: person.name.clone().unwrap_or_default(),
             email: person.email.to_string(),
             accounts: vec![account],
+            ..Default::default()
         })
+    }
+
+    pub fn is_saved(&self) -> bool {
+        self.id.is_some() || !self.address_books.is_empty()
+    }
+
+    pub fn key(&self) -> &str {
+        self.provider_key.as_deref().unwrap_or(&self.email)
     }
 
     pub fn display_name(&self) -> &str {
         if self.name.is_empty() {
-            &self.email
+            if self.email.is_empty() {
+                self.phones.first().map_or("", String::as_str)
+            } else {
+                &self.email
+            }
         } else {
             &self.name
         }
     }
 
     pub fn participates_in(&self, mail: &mail_core::Summary) -> bool {
-        [&mail.from, &mail.to]
-            .into_iter()
-            .any(|header| contains_address(header, &self.email))
+        !self.email.is_empty()
+            && [&mail.from, &mail.to]
+                .into_iter()
+                .any(|header| contains_address(header, &self.email))
     }
 
     pub fn recipient(&self) -> String {
@@ -55,7 +73,9 @@ impl Contact {
         let email = self.email.to_lowercase();
         query.split_whitespace().all(|word| {
             let word = word.to_lowercase();
-            name.contains(&word) || email.contains(&word)
+            name.contains(&word)
+                || email.contains(&word)
+                || self.phones.iter().any(|phone| phone.contains(&word))
         })
     }
 }
@@ -79,6 +99,8 @@ pub(crate) fn contains_address(header: &str, address: &str) -> bool {
     })
 }
 
+mod address_book;
+pub use address_book::has_address_book;
 pub(crate) mod recipients;
 pub use recipients::ContactDirectory;
 
@@ -147,6 +169,67 @@ mod tests {
             )
             .unwrap();
         account
+    }
+
+    #[test]
+    fn synced_address_books_should_replace_saved_entries_and_preserve_local_contacts() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut engine = Engine::open_at(directory.path()).unwrap();
+        let apple = account(&engine, "apple@example.org");
+        let work = account(&engine, "work@example.org");
+        let local = engine
+            .save_contact(None, "Local Name", "alex@example.org")
+            .unwrap();
+        engine
+            .store_address_book(
+                apple.id,
+                &[
+                    mail_core::AddressBookContact {
+                        id: "alex".into(),
+                        name: "Apple Name".into(),
+                        emails: vec!["Alex@example.org".into()],
+                        ..Default::default()
+                    },
+                    mail_core::AddressBookContact {
+                        id: "studio".into(),
+                        name: "Studio".into(),
+                        phones: vec!["+49 555 123".into()],
+                        ..Default::default()
+                    },
+                ],
+            )
+            .unwrap();
+        engine
+            .store_address_book(
+                work.id,
+                &[mail_core::AddressBookContact {
+                    id: "alex".into(),
+                    name: "Work Name".into(),
+                    emails: vec!["alex@example.org".into()],
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        drop(engine);
+
+        let engine = Engine::open_at(directory.path()).unwrap();
+        let contacts = engine.contact_directory().unwrap();
+        let alex = contacts.iter().find(|c| c.id == Some(local)).unwrap();
+        assert_eq!(alex.name, "Local Name");
+        assert_eq!(alex.address_books.len(), 2);
+        let studio = contacts.iter().find(|c| c.name == "Studio").unwrap();
+        assert!(studio.is_saved() && studio.email.is_empty());
+        assert!(
+            contacts
+                .suggest("Studio", None, &HashSet::new(), 0)
+                .is_empty()
+        );
+
+        engine.store_address_book(apple.id, &[]).unwrap();
+        let contacts = engine.contacts().unwrap();
+        assert_eq!(contacts.len(), 1);
+        assert_eq!(contacts[0].address_books, [work.id]);
+        assert_eq!(contacts[0].id, Some(local));
     }
 
     #[test]

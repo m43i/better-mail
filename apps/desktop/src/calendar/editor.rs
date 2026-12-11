@@ -207,6 +207,7 @@ impl EventForm {
     fn appointment(&self) -> Option<Appointment> {
         let when = self.preview()?;
         (!self.title.text.trim().is_empty()).then(|| Appointment {
+            calendar_id: None,
             id: self.id.clone(),
             title: self.title.text.trim().into(),
             location: self.location.text.trim().into(),

@@ -59,6 +59,7 @@ impl InvitationSource for CalDav {
                     };
                     pending.push(Invitation {
                         event: Appointment {
+                            calendar_id: None,
                             id: resource_key(&resource, &e)?,
                             title: e.get_summary().unwrap_or_default().into(),
                             location: e.get_location().unwrap_or_default().into(),
