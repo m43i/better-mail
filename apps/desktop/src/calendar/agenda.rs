@@ -3,7 +3,7 @@
 use super::{
     EventForm, Period,
     timeline::span_on,
-    views::{event_color, event_hint, event_key, title_of},
+    views::{event_color, event_hint, event_key, title_of, where_of},
 };
 use crate::{
     i18n::{Label as L, calendar_locale},
@@ -152,7 +152,8 @@ fn day_bar(
     col().gap(6.).child(track).child(ticks)
 }
 
-/// One appointment in the schedule: start and length, a colored mark, title and place.
+/// One appointment in the schedule: its start, a colored mark, its title, and its length
+/// with where it happens.
 fn schedule_row(
     s: &State,
     p: Palette,
@@ -168,14 +169,20 @@ fn schedule_row(
         ),
         _ => (L::AllDay.get().to_owned(), String::new()),
     };
+    // The length sits under the title, where a long translation ("1 Std. 30 Min.") has room.
+    let detail = [length, where_of(e)]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     let open = e.clone();
     let mut text = col()
         .grow(1.)
         .min_w(0.)
         .gap(2.)
         .child(label(title_of(e), NAV_ON, p.ink).wrap().max_lines(2));
-    if !e.location.is_empty() {
-        text = text.child(label(&e.location, META, p.muted).truncate());
+    if !detail.is_empty() {
+        text = text.child(label(detail, META, p.muted).truncate());
     }
     press(
         row()
@@ -185,13 +192,7 @@ fn schedule_row(
             .gap(10.)
             .radius(8.)
             .hover(p.hover)
-            .child(
-                col()
-                    .w(62.)
-                    .gap(2.)
-                    .child(label(start, ROW_TIME, p.ink))
-                    .child(label(length, META, p.muted)),
-            )
+            .child(label(start, ROW_TIME, p.ink).min_w(44.))
             .child(el().w(3.).h(30.).radius(1.5).fill(color))
             .child(text),
         format!("agenda-{}", event_key(source, e, day)),

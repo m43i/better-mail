@@ -46,6 +46,8 @@ pub struct EventForm {
     until: TextEdit,
     timezone: Option<CalendarZone>,
     original: Option<When>,
+    /// The provider's conference link, kept through an edit the form doesn't show it in.
+    meeting: Option<String>,
 }
 impl EventForm {
     pub fn new(day: NaiveDate) -> Self {
@@ -65,6 +67,7 @@ impl EventForm {
             until: Default::default(),
             timezone: system_calendar_zone(),
             original: None,
+            meeting: None,
         }
     }
 
@@ -122,6 +125,7 @@ impl EventForm {
         f.title = TextEdit::new(&e.title);
         f.location = TextEdit::new(&e.location);
         f.original = Some(e.when.clone());
+        f.meeting = e.meeting.clone();
         if let Some(rule) = recurrence {
             f.timezone = Some(rule.timezone);
             f.frequency = Some(rule.frequency);
@@ -211,6 +215,7 @@ impl EventForm {
             id: self.id.clone(),
             title: self.title.text.trim().into(),
             location: self.location.text.trim().into(),
+            meeting: self.meeting.clone(),
             when,
         })
     }

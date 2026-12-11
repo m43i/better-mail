@@ -97,6 +97,7 @@ mod tests {
             id: id.into(),
             title: id.into(),
             location: String::new(),
+            meeting: None,
             when: When::from_provider("2026-04-01", "2026-04-02", true).unwrap(),
         };
         let saved = CalendarAgenda {
@@ -172,6 +173,7 @@ mod tests {
             id: "1".into(),
             title: "Review".into(),
             location: String::new(),
+            meeting: None,
             when: When::from_provider("2026-03-26", "2026-03-27", true).unwrap(),
         };
         let add = |resource, events: &[Appointment]| {

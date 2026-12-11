@@ -407,3 +407,131 @@ fn the_new_appointment_form_is_a_dialog_over_the_calendar_with_keyboard_save_and
     frame(&mut rt);
     assert!(rt.state.calendar.detail.is_none());
 }
+
+#[test]
+fn an_appointment_with_a_meeting_link_should_join_and_copy_it() {
+    let mut rt = runtime(1280., Period::Week);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    let (source, event) = rt
+        .state
+        .calendar
+        .events
+        .iter()
+        .find(|(_, e)| e.title == "Winter issue proofs")
+        .cloned()
+        .unwrap();
+    click(
+        &mut rt,
+        &super::views::event_key(source, &event, event.when.days().0),
+    );
+    click(&mut rt, "join-meeting");
+    assert_eq!(
+        rt.take_url_requests(),
+        ["https://meet.google.com/rju-wrdr-oeo"]
+    );
+    click(&mut rt, "copy-meeting-link");
+    assert_eq!(
+        clipboard.text().unwrap().as_str(),
+        "https://meet.google.com/rju-wrdr-oeo"
+    );
+}
+
+fn open_event(rt: &mut Runtime<State>, title: &str) {
+    let (source, event) = rt
+        .state
+        .calendar
+        .events
+        .iter()
+        .find(|(_, e)| e.title == title)
+        .cloned()
+        .unwrap();
+    click(
+        rt,
+        &super::views::event_key(source, &event, event.when.days().0),
+    );
+}
+
+#[test]
+fn a_place_should_show_its_map_and_open_it_on_openstreetmap() {
+    let mut rt = runtime(1280., Period::Week);
+    let link = "https://www.openstreetmap.org/?mlat=52.5&mlon=13.4#map=16/52.5/13.4";
+    super::place_map::show(&mut rt.state, "Studio", true, link);
+    super::place_map::show(&mut rt.state, "Studio", false, link);
+    open_event(&mut rt, "Editorial stand-up");
+    if !mail_engine::places::AVAILABLE {
+        // Builds without the map renderer show the place as text.
+        assert!(rt.find("place-map").is_none());
+        return;
+    }
+    click(&mut rt, "place-map");
+    assert_eq!(rt.take_url_requests(), [link]);
+}
+
+#[test]
+fn a_meeting_link_in_an_on_device_appointments_notes_should_be_joined() {
+    let mut rt = runtime(1280., Period::Week);
+    let (_, event) = rt
+        .state
+        .calendar
+        .events
+        .iter()
+        .find(|(source, e)| source.is_none() && e.title == "Caption pass with Morgan")
+        .cloned()
+        .unwrap();
+    rt.state.calendar.local_records.insert(
+        event.id.clone(),
+        mail_engine::LocalAppointment {
+            event,
+            notes: "Call in: https://jitsi.example.org/Captions".into(),
+            recurrence: None,
+        },
+    );
+    open_event(&mut rt, "Caption pass with Morgan");
+    click(&mut rt, "join-meeting");
+    assert_eq!(
+        rt.take_url_requests(),
+        ["https://jitsi.example.org/Captions"]
+    );
+}
+
+#[test]
+fn a_meeting_link_alone_should_not_be_looked_up_as_a_place() {
+    let mut rt = runtime(1280., Period::Week);
+    open_event(&mut rt, "Winter issue proofs");
+    assert!(rt.find("join-meeting").is_some());
+    assert!(rt.find("place-map").is_none());
+    assert!(rt.state.calendar.maps.is_empty());
+}
+
+#[test]
+fn turning_maps_off_should_show_the_place_as_text_only() {
+    let mut rt = runtime(1280., Period::Week);
+    let link = "https://www.openstreetmap.org/";
+    super::place_map::show(&mut rt.state, "Studio", true, link);
+    super::place_map::show(&mut rt.state, "Studio", false, link);
+    rt.state.calendar.preferences.show_maps = false;
+    open_event(&mut rt, "Editorial stand-up");
+    assert!(rt.find("place-map").is_none());
+}
+
+#[test]
+fn a_map_that_failed_or_named_no_place_should_be_asked_for_again_after_a_while() {
+    if !mail_engine::places::AVAILABLE {
+        return;
+    }
+    let opened = |failed: bool, ago: u64| {
+        let mut rt = runtime(1280., Period::Week);
+        let ago = std::time::Duration::from_secs(ago);
+        super::place_map::settle(&mut rt.state, "Studio", failed, ago);
+        open_event(&mut rt, "Editorial stand-up");
+        [false, true].iter().any(|dark| {
+            rt.find(&format!("place-map-request-{dark}-Studio"))
+                .is_some()
+        })
+    };
+    assert!(!opened(true, 0), "a fresh failure waits");
+    assert!(opened(true, 120), "an old failure is tried again");
+    assert!(!opened(false, 120), "no place holds for a while");
+    assert!(opened(false, 2 * 60 * 60), "then the engine is asked again");
+}

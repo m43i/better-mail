@@ -336,6 +336,7 @@ fn decode(ics: &str, calendar: &str) -> Result<Vec<Appointment>> {
             id,
             title: e.get_summary().unwrap_or_default().into(),
             location: e.get_location().unwrap_or_default().into(),
+            meeting: mail_core::calendar::ical_meeting_link(&e),
             when,
         });
     }

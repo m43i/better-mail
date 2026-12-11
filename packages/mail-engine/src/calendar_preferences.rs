@@ -23,6 +23,8 @@ pub struct CalendarPreferences {
     pub hidden_collections: BTreeMap<Uuid, BTreeSet<String>>,
     /// Appointments whose tags are all hidden stay out of view. Untagged appointments always show.
     pub hidden_tags: BTreeSet<Uuid>,
+    /// Appointment places are looked up on OpenStreetMap and shown on a map.
+    pub show_maps: bool,
 }
 
 impl Default for CalendarPreferences {
@@ -35,6 +37,7 @@ impl Default for CalendarPreferences {
             hidden_sources: BTreeSet::new(),
             hidden_collections: BTreeMap::new(),
             hidden_tags: BTreeSet::new(),
+            show_maps: true,
         }
     }
 }
@@ -102,6 +105,7 @@ mod tests {
             hidden_sources: [None, Some(Uuid::new_v4())].into_iter().collect(),
             hidden_collections: [(Uuid::new_v4(), BTreeSet::from(["work".into()]))].into(),
             hidden_tags: [Uuid::new_v4()].into_iter().collect(),
+            show_maps: false,
         };
         db.set_calendar_preferences(&prefs).unwrap();
         drop(db);

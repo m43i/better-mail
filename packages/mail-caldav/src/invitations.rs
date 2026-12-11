@@ -63,6 +63,7 @@ impl InvitationSource for CalDav {
                             id: resource_key(&resource, &e)?,
                             title: e.get_summary().unwrap_or_default().into(),
                             location: e.get_location().unwrap_or_default().into(),
+                            meeting: mail_core::calendar::ical_meeting_link(&e),
                             when,
                         },
                         organizer,

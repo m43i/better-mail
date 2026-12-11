@@ -99,7 +99,7 @@ pub(crate) fn contains_address(header: &str, address: &str) -> bool {
     })
 }
 
-mod address_book;
+pub(crate) mod address_book;
 pub use address_book::has_address_book;
 pub(crate) mod recipients;
 pub use recipients::ContactDirectory;
@@ -230,6 +230,37 @@ mod tests {
         assert_eq!(contacts.len(), 1);
         assert_eq!(contacts[0].address_books, [work.id]);
         assert_eq!(contacts[0].id, Some(local));
+    }
+
+    #[test]
+    fn a_store_from_before_address_books_should_gain_them_on_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Engine::open_at(directory.path()).unwrap();
+        let apple = account(&engine, "apple@example.org");
+        engine
+            .db
+            .execute_batch("DROP TABLE address_books; PRAGMA user_version=4;")
+            .unwrap();
+        drop(engine);
+
+        let engine = Engine::open_at(directory.path()).unwrap();
+        engine
+            .store_address_book(
+                apple.id,
+                &[mail_core::AddressBookContact {
+                    id: "studio".into(),
+                    name: "Studio".into(),
+                    ..Default::default()
+                }],
+            )
+            .unwrap();
+        assert!(
+            engine
+                .contacts()
+                .unwrap()
+                .iter()
+                .any(|c| c.name == "Studio")
+        );
     }
 
     #[test]

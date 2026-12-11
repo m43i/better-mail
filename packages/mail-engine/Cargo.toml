@@ -16,6 +16,7 @@ mail-smtp.workspace = true
 mail-gmail.workspace = true
 mail-exchange.workspace = true
 mail-oauth.workspace = true
+mail-maps = { path = "../mail-maps" }
 keyring = { version = "3.6", features = ["apple-native","windows-native","sync-secret-service","crypto-rust"] }
 directories = "6"
 orion = "0.17"

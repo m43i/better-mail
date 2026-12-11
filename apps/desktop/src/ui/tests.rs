@@ -199,6 +199,7 @@ fn calendar_should_show_the_same_appointment_across_periods() {
         id: "abc".into(),
         title: "Editorial meeting".into(),
         location: "Studio".into(),
+        meeting: None,
         when: When::AllDay {
             start: d,
             end: d.succ_opt().unwrap(),

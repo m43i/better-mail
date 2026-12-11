@@ -6,6 +6,7 @@ pub(crate) mod invites;
 mod native;
 mod options;
 pub(crate) mod picker;
+mod place_map;
 mod sidebar;
 mod timeline;
 mod views;
@@ -62,6 +63,8 @@ pub struct Calendar {
     request: u64,
     pending: usize,
     warnings: Vec<String>,
+    /// Maps of appointment places, drawn on demand.
+    maps: place_map::PlaceMaps,
 }
 impl Default for Calendar {
     fn default() -> Self {
@@ -90,6 +93,7 @@ impl Default for Calendar {
             request: 0,
             pending: 0,
             warnings: vec![],
+            maps: Default::default(),
         }
     }
 }

@@ -6,10 +6,75 @@ use super::{
 use crate::{i18n::Label as L, state::State, ui::components::*};
 use mail_core::{
     Uuid,
-    calendar::{Appointment, When},
+    calendar::{Appointment, MeetingLink, When, find_meeting_link},
 };
 use mail_engine::LocalAppointment;
-use rune::{El, col, el, row};
+use rune::{El, TextStyle, Tx, col, el, icon, row};
+
+glyph!(VIDEO, "M3 7h12v10H3z M15 10.5l6-3.5v10l-6-3.5");
+glyph!(COPY_LINK, "M8 8h12v13H8z M15 5V3H4v13h1");
+
+/// The join button for an appointment's meeting link, its address and a copy control.
+fn meeting(p: Palette, link: &MeetingLink) -> El {
+    let name = L::JoinMeeting
+        .get()
+        .replace("{service}", super::views::service_name(link.service));
+    let join = link.url.clone();
+    let copy = link.url.clone();
+    row()
+        .key("event-meeting")
+        .w_full()
+        .gap(10.)
+        .center_y()
+        .child(
+            row()
+                .key("join-meeting")
+                .h(32.)
+                .px(12.)
+                .gap(7.)
+                .center()
+                .radius(7.)
+                .fill(p.accent)
+                .hover(p.accent.mix(rune::Color::WHITE, 0.1))
+                .press(rune::Color::BLACK.alpha(0.08))
+                .child(icon(&VIDEO, 16.).color(p.on_accent))
+                .child(label(&name, TextStyle::new(14., 600.), p.on_accent))
+                .label(&name)
+                .role("button")
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    if let Err(e) = tx.open_url(&join) {
+                        s.notice = e.to_string();
+                    }
+                }),
+        )
+        .child(
+            label(&link.url, META, p.muted)
+                .key("meeting-address")
+                .grow(1.)
+                .min_w(0.)
+                .truncate()
+                .selectable(true)
+                .help(&link.url),
+        )
+        .child(
+            row()
+                .key("copy-meeting-link")
+                .size(28., 28.)
+                .radius(6.)
+                .center()
+                .hover(p.hover)
+                .press(p.line)
+                .child(icon(&COPY_LINK, 15.).color(p.muted))
+                .label(L::CopyMeetingLink.get())
+                .help(L::CopyMeetingLink.get())
+                .role("button")
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(copy.clone())),
+        )
+}
 
 pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointment) -> El {
     let source_name = super::views::calendar_name(s, source, event);
@@ -41,14 +106,25 @@ pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointm
         )
         .child(label(&event.title, TITLE, p.ink).wrap())
         .child(label(format!("{date} · {}", clock(event)), BODY, p.ink).wrap());
-    if !event.location.is_empty() {
-        card = card.child(label(&event.location, BODY, p.muted).wrap());
-    }
     let master = LocalAppointment::master_id(&event.id);
     let record = source
         .is_none()
         .then(|| s.calendar.local_records.get(master))
         .flatten();
+    let place = event.place();
+    if !place.is_empty() {
+        card = card.child(label(&place, BODY, p.muted).wrap_anywhere());
+    }
+    // An on-device appointment's notes may hold the link when its location names the room.
+    let link = event
+        .meeting_link()
+        .or_else(|| record.and_then(|r| find_meeting_link(&r.notes)));
+    if let Some(link) = link {
+        card = card.child(meeting(p, &link));
+    }
+    if let Some(map) = super::place_map::view(s, p, &place) {
+        card = card.child(map);
+    }
     let series = record.and_then(|r| r.recurrence.as_ref());
     if let Some(rule) = series {
         let mut description = frequency_label(Some(rule.frequency)).get().to_owned();

@@ -128,6 +128,7 @@ mod tests {
             id: request.to_string(),
             title: "Deadline".into(),
             location: "Desk".into(),
+            meeting: None,
             when: When::from_provider("2026-03-26", "2026-03-27", true).unwrap(),
         };
         let add=server.mock("POST","/calendars/primary/events")
@@ -166,6 +167,7 @@ mod tests {
             id: request.to_string(),
             title: "Trip".into(),
             location: String::new(),
+            meeting: None,
             when: When::from_provider("2026-04-04", "2026-04-06", true).unwrap(),
         };
         server

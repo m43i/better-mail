@@ -79,6 +79,10 @@ impl Language {
 pub(crate) fn calendar_locale() -> chrono::Locale {
     ACTIVE.get().dates
 }
+/// The active language as a BCP 47 tag, for services that name places in it.
+pub(crate) fn language_tag() -> &'static str {
+    ["en", "de", "fr"][ACTIVE.get().index]
+}
 pub(crate) fn localized(labels: [&'static str; 3]) -> &'static str {
     labels[ACTIVE.get().index]
 }
@@ -488,6 +492,13 @@ catalog! {
     FreeSlot: "Free {start} to {end}","Frei von {start} bis {end}","Libre de {start} à {end}";
     BlockFocusTime: "Block focus time","Fokuszeit blocken","Bloquer du temps";
     FocusTime: "Focus time","Fokuszeit","Temps de concentration";
+    OnlineMeeting: "Online meeting","Online-Meeting","Réunion en ligne";
+    JoinMeeting: "Join {service}","{service} beitreten","Rejoindre {service}";
+    CopyMeetingLink: "Copy meeting link","Meeting-Link kopieren","Copier le lien de la réunion";
+    ShowPlaceMaps: "Show maps for places","Karten für Orte anzeigen","Afficher les cartes des lieux";
+    PlaceMapsHint: "Looks up appointment places on OpenStreetMap and draws their maps from OpenFreeMap.","Sucht Terminorte bei OpenStreetMap und zeichnet ihre Karten mit OpenFreeMap.","Recherche les lieux des rendez-vous sur OpenStreetMap et dessine leurs cartes avec OpenFreeMap.";
+    OpenMap: "Open in OpenStreetMap","In OpenStreetMap öffnen","Ouvrir dans OpenStreetMap";
+    MapCredit: "© OpenMapTiles © OpenStreetMap","© OpenMapTiles © OpenStreetMap","© OpenMapTiles © OpenStreetMap";
     Schedule: "Schedule","Zeitplan","Programme";
     DateSpan: "{start} to {end}","{start} bis {end}","du {start} au {end}";
     FilterEvents: "Filter appointments","Termine filtern","Filtrer les rendez-vous";

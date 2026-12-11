@@ -49,6 +49,7 @@ mod tests {
             id: "private-server-path".into(),
             title: "Meet, plan; finish\nRésumé".into(),
             location: "Desk".into(),
+            meeting: None,
             when: When::AllDay {
                 start,
                 end: start.succ_opt().unwrap(),

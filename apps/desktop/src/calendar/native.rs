@@ -228,6 +228,7 @@ mod tests {
             id: mail_core::Uuid::new_v4().to_string(),
             title: "Native sync test".into(),
             location: "Desk".into(),
+            meeting: None,
             when: When::AllDay {
                 start: today,
                 end: today.succ_opt().unwrap(),

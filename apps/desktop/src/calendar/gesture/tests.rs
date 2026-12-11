@@ -30,6 +30,7 @@ fn timed(id: &str, day: NaiveDate, (h, m): (i64, i64), minutes: i64) -> Appointm
         id: id.into(),
         title: id.into(),
         location: String::new(),
+        meeting: None,
         when: When::Timed {
             start,
             end: start + Duration::minutes(minutes),
@@ -264,6 +265,32 @@ fn dragging_an_appointment_moves_it_by_snapped_quarter_hours_and_shows_where_it_
     frames(&mut rt);
     assert!(rt.find("event-details").is_some());
     assert_eq!(shown(&rt, &id), span(day, (11, 30), (12, 30)));
+}
+
+#[test]
+fn a_dragged_appointment_should_keep_its_meeting_link() {
+    let day = wednesday();
+    let meeting = Appointment {
+        meeting: Some("https://meet.google.com/abc-defg-hij".into()),
+        ..timed(&Uuid::new_v4().to_string(), day, (10, 0), 60)
+    };
+    let id = meeting.id.clone();
+    let key = event_key(None, &meeting, day);
+    let mut rt = runtime(Period::Day, vec![(None, meeting)]);
+    let (x, y) = rt.find(&key).unwrap();
+    drag(&mut rt, (x, y), (x, y + HOUR), |_| {});
+    let (_, moved) = rt
+        .state
+        .calendar
+        .events
+        .iter()
+        .find(|(_, e)| e.id == id)
+        .unwrap();
+    assert_eq!(moved.when, span(day, (11, 0), (12, 0)));
+    assert_eq!(
+        moved.meeting.as_deref(),
+        Some("https://meet.google.com/abc-defg-hij")
+    );
 }
 
 #[test]

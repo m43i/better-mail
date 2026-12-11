@@ -79,6 +79,9 @@ pub struct Appointment {
     pub id: String,
     pub title: String,
     pub location: String,
+    /// The provider's conference link, when it keeps one apart from the location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<String>,
     pub when: When,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -199,5 +202,7 @@ pub trait CalendarWriter {
     fn delete(&self, id: &str) -> Result<()>;
 }
 
+mod meeting;
 mod subscription;
+pub use meeting::{MeetingLink, MeetingService, find_meeting_link, ical_meeting_link, web_links};
 pub use subscription::{CalendarEventsBySource, subscription_calendar};

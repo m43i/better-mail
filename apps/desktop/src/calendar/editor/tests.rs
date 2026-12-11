@@ -21,6 +21,7 @@ fn editing_a_later_occurrence_uses_the_master_date_notes_and_series_delete_confi
         id: Uuid::new_v4().to_string(),
         title: "Editorial review".into(),
         location: "Studio".into(),
+        meeting: None,
         when: When::AllDay {
             start: day,
             end: day.succ_opt().unwrap(),
