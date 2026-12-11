@@ -76,6 +76,19 @@ impl Engine {
             .map_err(service("Mail history progress"))
     }
 
+    /// Whether the latest scan of this folder is complete, so its local index holds every
+    /// older message. While a scan catches up, listings page from the provider.
+    pub(crate) fn history_imported(&self, account: Uuid, folder: &str) -> Result<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM history_folders
+                    WHERE account=? AND folder=? AND done=1 AND anchor IS NOT NULL)",
+                params![account.to_string(), folder],
+                |row| row.get(0),
+            )
+            .map_err(service("Mail history"))
+    }
+
     pub fn finish_history_if_idle(&self) -> Result<()> {
         self.db
             .execute(

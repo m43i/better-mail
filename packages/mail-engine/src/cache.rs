@@ -91,6 +91,21 @@ impl Engine {
             )?
             .value)
     }
+    /// The special folder as last resolved by the provider, for showing saved mail at once.
+    pub fn saved_special_folder(
+        &self,
+        id: Uuid,
+        role: mail_core::SpecialFolder,
+    ) -> Result<Option<String>> {
+        self.cached(
+            &id.to_string(),
+            &Key {
+                kind: "special",
+                folder: "",
+                resource: role.exchange_name(),
+            },
+        )
+    }
     pub fn folders(&mut self, id: Uuid) -> Result<Snapshot<Vec<Folder>>> {
         self.snapshot(
             id,

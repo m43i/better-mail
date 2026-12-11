@@ -35,13 +35,19 @@ impl Engine {
         let encoded = query.encode();
         if let Some(offset) = cursor.and_then(|c| c.strip_prefix(OFFLINE_CURSOR)) {
             let start = offset.parse::<usize>().map_err(service("Search page"))?;
-            return self.offline_page(
+            let mut page = self.offline_page(
                 account,
                 folder,
                 query,
                 start,
                 "Showing saved messages".into(),
-            );
+            )?;
+            // An imported folder continues from its local index as a matter of course.
+            if encoded.is_empty() && self.history_imported(account, folder)? {
+                page.warning = None;
+                self.fill_snippets(account, folder, &mut page.value.messages)?;
+            }
+            return Ok(page);
         }
         let resource = serde_json::to_string(&(&encoded, cursor)).map_err(service("Page key"))?;
         let live = self.snapshot(
@@ -54,7 +60,15 @@ impl Engine {
             |e, id| {
                 let mut mailbox = e.mailbox(id)?;
                 if encoded.is_empty() {
-                    return mailbox.list(folder, "", cursor);
+                    let known = |remote: &str| {
+                        let key = crate::threads::MessageKey {
+                            account: id,
+                            folder: folder.into(),
+                            id: remote.into(),
+                        };
+                        e.indexed_summary(&key).ok().flatten()
+                    };
+                    return mailbox.list_known(folder, cursor, &known);
                 }
                 let mut next = cursor.map(str::to_owned);
                 for _ in 0..3 {
@@ -103,6 +117,16 @@ impl Engine {
             && snapshot.warning.is_none();
         self.fill_snippets(account, folder, &mut snapshot.value.messages)?;
         self.index_messages(account, folder, &snapshot.value.messages, complete_folder)?;
+        // Older pages of an imported folder read the local index, which now holds every
+        // message on this page: an offset can repeat a row but never skip one.
+        if encoded.is_empty()
+            && cursor.is_none()
+            && snapshot.value.next.is_some()
+            && snapshot.warning.is_none()
+            && self.history_imported(account, folder)?
+        {
+            snapshot.value.next = Some(format!("{OFFLINE_CURSOR}{PAGE_SIZE}"));
+        }
         snapshot
             .value
             .messages
