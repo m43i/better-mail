@@ -280,6 +280,11 @@ void style::add_property(string_id name, const css_token_vector& value, const st
 	case _line_height_:
 		return add_length_property(name, val, "normal", f_number|f_length_percentage|f_positive, important);
 
+	// Better Mail: normal resets inherited spacing. Negative lengths tighten the text.
+	case _letter_spacing_:
+	case _word_spacing_:
+		return add_length_property(name, val, "normal", f_length, important);
+
 	// font-size = <absolute-size> | <relative-size> | <length-percentage [0,∞]>   https://developer.mozilla.org/en-US/docs/Web/CSS/font-size#formal_syntax
 	case _font_size_:
 		return add_length_property(name, val, font_size_strings, f_length_percentage|f_positive, important);

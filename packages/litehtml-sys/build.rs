@@ -144,6 +144,7 @@ fn build_vendored(manifest_dir: &Path, out_dir: &Path, csrc_dir: &Path) {
 
     // C wrapper (C++17)
     cc::Build::new()
+        .define("BETTER_MAIL_VENDORED", None)
         .cargo_metadata(false)
         .cpp(true)
         .file(csrc_dir.join("litehtml_c.cpp"))

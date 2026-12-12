@@ -608,6 +608,15 @@ int lh_font_description_weight(const lh_font_description_t* fd)
     }
 }
 
+// Better Mail: system litehtml lacks the vendored spacing field.
+float lh_font_description_letter_spacing(const lh_font_description_t* fd)
+{
+#ifdef BETTER_MAIL_VENDORED
+    if (fd) return reinterpret_cast<const litehtml::font_description*>(fd)->letter_spacing;
+#endif
+    return 0.0f;
+}
+
 int lh_font_description_decoration_line(const lh_font_description_t* fd)
 {
     try {
@@ -1192,9 +1201,11 @@ lh_document_t* lh_document_create_from_string(
         // reset, so `<td align>` (mapped to an inherited text-align) leaks into
         // nested tables. Append it so default rendering matches browsers.
         // litehtml has no `start`; `left` is its LTR equivalent.
+        // Better Mail: apply the reader's zero spacing before HTML attributes and sender CSS.
         std::string master = master_css
             ? master_css
-            : (std::string(litehtml::master_css) + "\ntable { text-align: left; }\n");
+            : (std::string(litehtml::master_css) +
+               "\ntable { text-align: left; border-spacing: 0; } td, th { padding: 0; }\n");
         std::string user   = user_styles ? user_styles : "";
 
         litehtml::document::ptr doc =

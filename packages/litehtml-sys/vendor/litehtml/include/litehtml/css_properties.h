@@ -52,6 +52,9 @@ namespace litehtml
 		css_length				m_css_max_height;
 		css_offsets				m_css_offsets;
 		css_length				m_css_text_indent;
+		// Better Mail: descendants inherit the computed lengths.
+		css_length				m_letter_spacing;
+		css_length				m_word_spacing;
 		css_length				m_css_line_height;
 		css_line_height_t		m_line_height {{}, 0};
 		list_style_type			m_list_style_type;
@@ -217,6 +220,7 @@ namespace litehtml
 		const css_offsets &get_offsets() const;
 		void set_offsets(const css_offsets &mCssOffsets);
 
+		pixel_t get_word_spacing() const { return m_word_spacing.val(); }
 		const css_length &get_text_indent() const;
 		void set_text_indent(const css_length &mCssTextIndent);
 

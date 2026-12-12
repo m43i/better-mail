@@ -2,6 +2,7 @@
 
 Better Mail builds the sources from litehtml 0.2.6 (MIT, https://github.com/franzos/litehtml-rs). The local changes include the following improvements.
 
+- Font lists resolve to the first installed or generic family for both layout and painting. Letter spacing is part of the text shaping attributes and the width cache key.
 - The pixbuf renderer draws solid underlines, overlines and strike-throughs in the computed decoration color, including across spaces.
 - Containers on one thread share a font database, glyph cache and word-width cache instead of scanning system fonts and reshaping every word per document.
 - A clip mask is built once per clip stack, rectangular clips fill only their area, and `PixbufContainer::fill` paints an opaque page so the output needs no compositing pass.

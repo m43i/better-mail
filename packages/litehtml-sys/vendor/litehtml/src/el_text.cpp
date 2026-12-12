@@ -97,6 +97,11 @@ void litehtml::el_text::compute_styles(bool /*recursive*/)
 	{
 		m_size.height	= fm.height;
 		m_size.width	= get_document()->container()->text_width(m_use_transformed ? m_transformed_text.c_str() : m_text.c_str(), font);
+		// Better Mail: litehtml lays out each inter-word space as a separate run.
+		if(is_space())
+		{
+			m_size.width = std::max(0.f, m_size.width + el_parent->css().get_word_spacing());
+		}
 	}
 	m_draw_spaces = fm.draw_spaces;
 }

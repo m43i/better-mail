@@ -265,6 +265,43 @@ mod tests {
     }
 
     #[test]
+    fn a_cached_personal_reply_should_reopen_in_the_native_reader() {
+        let mut state = State::default();
+        crate::scenes::themed_mail(&mut state);
+        assert!(state.reader.document.is_none());
+        let letter = &mut state.selected.as_mut().unwrap().1;
+        assert!(letter.html_for_layout().is_none());
+        letter.themed_html_version = 2;
+        let old = letter.html_for_layout().unwrap();
+        let Reading::Plain(body) = Document::read(old, &mut state.reader_images) else {
+            panic!("a cached reply should also use the theme");
+        };
+        letter.set_themed_body(body);
+        assert!(letter.html_for_layout().is_none());
+        assert!(letter.spans.iter().any(|span| span.bold));
+        assert!(letter.spans.iter().any(|span| span.url.is_some()));
+        assert_eq!(letter.blocks.last().unwrap().quote_depth, 1);
+    }
+
+    #[test]
+    fn legacy_table_spacing_should_reach_the_reader_and_yield_to_css() {
+        for (css, expected) in [
+            ("", 20.),
+            ("table[width]{border-spacing:3px}th{padding:5px}", 8.),
+        ] {
+            let html = format!(
+                r#"<style>{css}</style><table width="300" cellpadding="12" cellspacing="8">
+                <tr><th align="left"><table><tr><td>
+                <a href="https://example.org/account" style="display:inline-block;width:90px;line-height:30px">Open</a>
+                </td></tr></table></th></tr></table>"#
+            );
+            let [x, y, _, _] = button_bounds(&html, 400., 1.);
+            assert_eq!(x, expected, "{css}");
+            assert_eq!(y, expected, "{css}");
+        }
+    }
+
+    #[test]
     fn inline_mail_buttons_use_the_authored_size_and_their_parents_alignment() {
         let template = r##"<table width="100%"><tr><td align="center"><div>
         <a href="https://example.org/account" style="display:inline-block;width:350px;font-size:16px;

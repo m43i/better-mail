@@ -11,6 +11,7 @@ namespace litehtml
 		explicit el_body(const std::shared_ptr<litehtml::document>& doc);
 
 		bool is_body() const override;
+		void parse_attributes() override;
 	};
 }
 

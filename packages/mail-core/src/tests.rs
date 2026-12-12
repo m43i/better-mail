@@ -293,6 +293,51 @@ fn html_that_only_marks_up_text_should_read_as_plain_text() {
 }
 
 #[test]
+fn mailer_resets_and_reply_separators_should_keep_personal_mail_native() {
+    for source in [
+        "<style>html, body { height:100% !important; width:100% }</style><p>Hi</p>",
+        "<body style='height:100%'><div style='min-width:0px'>Hi</div></body>",
+        "<p class='MsoNormal' style='tab-stops:36pt'>Hi</p>",
+        "<div id='divRplyFwdMsg' style='border-top:solid gray 1pt'>Hi</div>",
+        "<style>blockquote{border-left:2px solid blue}</style><blockquote>Hi</blockquote>",
+        "<div class='gmail_quote' style='border-left:1px solid grey'>Hi</div>",
+        "<p>Hi</p><img src='https://example.org/photo' style='visibility:hidden'>",
+        "<p>Hi</p><img src=''>",
+    ] {
+        assert!(!designed(source), "{source}");
+        assert!(structured(source).contains("Hi"));
+    }
+}
+
+#[test]
+fn a_gmail_attribution_should_not_double_indent_a_blockquote() {
+    let source = "<div class='gmail_quote'><div>Earlier</div><blockquote>Reply</blockquote></div>";
+    let (_, _, blocks) = crate::html_body(&scraper::Html::parse_document(source));
+    assert_eq!(blocks[0].quote_depth, 0);
+    assert_eq!(blocks[1].quote_depth, 1);
+}
+
+#[test]
+fn a_tracker_should_not_insert_its_alt_text_in_a_native_reply() {
+    let html = "<p>Hi<img width='1' height='1' alt='open' src='https://example.org/pixel'></p>";
+    assert_eq!(structured(html), "Hi");
+}
+
+#[test]
+fn real_design_inside_reply_wrappers_should_keep_its_layout() {
+    for source in [
+        "<div class='gmail_quote' style='background:blue'>Banner</div>",
+        "<div id='divRplyFwdMsg'><table width='600'><tr><td>News</td></tr></table></div>",
+        "<style>blockquote, .card {border:1px solid}</style><div class='card'>Card</div>",
+        "<div style='height:100%'>Panel</div>",
+        "<p>Hi</p><img src='' data-src='https://example.org/photo'>",
+        "<p>Hi</p><img srcset='https://example.org/photo 2x'>",
+    ] {
+        assert!(designed(source), "{source}");
+    }
+}
+
+#[test]
 fn a_quoted_reply_should_read_as_plain_text() {
     let reply = r##"<div dir="ltr">Sounds good.<img src="cid:photo@example.org"></div>
         <blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex">

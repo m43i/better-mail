@@ -267,6 +267,7 @@ impl Body {
                 ctx.kind = BodyKind::Heading(name.as_bytes()[1] - b'0')
             }
             "blockquote" => ctx.quote_depth = ctx.quote_depth.saturating_add(1),
+            "div" if gmail_quote(node) => ctx.quote_depth = ctx.quote_depth.saturating_add(1),
             "strong" | "b" | "th" | "dt" => ctx.style.bold = true,
             "em" | "i" => ctx.style.italic = true,
             "code" | "kbd" | "samp" => ctx.style.code = true,
@@ -284,12 +285,15 @@ impl Body {
                 return;
             }
             "img" => {
+                if spacer_image(el) {
+                    return;
+                }
                 let alt = el
                     .attr("alt")
                     .filter(|s| !s.is_empty())
                     .or_else(|| el.attr("title"))
                     .unwrap_or_default();
-                if let Some(cid) = el.attr("src").and_then(crate::InlineImage::content_id) {
+                if let Some(cid) = image_source(el).and_then(crate::InlineImage::content_id) {
                     self.end_block();
                     ctx.kind = BodyKind::InlineImage { cid };
                     let fallback = if alt.is_empty() {
@@ -359,10 +363,29 @@ pub fn designed_html(html: &Html) -> bool {
         if designed(node, quoted) {
             return true;
         }
-        let quoted = quoted || node.value().name() == "blockquote";
+        let quoted = quoted || node.value().name() == "blockquote" || gmail_quote(node);
         pending.extend(node.child_elements().map(|child| (child, quoted)));
     }
     false
+}
+
+/// A Gmail wrapper sometimes contains a real blockquote and sometimes is the quote itself.
+/// Keep the attribution outside the quote when a blockquote already marks the quoted text.
+fn gmail_quote(node: ElementRef<'_>) -> bool {
+    let el = node.value();
+    el.name() == "div"
+        && el.classes().any(|name| name == "gmail_quote")
+        && !node
+            .child_elements()
+            .any(|child| child.value().name() == "blockquote")
+}
+
+/// The image candidate used by both the structured reader and the HTML reader.
+pub fn image_source(el: &scraper::node::Element) -> Option<&str> {
+    let source = |key| el.attr(key).map(str::trim).filter(|s| !s.is_empty());
+    source("src")
+        .or_else(|| source("data-src"))
+        .or_else(|| el.attr("srcset")?.split_whitespace().next())
 }
 
 /// Whether an image is a spacer or tracking pixel: one CSS pixel or less across or high, with an
@@ -463,10 +486,10 @@ fn designed(node: ElementRef<'_>, quoted: bool) -> bool {
         "center" | "button" => return true,
         // Inline images belong to the text, and tracking pixels draw nothing.
         "img" => {
-            let inline = el
-                .attr("src")
-                .is_some_and(|src| crate::InlineImage::content_id(src).is_some());
-            return !spacer_image(el) && !inline;
+            return image_source(el)
+                .is_some_and(|src| crate::InlineImage::content_id(src).is_none())
+                && !spacer_image(el)
+                && declared(style, "visibility").as_deref() != Some("hidden");
         }
         _ => {}
     }
@@ -474,23 +497,6 @@ fn designed(node: ElementRef<'_>, quoted: bool) -> bool {
     if el.attr("aria-hidden") == Some("true") && shows_text(node) {
         return true;
     }
-    // Quotes and rules are drawn by the reader itself, whatever their border and indent.
-    let filtered;
-    let style = match el.name() {
-        "blockquote" | "hr" => {
-            filtered = style
-                .split(';')
-                .filter(|d| {
-                    !["border", "padding", "margin"]
-                        .iter()
-                        .any(|p| d.trim_start().to_ascii_lowercase().starts_with(p))
-                })
-                .collect::<Vec<_>>()
-                .join(";");
-            filtered.as_str()
-        }
-        _ => style,
-    };
     el.attr("bgcolor").is_some_and(|color| !plain_paper(color))
         || el.attr("background").is_some_and(|v| !v.trim().is_empty())
         || (!style.is_empty() && designed_declarations(style, StyleContext::inline(node, quoted)))
@@ -516,26 +522,37 @@ fn designed_stylesheet(css: &str) -> bool {
         let selector = head.rsplit('{').next().unwrap_or_default().trim();
         !selector.starts_with("@font-face")
             && !selector.starts_with("@page")
-            && designed_declarations(body, StyleContext::Stylesheet)
+            && designed_declarations(body, StyleContext::Stylesheet(selector))
     })
 }
 
-enum StyleContext {
-    Stylesheet,
+enum StyleContext<'a> {
+    Stylesheet(&'a str),
+    Page,
+    Separator,
     Inline,
     QuotedParagraph,
     QuotedList,
     QuotedItem,
 }
 
-impl StyleContext {
+impl StyleContext<'_> {
     /// Pasted replies often limit the line length of individual paragraphs and use
     /// flex columns for ordinary bullets. Descendants still get their own design check.
     fn inline(node: ElementRef<'_>, quoted: bool) -> Self {
-        if !quoted {
-            return Self::Inline;
-        }
         let el = node.value();
+        match el.name() {
+            "html" | "body" => return Self::Page,
+            "blockquote" | "hr" => return Self::Separator,
+            "div"
+                if el.attr("id") == Some("divRplyFwdMsg")
+                    || el.classes().any(|name| name == "gmail_quote") =>
+            {
+                return Self::Separator;
+            }
+            _ if !quoted => return Self::Inline,
+            _ => {}
+        }
         match el.name() {
             "div" | "p"
                 if node.child_elements().all(|child| {
@@ -562,8 +579,29 @@ impl StyleContext {
 /// Whether declarations go beyond styling text. The structured reader applies `display: none`,
 /// `visibility` and `white-space` only from inline styles; in a stylesheet only the authored
 /// layout would apply them.
-fn designed_declarations(css: &str, context: StyleContext) -> bool {
-    let inline = !matches!(context, StyleContext::Stylesheet);
+fn designed_declarations(css: &str, context: StyleContext<'_>) -> bool {
+    let inline = !matches!(context, StyleContext::Stylesheet(_));
+    // Only ignore resets when every selector targets the page or a reply separator.
+    let context = match context {
+        StyleContext::Stylesheet(selector)
+            if selector
+                .split(',')
+                .all(|s| matches!(s.trim(), "html" | "body")) =>
+        {
+            StyleContext::Page
+        }
+        StyleContext::Stylesheet(selector)
+            if selector.split(',').all(|s| {
+                matches!(
+                    s.trim(),
+                    "blockquote" | "hr" | ".gmail_quote" | "#divRplyFwdMsg"
+                )
+            }) =>
+        {
+            StyleContext::Separator
+        }
+        other => other,
+    };
     css.split(';').any(|declaration| {
         let Some((property, value)) = declaration.split_once(':') else {
             return false;
@@ -575,9 +613,13 @@ fn designed_declarations(css: &str, context: StyleContext) -> bool {
         }
         let value = value.trim().to_ascii_lowercase();
         let value = value.trim_end_matches("!important").trim();
+        if matches!(context, StyleContext::Separator) && property.starts_with("border") {
+            return false;
+        }
         if matches!(
             (&context, property.as_str(), value),
-            (StyleContext::QuotedParagraph, "max-width", _)
+            (StyleContext::Page, "height" | "min-height", "100%")
+                | (StyleContext::QuotedParagraph, "max-width", _)
                 | (StyleContext::QuotedList, "display", "flex")
                 | (StyleContext::QuotedList, "flex-direction", "column")
                 | (
@@ -595,6 +637,7 @@ fn designed_declarations(css: &str, context: StyleContext) -> bool {
             "display" => !matches!(value, "block" | "inline"),
             "width" | "max-width" => !matches!(value, "100%" | "auto" | "none"),
             "height" => value != "auto",
+            "min-width" | "min-height" => !matches!(value, "0" | "0px" | "0pt" | "auto"),
             "box-sizing" | "border-collapse" | "border-spacing" => false,
             "border" | "border-width" | "outline" | "border-radius" => {
                 !matches!(value, "0" | "0px" | "0pt" | "none" | "0 none")
@@ -660,6 +703,7 @@ fn text_property(property: &str) -> bool {
                 | "line-break"
                 | "hyphens"
                 | "tab-size"
+                | "tab-stops"
                 | "behavior"
                 | "page"
                 | "panose-1"

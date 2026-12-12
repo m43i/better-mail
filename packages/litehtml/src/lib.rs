@@ -823,6 +823,11 @@ impl<'a> FontDescription<'a> {
         unsafe { sys::lh_font_description_weight(self.ptr) }
     }
 
+    /// Better Mail: the computed CSS letter spacing in logical pixels.
+    pub fn letter_spacing(&self) -> f32 {
+        unsafe { sys::lh_font_description_letter_spacing(self.ptr) }
+    }
+
     pub fn decoration_line(&self) -> TextDecorationLine {
         TextDecorationLine(unsafe { sys::lh_font_description_decoration_line(self.ptr) })
     }
