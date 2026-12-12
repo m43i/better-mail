@@ -95,3 +95,17 @@ fn saved_draft_and_permanent_delete_use_their_own_resources() {
         req.assert();
     }
 }
+
+#[test]
+fn creating_a_folder_should_return_the_new_gmail_label_id() {
+    let mut server = Server::new();
+    let post = server
+        .mock("POST", "/labels")
+        .match_body(Matcher::Json(json!({"name":"Receipts"})))
+        .with_body(r#"{"id":"Label_17","name":"Receipts"}"#)
+        .create();
+    let mut gmail = Gmail(Api::new(&server.url(), "fixture".into()).unwrap());
+    let folder = gmail.create_folder("Receipts").unwrap();
+    assert_eq!(folder.id, "Label_17");
+    post.assert();
+}

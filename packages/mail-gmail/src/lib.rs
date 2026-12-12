@@ -251,6 +251,16 @@ impl Mailbox for Gmail {
         }
         Ok(())
     }
+    fn create_folder(&mut self, name: &str) -> Result<Folder> {
+        let label: Label = execute(
+            self.0
+                .request(Method::POST, &["labels"])?
+                .json(&json!({"name": name})),
+        )?
+        .json()
+        .map_err(service("Gmail label"))?;
+        Ok(Folder::custom(label.id, label.name))
+    }
     fn folders(&mut self) -> Result<Vec<Folder>> {
         use mail_core::FolderRole::*;
         let labels: Labels = execute(self.0.request(Method::GET, &["labels"])?)?

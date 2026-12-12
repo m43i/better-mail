@@ -2734,6 +2734,37 @@ mod tests {
         );
     }
 
+    /// Better Mail: HTML alignment also positions blocks. CSS text alignment only affects lines.
+    #[test]
+    fn legacy_alignment_should_position_blocks_without_overriding_margins() {
+        let html = r#"<body style="margin:0">
+            <center><div id="centered" style="width:100px">A</div></center>
+            <div align="right"><div id="right" style="width:100px">B</div></div>
+            <div style="text-align:center"><div id="css" style="width:100px">C</div></div>
+            <div align="center" style="text-align:left"><div id="override" style="width:100px">D</div></div>
+            <div align="center"><div id="auto" style="width:100px;margin-left:auto">E</div></div>
+            <div align="center"><div id="wide" style="width:400px">F</div></div>
+        </body>"#;
+        let mut container = TestContainer::new();
+        let mut doc = Document::from_html(html, &mut container, None, None).unwrap();
+        let _ = doc.render(300.);
+        let root = doc.root().unwrap();
+        for (selector, x) in [
+            ("#centered", 100.),
+            ("#right", 200.),
+            ("#css", 0.),
+            ("#override", 0.),
+            ("#auto", 200.),
+            ("#wide", 0.),
+        ] {
+            assert_eq!(
+                root.select_one(selector).unwrap().placement().x,
+                x,
+                "{selector}"
+            );
+        }
+    }
+
     #[test]
     fn test_element_placement() {
         let mut container = TestContainer::new();

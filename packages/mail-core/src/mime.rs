@@ -211,7 +211,7 @@ pub fn summary_from_headers(bytes: &[u8]) -> Result<Summary> {
     })
 }
 // Bump when text extraction or the definition of a designed letter changes.
-const THEMED_HTML_VERSION: u8 = 1;
+const THEMED_HTML_VERSION: u8 = 2;
 
 impl Letter {
     /// Reuse the formatted text from MIME parsing whenever it covers the whole message.

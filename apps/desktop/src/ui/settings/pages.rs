@@ -166,10 +166,7 @@ pub(super) fn account_list(s: &State, p: Palette) -> El {
                                 "settings-confirm-remove",
                                 L::Remove,
                                 false,
-                                move |s| {
-                                    s.managed_account = Some(id);
-                                    s.remove();
-                                },
+                                move |s| s.remove_account(id),
                             )),
                     ),
             );

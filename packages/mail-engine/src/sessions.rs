@@ -123,6 +123,9 @@ impl Mailbox for Session {
     fn discard_draft(&mut self, folder: &str, draft: &RemoteDraft) -> Result<()> {
         self.call(|m| m.discard_draft(folder, draft))
     }
+    fn create_folder(&mut self, name: &str) -> Result<Folder> {
+        self.call(|m| m.create_folder(name))
+    }
     fn folders(&mut self) -> Result<Vec<Folder>> {
         self.call(|m| m.folders())
     }

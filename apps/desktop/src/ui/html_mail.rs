@@ -244,6 +244,26 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn button_bounds(html: &str, width: f32, scale: f32) -> [f32; 4] {
+        let mut state = State::default();
+        state.reader.document = Document::parse(html, &mut state.reader_images);
+        let mut rt = rune::Runtime::new(
+            state,
+            |s, cx| {
+                let palette =
+                    Palette::from_colors(&s.appearance.colors(cx.system_dark(), None, false));
+                s.reader.document.as_ref().unwrap().view(s, palette)
+            },
+            (width, 250.),
+            rune::Env::new(false, scale),
+        );
+        for _ in 0..4 {
+            rt.frame(0.016);
+        }
+        rt.presented("https://example.org/account").unwrap().0
+    }
+
     #[test]
     fn inline_mail_buttons_use_the_authored_size_and_their_parents_alignment() {
         let template = r##"<table width="100%"><tr><td align="center"><div>
@@ -251,23 +271,7 @@ mod tests {
         line-height:50px;text-align:center;border-radius:28px;background-color:#3300ff;color:white">Reset password</a>
         </div></td></tr></table>"##;
         for width in [440., 280.] {
-            let mut s = State::default();
-            s.reader.document = Document::parse(template, &mut s.reader_images);
-            let mut rt = rune::Runtime::new(
-                s,
-                |s, cx| {
-                    s.reader.document.as_ref().unwrap().view(
-                        s,
-                        Palette::from_colors(&s.appearance.colors(cx.system_dark(), None, false)),
-                    )
-                },
-                (width, 250.),
-                rune::Env::new(false, 1.),
-            );
-            for _ in 0..4 {
-                rt.frame(0.016);
-            }
-            let ([x, _, w, h], _) = rt.presented("https://example.org/account").unwrap();
+            let [x, _, w, h] = button_bounds(template, width, 1.);
             assert!(
                 (w - 350_f32.min(width)).abs() <= 1.
                     && (h - 50. * (width / 350.).min(1.)).abs() <= 1.
@@ -276,6 +280,19 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn a_centered_cell_should_center_the_nested_button_table_and_its_link() {
+        let html = r#"<table width="480" align="center"><tr><td align="center">
+            <table style="text-align:left"><tr><td style="width:375px">
+            <a href="https://example.org/account" style="display:inline-block;width:375px;line-height:50px">Open</a>
+            </td></tr></table></td></tr></table>"#;
+        let [x, _, w, _] = button_bounds(html, 640., 2.);
+        assert!(
+            (x - 132.5).abs() <= 1. && (w - 375.).abs() <= 1.,
+            "x={x}, width={w}"
+        );
+    }
+
     #[test]
     fn cached_html_has_its_authored_layout_on_the_first_frame_at_double_scale() {
         let mut state = State::default();

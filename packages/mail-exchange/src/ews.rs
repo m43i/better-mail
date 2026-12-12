@@ -208,6 +208,15 @@ impl Mailbox for ExchangeServer {
             Err(error) => Err(error),
         }
     }
+    fn create_folder(&mut self, name: &str) -> Result<Folder> {
+        let body = format!(
+            r#"<m:CreateFolder><m:ParentFolderId><t:DistinguishedFolderId Id="msgfolderroot"/></m:ParentFolderId><m:Folders><t:Folder><t:DisplayName>{}</t:DisplayName></t:Folder></m:Folders></m:CreateFolder>"#,
+            escape(name)
+        );
+        self.call("CreateFolder", &body, |root| {
+            Ok(Folder::custom(id(root, "FolderId")?, name.into()))
+        })
+    }
     fn folders(&mut self) -> Result<Vec<Folder>> {
         let requested: Vec<_> = super::SYSTEM_FOLDERS
             .iter()
@@ -554,6 +563,22 @@ impl ExchangeServer {
 mod tests {
     use super::*;
     use mockito::{Matcher, Server};
+    #[test]
+    fn ews_should_escape_new_folder_names_and_return_the_folder_id() {
+        let mut server = Server::new();
+        let post = server.mock("POST", "/")
+            .match_body(Matcher::Regex(r#"<m:CreateFolder>.*Id="msgfolderroot".*<t:DisplayName>A &amp; B</t:DisplayName>"#.into()))
+            .with_body(format!(r#"<m:CreateFolderResponse xmlns:m="{M}" xmlns:t="{T}"><m:ResponseCode>NoError</m:ResponseCode><m:Folders><t:Folder><t:FolderId Id="123"/></t:Folder></m:Folders></m:CreateFolderResponse>"#))
+            .create();
+        let mut ews = ExchangeServer {
+            endpoint: Url::parse(&server.url()).unwrap(),
+            username: "user".into(),
+            password: "fixture".into(),
+        };
+        assert_eq!(ews.create_folder("A & B").unwrap().id, "123");
+        post.assert();
+    }
+
     #[test]
     fn ews_should_parse_message_ids_flags_and_indexed_paging() {
         let mut server = Server::new();

@@ -307,6 +307,16 @@ impl Mailbox for Exchange {
         }
         Ok(())
     }
+    fn create_folder(&mut self, name: &str) -> Result<Folder> {
+        let folder: GraphFolder = execute(
+            self.0
+                .request(Method::POST, &["mailFolders"])?
+                .json(&json!({"displayName": name})),
+        )?
+        .json()
+        .map_err(service("Exchange folder"))?;
+        Ok(Folder::custom(folder.id, folder.display_name))
+    }
     fn folders(&mut self) -> Result<Vec<Folder>> {
         let roles = self.folder_roles()?;
         let mut pending = VecDeque::from([(

@@ -106,6 +106,34 @@ impl Engine {
             },
         )
     }
+    pub fn create_folder(&mut self, id: Uuid, name: &str) -> Result<Snapshot<Folder>> {
+        if !Folder::valid_name(name) {
+            return Err(MailError::Invalid("Invalid folder name.".into()));
+        }
+        let folder = self.mailbox(id)?.create_folder(name.trim())?;
+        // A cache failure must not invite the user to repeat a successful provider write.
+        let warning = self
+            .remember_folder(id, &folder)
+            .err()
+            .map(|e| e.to_string());
+        Ok(Snapshot {
+            value: folder,
+            warning,
+        })
+    }
+
+    fn remember_folder(&self, id: Uuid, folder: &Folder) -> Result<()> {
+        // Append only to an existing listing. Discovery may already have seen the new folder.
+        self.db.execute(
+            "UPDATE cache SET data=CAST(json_insert(CAST(data AS TEXT),'$[#]',json(?1)) AS BLOB)
+             WHERE account=?2 AND kind='folders' AND folder='' AND resource=''
+             AND NOT EXISTS (SELECT 1 FROM json_each(CAST(cache.data AS TEXT)) f
+                             WHERE json_extract(f.value,'$.id')=?3)",
+            params![serde_json::to_string(folder).map_err(service("Offline cache"))?, id.to_string(), folder.id],
+        ).map_err(service("Offline cache"))?;
+        Ok(())
+    }
+
     pub fn folders(&mut self, id: Uuid) -> Result<Snapshot<Vec<Folder>>> {
         self.snapshot(
             id,
@@ -543,6 +571,51 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_created_folder_should_join_only_its_accounts_saved_listing_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = Engine::open_at(dir.path()).unwrap();
+        let key = Key {
+            kind: "folders",
+            folder: "",
+            resource: "",
+        };
+        let accounts = ["one@example.org", "two@example.org"].map(|email| {
+            let account = mail_core::Account::new(email, mail_core::Provider::Gmail).unwrap();
+            engine
+                .db
+                .execute(
+                    "INSERT INTO accounts VALUES(?,?,?)",
+                    params![
+                        account.id.to_string(),
+                        email,
+                        serde_json::to_string(&account).unwrap()
+                    ],
+                )
+                .unwrap();
+            engine
+                .cache_store(
+                    &account.id.to_string(),
+                    &key,
+                    &vec![Folder::custom("1".into(), "Old".into())],
+                )
+                .unwrap();
+            account.id
+        });
+        let new = Folder::custom("2".into(), "Receipts".into());
+        engine.remember_folder(accounts[0], &new).unwrap();
+        engine.remember_folder(accounts[0], &new).unwrap();
+        let saved = accounts.map(|id| {
+            engine
+                .cached::<Vec<Folder>>(&id.to_string(), &key)
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(saved[0].len(), 2);
+        assert_eq!(saved[0][1].id, "2");
+        assert_eq!(saved[1].len(), 1);
+    }
+
     #[test]
     fn upgrading_cached_html_should_keep_attachments_and_ignore_replaced_messages() {
         let dir = tempfile::tempdir().unwrap();

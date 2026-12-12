@@ -1,4 +1,30 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
+/// New IMAP mailbox names use modified UTF-7. Encode each run of non-ASCII
+/// characters together and represent a literal ampersand as "&-".
+pub(super) fn encode(mut name: &str) -> String {
+    let mut wire = String::new();
+    while let Some(c) = name.chars().next() {
+        if c.is_ascii() {
+            wire.push(c);
+            if c == '&' {
+                wire.push('-');
+            }
+            name = &name[1..];
+        } else {
+            let end = name.find(|c: char| c.is_ascii()).unwrap_or(name.len());
+            let bytes: Vec<_> = name[..end]
+                .encode_utf16()
+                .flat_map(u16::to_be_bytes)
+                .collect();
+            wire.push('&');
+            wire.push_str(&STANDARD_NO_PAD.encode(bytes).replace('/', ","));
+            wire.push('-');
+            name = &name[end..];
+        }
+    }
+    wire
+}
+
 /// Modify only the display name. Every command uses the exact wire name returned by LIST.
 pub(super) fn display(mut wire: &str) -> Option<String> {
     let mut name = String::new();

@@ -82,7 +82,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .h_full()
             .child(crate::calendar::view(s, p, bounds[0]))
             .child(mailbox::rail(s, p)),
-        Screen::Remove | Screen::Move => mail_dialogs::view(s, p, bounds),
+        Screen::NewFolder(_) | Screen::Move => mail_dialogs::view(s, p, bounds),
     };
     let root = selection::drag_area(
         col()
@@ -152,7 +152,7 @@ fn page_key(s: &State) -> String {
         Screen::Reminders => "reminders",
         Screen::Contacts => "contacts",
         Screen::Organize => "organize",
-        Screen::Remove | Screen::Move => "mail-dialog",
+        Screen::NewFolder(_) | Screen::Move => "mail-dialog",
         Screen::Accounts
         | Screen::Preset(_)
         | Screen::Password

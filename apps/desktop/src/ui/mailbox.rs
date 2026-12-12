@@ -176,7 +176,7 @@ fn nav_row(p: Palette, glyph: &'static rune::Icon, name: &str, active: bool, cou
     line
 }
 fn sidebar(s: &State, p: Palette, compact: bool) -> El {
-    let mut accounts = col().key("accounts").gap(1.).px(8.).pb(12.);
+    let mut accounts = col().key("accounts").gap(1.).px(8.);
     for a in &s.accounts {
         let id = a.id;
         let expanded = s.expanded_accounts.contains(&id);
@@ -265,52 +265,27 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
                 folders = folders.child(drop_target(decorate(line, p, drop), target));
             }
         }
-        // Account tools sit on the folder column: 28pt targets whose glyphs line up with the
-        // folder icons above them.
-        let mut tools = row()
-            .pl(TEXT_X - 7.)
-            .pt(2.)
-            .pb(6.)
-            .gap(2.)
-            .child(glyph_button(
-                p,
-                &format!("compose-{id}"),
-                L::Compose,
-                &PEN,
-                28.,
-                move |s| s.compose_from(id, Draft::default()),
-            ));
-        if matches!(
-            a.provider,
-            mail_core::Provider::Exchange | mail_core::Provider::Gmail
-        ) {
-            tools = tools.child(glyph_button(
-                p,
-                &format!("reconnect-{id}"),
-                L::Reconnect,
-                &REFRESH,
-                28.,
-                move |s| {
-                    s.run(
-                        L::Browser,
-                        move |e| e.reconnect(id),
-                        move |s, ()| s.load_inbox(id, false),
-                    )
-                },
-            ));
-        }
-        tools = tools.child(glyph_button(
-            p,
-            &format!("remove-{id}"),
-            L::Remove,
-            &TRASH,
-            28.,
+        folders = folders.child(press(
+            row()
+                .w_full()
+                .h(30.)
+                .pl(TEXT_X)
+                .pr(ROW_INSET)
+                .gap(8.)
+                .center_y()
+                .radius(7.)
+                .hover(p.hover)
+                .child(icon(&PLUS, 14.).color(p.muted))
+                .child(label(L::AddFolder.get(), NAV, p.muted).truncate().shrink()),
+            format!("add-folder-{id}"),
+            L::AddFolder.get(),
             move |s| {
-                s.managed_account = Some(id);
-                s.screen = Screen::Remove;
+                s.folder_name = Default::default();
+                s.notice.clear();
+                s.screen = Screen::NewFolder(id);
             },
         ));
-        accounts = accounts.child(folders).child(tools);
+        accounts = accounts.child(folders);
     }
     // Unread inbox mail across accounts; screened and routed conversations are not counted.
     let unread: usize = s
@@ -427,7 +402,6 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
                             .child(pile_link(s, p, Pile::ReplyLater, "reply-later"))
                             .child(pile_link(s, p, Pile::SetAside, "set-aside")),
                     )
-                    .child(tag_links(s, p))
                     .child(
                         row()
                             .h(36.)
@@ -442,7 +416,8 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
                                 s.screen = Screen::Accounts;
                             })),
                     )
-                    .child(accounts),
+                    .child(accounts)
+                    .child(tag_links(s, p)),
             )
             .grow(1.),
         );
@@ -451,7 +426,7 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
 }
 /// Device-local tags; each opens the conversations carrying it.
 fn tag_links(s: &State, p: Palette) -> El {
-    let mut links = col().px(8.).gap(1.).child(
+    let mut links = col().px(8.).pb(12.).gap(1.).child(
         row()
             .h(36.)
             .mt(14.)
