@@ -189,6 +189,8 @@ fn a_dialog_should_close_with_its_backdrop_at_once() {
 #[test]
 fn switching_from_week_to_day_should_keep_the_hours_in_view() {
     let mut s = State::default();
+    // In the current week the live time marker replaces the 14:00 label near that hour.
+    s.calendar.date += chrono::Duration::weeks(1);
     crate::scenes::calendar(&mut s);
     s.calendar.period = crate::calendar::Period::Week;
     let mut rt = runtime(s, 1180.);

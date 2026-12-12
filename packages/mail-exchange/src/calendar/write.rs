@@ -28,6 +28,23 @@ impl CalendarWriter for Exchange {
         data.insert("subject".into(), json!(event.title));
         data.insert("location".into(), json!({"displayName":event.location}));
         add_time(&mut data, &event.when);
+        if !event.scheduling.guests.is_empty() {
+            data.insert(
+                "attendees".into(),
+                Value::Array(
+                    event
+                        .scheduling
+                        .guests
+                        .iter()
+                        .map(|g| json!({"emailAddress":{"address":g.email},"type":"required"}))
+                        .collect(),
+                ),
+            );
+        }
+        if let Some(minutes) = event.scheduling.alert {
+            data.insert("isReminderOn".into(), json!(true));
+            data.insert("reminderMinutesBeforeStart".into(), json!(minutes));
+        }
         let path = match event.calendar_id.as_deref() {
             Some(calendar) => vec!["calendars", calendar, "events"],
             None => vec!["calendar", "events"],
@@ -39,6 +56,15 @@ impl CalendarWriter for Exchange {
     }
     fn update(&self, original: &Appointment, event: &Appointment) -> Result<()> {
         let mut patch = Map::new();
+        if original.scheduling.alert != event.scheduling.alert {
+            patch.insert(
+                "isReminderOn".into(),
+                json!(event.scheduling.alert.is_some()),
+            );
+            if let Some(minutes) = event.scheduling.alert {
+                patch.insert("reminderMinutesBeforeStart".into(), json!(minutes));
+            }
+        }
         if original.title != event.title {
             patch.insert("subject".into(), json!(event.title));
         }
@@ -76,6 +102,26 @@ mod tests {
     use super::*;
     use mail_http::Api;
     use mockito::Matcher;
+
+    #[test]
+    fn graph_should_send_invitations_and_expose_guest_replies() {
+        let mut server = mockito::Server::new();
+        let api = Exchange(Api::new(&format!("{}/me/", server.url()), "test".into()).unwrap());
+        let data = json!({"id":"abc","subject":"Sync","start":{"dateTime":"2026-05-04T11:00:00Z"},"end":{"dateTime":"2026-05-04T12:00:00Z"},"isCancelled":false,"isAllDay":false,"isReminderOn":true,"reminderMinutesBeforeStart":15,"attendees":[{"emailAddress":{"address":"a@example.org"},"status":{"response":"tentativelyAccepted"}}]});
+        let event = serde_json::from_value::<super::super::Event>(data)
+            .unwrap()
+            .appointment()
+            .unwrap();
+        assert_eq!(
+            event.scheduling.guests[0].reply,
+            Some(mail_core::invitations::Rsvp::Tentative)
+        );
+        let add=server.mock("POST","/me/calendar/events")
+            .match_body(Matcher::PartialJson(json!({"attendees":[{"emailAddress":{"address":"a@example.org"},"type":"required"}],"isReminderOn":true,"reminderMinutesBeforeStart":15})))
+            .with_body(r#"{"id":"id"}"#).create();
+        api.create(Uuid::new_v4(), &event).unwrap();
+        add.assert();
+    }
     #[test]
     fn create_uses_transaction_id_and_updates_a_specific_occurrence_by_opaque_id() {
         let mut server = mockito::Server::new();
@@ -86,6 +132,7 @@ mod tests {
             id: request.to_string(),
             title: "Meeting".into(),
             location: "HQ".into(),
+            scheduling: Default::default(),
             meeting: None,
             when: When::from_provider(
                 "2026-04-03T11:00:00+02:00",
@@ -127,6 +174,7 @@ mod tests {
             id: String::new(),
             title: "Dinner".into(),
             location: String::new(),
+            scheduling: Default::default(),
             meeting: None,
             when: When::from_provider("2026-04-03", "2026-04-04", true).unwrap(),
         };

@@ -377,7 +377,7 @@ pub(super) fn day(s: &State, p: Palette, day: NaiveDate, width: f32, closable: b
     for (_, item) in items {
         list = list.child(item);
     }
-    body.child(list)
+    body.child(list).child(crate::reminders::agenda(s, p, day))
 }
 
 /// The panel beside the month grid.

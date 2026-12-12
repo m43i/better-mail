@@ -15,6 +15,7 @@ fn all_day(id: &str, start: &str, days: u64) -> (Option<Uuid>, Appointment) {
             id: id.into(),
             title: id.into(),
             location: String::new(),
+            scheduling: Default::default(),
             meeting: None,
             when: When::AllDay {
                 start: day(start),
@@ -37,6 +38,7 @@ fn timed(id: &str, date: &str, (h, m): (u32, u32), minutes: i64) -> (Option<Uuid
             id: id.into(),
             title: id.into(),
             location: String::new(),
+            scheduling: Default::default(),
             meeting: None,
             when: When::Timed {
                 start,

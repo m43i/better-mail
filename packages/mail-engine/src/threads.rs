@@ -35,11 +35,17 @@ impl Pile {
         }
     }
 }
-#[derive(Clone, Hash, Debug, PartialEq, Eq)]
+#[derive(Clone, Hash, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessageKey {
     pub account: Uuid,
     pub folder: String,
     pub id: String,
+}
+/// Prefer the original folder, then follow a move using Message-ID within the account.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MessageLink {
+    pub key: MessageKey,
+    pub internet_id: Option<String>,
 }
 #[derive(Clone)]
 pub struct Member {
@@ -298,6 +304,45 @@ impl Engine {
         data.map(|bytes| serde_json::from_slice(&bytes).map_err(service("Indexed message")))
             .transpose()
     }
+    pub fn linked_message(&self, link: &MessageLink) -> Result<Option<Member>> {
+        let mid = link.internet_id.as_deref().filter(|id| !id.is_empty());
+        if let Some(mail) = self.indexed_summary(&link.key)?
+            && mid.is_none_or(|id| mail.internet_id.as_deref() == Some(id))
+        {
+            return Ok(Some(Member {
+                key: link.key.clone(),
+                mail,
+            }));
+        }
+        let Some(mid) = mid else { return Ok(None) };
+        let account = link.key.account;
+        let found = self
+            .db
+            .query_row(
+                "SELECT folder,remote,data FROM thread_messages
+             WHERE account=? AND json_extract(data,'$.internet_id')=? ORDER BY rowid DESC LIMIT 1",
+                params![account.to_string(), mid],
+                |r| {
+                    Ok((
+                        MessageKey {
+                            account,
+                            folder: r.get(0)?,
+                            id: r.get(1)?,
+                        },
+                        r.get::<_, Vec<u8>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db)?;
+        found
+            .map(|(key, data)| {
+                let mail = serde_json::from_slice(&data).map_err(service("Linked message"))?;
+                Ok(Member { key, mail })
+            })
+            .transpose()
+    }
+
     pub fn conversation_snapshot(&self, scope: &ConversationScope) -> Result<ThreadBook> {
         const SELECT: &str = "SELECT t.id,t.title,t.pile,m.account,m.folder,m.remote,m.data FROM thread_messages m JOIN threads t ON t.id=m.thread";
         let mut book = ThreadBook::default();

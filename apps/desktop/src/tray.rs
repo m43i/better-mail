@@ -80,6 +80,7 @@ pub(crate) fn install(app: AppHandle<State>) -> Option<Tray> {
 }
 
 pub(crate) fn window_closed(s: &mut State, tx: &mut rune::Tx) {
+    s.notification_focus(false, tx);
     s.flush_draft();
     if !s.appearance.close_to_tray
         || !s

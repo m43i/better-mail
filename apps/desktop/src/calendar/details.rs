@@ -106,6 +106,22 @@ pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointm
         )
         .child(label(&event.title, TITLE, p.ink).wrap())
         .child(label(format!("{date} · {}", clock(event)), BODY, p.ink).wrap());
+    if let Some(minutes) = event.scheduling.alert {
+        card = card.child(
+            row()
+                .gap(7.)
+                .center_y()
+                .child(icon(&CLOCK, 15.).color(p.muted))
+                .child(label(super::editor::alert_label(minutes), NAV, p.muted)),
+        );
+    }
+    if let Some(host) = &event.scheduling.organizer {
+        card = card.child(
+            label(format!("{} · {host}", L::EventHost.get()), META, p.muted)
+                .selectable(true)
+                .wrap_anywhere(),
+        );
+    }
     let master = LocalAppointment::master_id(&event.id);
     let record = source
         .is_none()
@@ -124,6 +140,10 @@ pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointm
     }
     if let Some(map) = super::place_map::view(s, p, &place) {
         card = card.child(map);
+    }
+    card = card.children(super::invites::pending(s, p, source, event));
+    if !event.scheduling.guests.is_empty() {
+        card = card.child(guests(s, p, event));
     }
     let series = record.and_then(|r| r.recurrence.as_ref());
     if let Some(rule) = series {
@@ -251,4 +271,88 @@ pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointm
     }
     card.child(actions::reconnect(s, p, source))
         .child(notice(s, p))
+}
+
+fn guests(s: &State, p: Palette, event: &Appointment) -> El {
+    use crate::ui::tags::{tag_color, tinted_ink};
+    use mail_core::invitations::Rsvp;
+    let guests = &event.scheduling.guests;
+    let accepted = guests
+        .iter()
+        .filter(|g| g.reply == Some(Rsvp::Accept))
+        .count();
+    let mut list = col()
+        .key("event-guests-list")
+        .gap(8.)
+        .w_full()
+        .pt(10.)
+        .border_sides([1., 0., 0., 0.], p.rule)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(6.)
+                .child(
+                    label(L::Guests.get(), NAV_ON, p.ink)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(label(
+                    format!("{accepted}/{} · {}", guests.len(), L::Accepted.get()),
+                    META,
+                    p.muted,
+                ))
+                .child(
+                    icon_button(
+                        p,
+                        "refresh-guests",
+                        L::Refresh,
+                        &REFRESH,
+                        State::reload_calendar,
+                    )
+                    .disabled(s.calendar.pending > 0 || s.busy.is_some()),
+                ),
+        );
+    for guest in guests {
+        let (reply, color) = match guest.reply {
+            Some(Rsvp::Accept) => (
+                L::Accepted,
+                tag_color(mail_engine::tags::TagColor::Green, p),
+            ),
+            Some(Rsvp::Tentative) => (L::Tentative, p.warning),
+            Some(Rsvp::Decline) => (L::Declined, p.danger),
+            None => (L::AwaitingReply, p.muted),
+        };
+        let mut person = col().grow(1.).min_w(0.);
+        if !guest.name.is_empty() {
+            person = person.child(label(&guest.name, NAV, p.ink).truncate());
+        }
+        list = list.child(
+            row()
+                .key(format!("guest-{}", guest.email))
+                .w_full()
+                .gap(8.)
+                .center_y()
+                .child(
+                    person.child(
+                        label(
+                            &guest.email,
+                            if guest.name.is_empty() { NAV } else { META },
+                            if guest.name.is_empty() {
+                                p.ink
+                            } else {
+                                p.muted
+                            },
+                        )
+                        .selectable(true)
+                        .truncate()
+                        .help(&guest.email),
+                    ),
+                )
+                .child(dot(color, 7.))
+                .child(label(reply.get(), META, tinted_ink(color, p))),
+        );
+    }
+    list
 }

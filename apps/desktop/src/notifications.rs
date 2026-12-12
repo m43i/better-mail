@@ -1,8 +1,15 @@
-//! One desktop alert per sync cycle. Each account keeps its own last successful inbox boundary.
+//! One mail alert per sync cycle. Each account keeps its own last successful inbox boundary.
+mod banner;
+#[cfg(target_os = "linux")]
+mod hyprland;
 mod native;
-use crate::{i18n::Label, state::State};
+use crate::{
+    i18n::Label,
+    state::{ComposeSize, Screen, State},
+};
+pub(crate) use banner::{overlay, scene};
 use mail_core::{Page, Summary, Uuid};
-use mail_engine::threads::MessageKey;
+use mail_engine::threads::{MessageKey, Pile};
 use mail_engine::{Engine, Snapshot};
 pub(crate) use native::{install, request_permission};
 use std::collections::{HashMap, HashSet};
@@ -45,6 +52,9 @@ struct Boundary {
 #[derive(Default)]
 pub struct Notifications {
     pub(crate) window: Option<rune::WindowHandle>,
+    pub(crate) focused: bool,
+    pub(crate) compact: bool,
+    banner: Option<banner::Banner>,
     unread: u32,
     shown: Option<u32>,
     pending: std::collections::VecDeque<(native::Click, bool)>,
@@ -71,6 +81,7 @@ impl Notifications {
     pub fn reset(&mut self) {
         self.active = None;
         self.boundaries.clear();
+        self.dismiss_banner();
     }
 
     pub fn seed(&mut self, id: Uuid, inbox: &str, started: i64, page: &Page) {
@@ -200,6 +211,53 @@ impl Arrivals {
 }
 
 impl State {
+    fn viewing_inbox(&self, key: Option<&MessageKey>) -> bool {
+        if !self.notifications.focused
+            || self.screen != Screen::Mail
+            || self.settings.origin.is_some()
+            || self.universal.session.is_some()
+            || self.filters.open
+            || !self.query.is_empty()
+            || self.tags.mail.is_some()
+            || self.collection.role.is_some()
+            || self
+                .draft_window
+                .is_some_and(|w| w.size != ComposeSize::Minimized)
+            || self.reminders.editing()
+            || !self.message_list_visible(self.notifications.compact)
+        {
+            return false;
+        }
+        if self.unified {
+            return self.pile == Pile::Inbox;
+        }
+        key.is_some_and(|k| self.active == Some(k.account) && self.folder == k.folder)
+    }
+
+    /// Advance every boundary, including the inbox being read. Filtering before
+    /// grouping keeps a single arrival from a different account actionable.
+    fn mail_arrivals(&mut self, pages: Vec<Observation>) -> Arrivals {
+        let mut arrived = Arrivals::default();
+        self.notifications
+            .boundaries
+            .retain(|id, _| self.accounts.iter().any(|a| a.id == *id));
+        for page in pages {
+            if self.accounts.iter().any(|a| a.id == page.account) {
+                self.notifications.observe(
+                    page.account,
+                    &page.inbox,
+                    page.started,
+                    &page.messages,
+                    Some(&mut arrived),
+                );
+            }
+        }
+        arrived
+            .previews
+            .retain(|(_, _, _, key)| !self.viewing_inbox(Some(key)));
+        arrived
+    }
+
     /// Called once per automatic sync. A visible inbox refresh supplies its own notification
     /// observations, while searches, paged folders and other contexts retain their current view.
     pub fn check_mail(&mut self, all_inboxes: bool) {
@@ -244,7 +302,7 @@ impl State {
             }
             let downloads = self.downloads.clone();
             let deliver = handle.clone();
-            let check_inbox = all_inboxes || self.preferences.notify_new_mail;
+            let check_inbox = all_inboxes || self.preferences.watches_new_mail();
             std::thread::spawn(move || {
                 let Ok(mut e) = Engine::open() else { return };
                 let Ok(folders) = e.folders(account) else {
@@ -263,7 +321,7 @@ impl State {
                 }
             });
         }
-        let notify = self.preferences.notify_new_mail;
+        let notify = self.preferences.watches_new_mail();
         let book_request = self.book_request;
         std::thread::spawn(move || {
             // Dropping a check also completes failed account requests. Slow accounts coalesce
@@ -300,33 +358,12 @@ impl State {
                 {
                     s.set_unread_count(count);
                 }
-                if !s.preferences.notify_new_mail {
+                if !s.preferences.watches_new_mail() {
                     s.notifications.reset();
                     return;
                 }
-                let mut arrived = Arrivals::default();
-                s.notifications
-                    .boundaries
-                    .retain(|id, _| s.accounts.iter().any(|a| a.id == *id));
-                for page in pages {
-                    if s.accounts.iter().any(|a| a.id == page.account) {
-                        s.notifications.observe(
-                            page.account,
-                            &page.inbox,
-                            page.started,
-                            &page.messages,
-                            Some(&mut arrived),
-                        );
-                    }
-                }
-                arrived.post(s.preferences.notify_preview, |alert| {
-                    native::post(alert);
-                    if s.preferences.notify_attention
-                        && let Some(window) = &s.notifications.window
-                    {
-                        window.flash(true);
-                    }
-                });
+                let arrived = s.mail_arrivals(pages);
+                s.announce_mail(arrived, native::post);
             });
         });
     }

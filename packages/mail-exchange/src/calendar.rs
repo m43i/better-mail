@@ -15,6 +15,26 @@ struct Event {
     is_cancelled: bool,
     online_meeting: Option<OnlineMeeting>,
     body: Option<Body>,
+    organizer: Option<Participant>,
+    #[serde(default)]
+    attendees: Vec<Participant>,
+    is_reminder_on: Option<bool>,
+    reminder_minutes_before_start: Option<u32>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Participant {
+    email_address: Option<Mailbox>,
+    status: Option<Response>,
+}
+#[derive(Deserialize)]
+struct Mailbox {
+    address: Option<String>,
+    name: Option<String>,
+}
+#[derive(Deserialize)]
+struct Response {
+    response: Option<String>,
 }
 #[derive(Deserialize)]
 struct Body {
@@ -59,6 +79,27 @@ impl Event {
                 .location
                 .and_then(|l| l.display_name)
                 .unwrap_or_default(),
+            scheduling: Scheduling {
+                organizer: self.organizer.and_then(|p| p.email_address?.address),
+                guests: self
+                    .attendees
+                    .into_iter()
+                    .filter_map(|p| {
+                        let address = p.email_address?;
+                        Some(Guest::new(
+                            address.address?,
+                            address.name.unwrap_or_default(),
+                            p.status
+                                .and_then(|s| s.response)
+                                .as_deref()
+                                .unwrap_or_default(),
+                        ))
+                    })
+                    .collect(),
+                alert: self
+                    .reminder_minutes_before_start
+                    .filter(|_| self.is_reminder_on == Some(true)),
+            },
             meeting: self.online_meeting.and_then(|m| m.join_url).or_else(|| {
                 let notes = self.body.and_then(|b| b.content).unwrap_or_default();
                 find_meeting_link(&notes).map(|l| l.url)
@@ -127,7 +168,7 @@ impl Exchange {
             ("$top", "1000"),
             (
                 "$select",
-                "id,subject,location,start,end,originalStartTimeZone,isAllDay,isCancelled,onlineMeeting,body",
+                "id,subject,location,start,end,originalStartTimeZone,isAllDay,isCancelled,onlineMeeting,body,attendees,organizer,isReminderOn,reminderMinutesBeforeStart",
             ),
         ]);
         // A text body, so a meeting link in the notes reads as written, not HTML-escaped.

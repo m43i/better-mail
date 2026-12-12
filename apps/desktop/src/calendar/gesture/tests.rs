@@ -30,6 +30,7 @@ fn timed(id: &str, day: NaiveDate, (h, m): (i64, i64), minutes: i64) -> Appointm
         id: id.into(),
         title: id.into(),
         location: String::new(),
+        scheduling: Default::default(),
         meeting: None,
         when: When::Timed {
             start,
@@ -271,6 +272,7 @@ fn dragging_an_appointment_moves_it_by_snapped_quarter_hours_and_shows_where_it_
 fn a_dragged_appointment_should_keep_its_meeting_link() {
     let day = wednesday();
     let meeting = Appointment {
+        scheduling: Default::default(),
         meeting: Some("https://meet.google.com/abc-defg-hij".into()),
         ..timed(&Uuid::new_v4().to_string(), day, (10, 0), 60)
     };

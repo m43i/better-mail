@@ -144,6 +144,7 @@ fn appointments_survive_restart_and_include_only_overlapping_dates() {
         id: Uuid::new_v4().to_string(),
         title: "Deadline".into(),
         location: "Studio".into(),
+        scheduling: Default::default(),
         meeting: None,
         when: When::from_provider("2026-03-28", "2026-03-31", true).unwrap(),
     };
@@ -432,4 +433,41 @@ fn a_special_folder_resolved_once_should_be_known_without_the_provider() {
         e.saved_special_folder(account, role).unwrap().as_deref(),
         Some("Sent Messages")
     );
+}
+
+#[test]
+fn a_linked_message_should_follow_a_move_only_within_the_original_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let first = account(&e, "demo@example.org").id;
+    let second = account(&e, "other@example.org").id;
+    let link = MessageLink {
+        key: MessageKey {
+            account: first,
+            folder: "Inbox".into(),
+            id: "1".into(),
+        },
+        internet_id: Some("message@example.org".into()),
+    };
+    e.index_messages(first, "Inbox", &[item("1", "different", None)], false)
+        .unwrap();
+    e.index_messages(
+        second,
+        "Inbox",
+        &[item("1", "message@example.org", None)],
+        false,
+    )
+    .unwrap();
+    assert!(e.linked_message(&link).unwrap().is_none());
+    e.index_messages(
+        first,
+        "Archive",
+        &[item("9", "message@example.org", None)],
+        false,
+    )
+    .unwrap();
+    let member = e.linked_message(&link).unwrap().unwrap();
+    assert_eq!(member.key.account, first);
+    assert_eq!(member.key.folder, "Archive");
+    assert_eq!(member.key.id, "9");
 }

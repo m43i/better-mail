@@ -1,10 +1,13 @@
 # Glossary
 
+- An **in-app banner** announces new mail while Better Mail has focus. A **desktop notification** comes from the operating system.
 - **All inboxes** is the Mail view combining messages from every account in newest-first order.
 - **Account** identifies one configured mailbox and its credentials.
 - **Folder** is a provider mailbox, label or virtual collection within an account.
 - **Local draft** is an editable outgoing message stored on this device for one sending account.
-- **Context rail** switches between the Mail, Calendar and Contacts views.
+- **Context rail** switches between the Mail, Calendar, Reminders and Contacts views.
+- A **reminder** is a task saved on this device. It can have a due date and time, repeat, flag, priority, notes and subtasks. A **reminder list** groups reminders by name and color. The **smart lists** Today, Scheduled, All, Flagged and Completed show matching reminders from all lists.
+- An **appointment alert** is a notification at or before an appointment's start. A **guest** is someone the organizer invites to an appointment. Their reply can be accepted, tentative, declined or still pending.
 - **Conversation** is a private grouping of messages. Its display title, membership and filing state belong to this client.
 - **Reply later** holds conversations awaiting a reply. **Set aside** holds conversations kept for reference.
 - **Screener** holds conversations started by unfamiliar senders in an account that screens new senders. **Screened out** keeps mail from senders you declined. Neither changes the server.
@@ -19,7 +22,7 @@
 - **Place map** is the street map of the place an appointment's location names, found on OpenStreetMap. A location that names no place, such as a room or a meeting link, stays text.
 
 - **Local index** is the saved summary of every message the client knows per folder. History downloads fill it, and an **imported folder** (its latest history scan complete) pages older mail from it.
-- **Universal search** is the shared search bar for contacts, mail, calendar appointments, folders and tags. A section limits results to one kind of item.
+- **Universal search** is the shared search bar for contacts, mail, calendar appointments, reminders, folders and tags. A section limits results to one kind of item.
 - **Mail search** combines free text with account, address, subject, date, and message-state criteria.
 - **Filing rule** can apply tags to a newly indexed inbox conversation or file it in Reply later or Set aside when its conditions match.
 - **Designed letter** is an HTML message with a visual design of its own (a stylesheet, layout tables, remote images, backgrounds or sizing). The reader draws it as authored; other HTML mail reads like plain text in the app's theme.

@@ -44,12 +44,12 @@ impl Engine {
             db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .map_err(service("Account store"))
         };
-        if version(&db)? != 7 {
+        if version(&db)? != 8 {
             let tx =
                 rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
                     .map_err(service("Account store"))?;
             let current = version(&tx)?;
-            if !(0..=7).contains(&current) {
+            if !(0..=8).contains(&current) {
                 return Err(MailError::Invalid(
                     "This mail store requires a newer version of Better Mail.".into(),
                 ));
@@ -100,6 +100,12 @@ impl Engine {
                 crate::contacts::migrate(&tx)?;
                 crate::rules::migrate(&tx)?;
                 tx.pragma_update(None, "user_version", 7)
+                    .map_err(service("Account store"))?;
+            }
+            if current < 8 {
+                tx.execute_batch(crate::reminders::SCHEMA)
+                    .map_err(service("Reminders"))?;
+                tx.pragma_update(None, "user_version", 8)
                     .map_err(service("Account store"))?;
             }
             tx.commit().map_err(service("Account store"))?;

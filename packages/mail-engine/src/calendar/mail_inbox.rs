@@ -110,17 +110,37 @@ impl Engine {
         } else {
             "decision IS NULL"
         };
-        let mut query=self.db.prepare(&format!("SELECT id,request FROM meeting_requests WHERE account=? AND cancelled=0 AND {condition}")).map_err(db)?;
+        let mut query=self.db.prepare(&format!("SELECT id,request,decision FROM meeting_requests WHERE account=? AND cancelled=0 AND {condition}")).map_err(db)?;
         let rows = query
             .query_map([account.to_string()], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
             })
             .map_err(db)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, bytes) = row.map_err(db)?;
+            let (id, bytes, decision) = row.map_err(db)?;
             let request = serde_json::from_slice(&bytes).map_err(service("Meeting request"))?;
-            out.extend(invitation(&id, &request));
+            if let Some(mut invite) = invitation(&id, &request) {
+                if let Some(decision) = decision
+                    && let Some(guest) = invite
+                        .event
+                        .scheduling
+                        .guests
+                        .iter_mut()
+                        .find(|g| g.email.eq_ignore_ascii_case(&invite.attendee))
+                {
+                    guest.reply = match decision.as_str() {
+                        "ACCEPTED" => Some(Rsvp::Accept),
+                        "TENTATIVE" => Some(Rsvp::Tentative),
+                        _ => guest.reply,
+                    };
+                }
+                out.push(invite);
+            }
         }
         Ok(out)
     }

@@ -724,12 +724,26 @@ fn month_grid(s: &State, p: Palette, width: f32, compact: bool) -> El {
                 } else {
                     p.hover
                 })
-                .child(row().h(MONTH_TOP - 6.).px(4.).center_y().child(day_number(
-                    p,
-                    d,
-                    if outside { p.faint } else { p.ink },
-                    24.,
-                )));
+                .child(
+                    row()
+                        .h(MONTH_TOP - 6.)
+                        .px(4.)
+                        .center_y()
+                        .child(day_number(p, d, if outside { p.faint } else { p.ink }, 24.))
+                        .children(
+                            s.reminders
+                                .book
+                                .items
+                                .iter()
+                                .any(|r| r.completed.is_none() && r.date == Some(d))
+                                .then(|| {
+                                    rune::icon(&REMINDERS, 14.)
+                                        .color(p.accent)
+                                        .help(L::Reminders.get())
+                                        .ml(3.)
+                                }),
+                        ),
+                );
             let mut summary = d
                 .format_localized("%A, %-d %B", calendar_locale())
                 .to_string();
@@ -873,6 +887,15 @@ fn agenda(s: &State, p: Palette) -> El {
         }
         for (src, event) in events {
             day = day.child(event_link(s, p, *src, event, d));
+        }
+        for reminder in s
+            .reminders
+            .book
+            .items
+            .iter()
+            .filter(|r| r.date == Some(d) && r.completed.is_none())
+        {
+            day = day.child(crate::reminders::agenda_item(s, p, reminder));
         }
         days = days.child(day);
     }

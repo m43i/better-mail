@@ -40,6 +40,8 @@ pub struct EventForm {
     pub title: TextEdit,
     pub location: TextEdit,
     pub notes: TextEdit,
+    pub guests: TextEdit,
+    scheduling: mail_core::calendar::Scheduling,
     pub start_date: TextEdit,
     pub end_date: TextEdit,
     pub start_time: TextEdit,
@@ -62,6 +64,8 @@ impl EventForm {
             title: TextEdit::default(),
             location: TextEdit::default(),
             notes: TextEdit::default(),
+            guests: Default::default(),
+            scheduling: Default::default(),
             start_date: TextEdit::new(day.to_string()),
             end_date: TextEdit::new(day.to_string()),
             start_time: TextEdit::new("09:00"),
@@ -131,6 +135,7 @@ impl EventForm {
         f.location = TextEdit::new(&e.location);
         f.original = Some(e.when.clone());
         f.meeting = e.meeting.clone();
+        f.scheduling = e.scheduling.clone();
         if let Some(rule) = recurrence {
             f.timezone = Some(rule.timezone);
             f.frequency = Some(rule.frequency);
@@ -221,6 +226,7 @@ impl EventForm {
             title: self.title.text.trim().into(),
             location: self.location.text.trim().into(),
             meeting: self.meeting.clone(),
+            scheduling: self.scheduling.clone(),
             when,
         })
     }
@@ -271,7 +277,7 @@ pub(super) fn wall_text(wall: NaiveDateTime) -> (TextEdit, TextEdit) {
     )
 }
 
-pub(super) fn frequency_label(frequency: Option<Frequency>) -> L {
+pub(crate) fn frequency_label(frequency: Option<Frequency>) -> L {
     match frequency {
         None => L::Once,
         Some(Frequency::Daily) => L::Daily,
@@ -284,3 +290,34 @@ mod controls;
 pub(super) use controls::view;
 #[cfg(test)]
 mod tests;
+
+pub(super) fn alert_label(minutes: u32) -> String {
+    if minutes == 0 {
+        L::AtStart.get().into()
+    } else {
+        L::AlertBefore
+            .get()
+            .replace("{time}", &super::agenda::duration(minutes))
+    }
+}
+
+impl EventForm {
+    fn conflict<'a>(&self, s: &'a crate::state::State) -> Option<&'a Appointment> {
+        let When::Timed { start, end } = self.preview()? else {
+            return None;
+        };
+        s.calendar.events.iter().find_map(|(source, e)| {
+            let When::Timed { start: a, end: b } = e.when else {
+                return None;
+            };
+            let own = *source == self.source
+                && (self.id == e.id
+                    || source.is_none() && LocalAppointment::master_id(&e.id) == self.id);
+            (!own
+                && a < end
+                && b > start
+                && super::visible_in(&s.calendar.preferences, &s.tags.book, *source, e))
+            .then_some(e)
+        })
+    }
+}

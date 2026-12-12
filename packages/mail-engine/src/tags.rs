@@ -12,7 +12,9 @@ use std::collections::{BTreeSet, HashMap};
 pub const NAME_LIMIT: usize = 40;
 
 /// A named hue. Interfaces choose the exact shade for their light or dark surface.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum TagColor {
     Red,
     Orange,

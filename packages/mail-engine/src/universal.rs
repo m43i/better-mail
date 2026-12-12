@@ -199,7 +199,12 @@ impl Query {
     }
 
     pub fn appointment(&self, event: &Appointment, notes: &str) -> Option<Match> {
-        self.rank(&[event.title.as_str(), &event.location, notes].join("\n"))
+        let mut fields = vec![event.title.as_str(), &event.location, notes];
+        fields.extend(event.scheduling.organizer.as_deref());
+        for guest in &event.scheduling.guests {
+            fields.extend([guest.name.as_str(), guest.email.as_str()]);
+        }
+        self.rank(&fields.join("\n"))
     }
 }
 

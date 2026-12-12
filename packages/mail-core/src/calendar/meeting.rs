@@ -200,6 +200,7 @@ mod tests {
             id: "1".into(),
             title: "Sync".into(),
             location: location.into(),
+            scheduling: Default::default(),
             meeting: meeting.map(Into::into),
             when: When::AllDay {
                 start: chrono::NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),

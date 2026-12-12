@@ -126,7 +126,8 @@ impl State {
         let group = self.sections.entry(id).or_default();
         let show_saved = !more && group.page.messages.is_empty();
         let query = self.query.clone();
-        let seed = self.preferences.notify_new_mail && check.is_none() && !more && query.is_empty();
+        let seed =
+            self.preferences.watches_new_mail() && check.is_none() && !more && query.is_empty();
         let started = chrono::Utc::now().timestamp_millis();
         let known = if more {
             Some((group.folders.clone(), group.inbox.clone()))
@@ -190,7 +191,7 @@ impl State {
                 group.loading = None;
                 match result {
                     Ok((folders, inbox, snapshot)) => {
-                        if seed && s.preferences.notify_new_mail && snapshot.warning.is_none() {
+                        if seed && s.preferences.watches_new_mail() && snapshot.warning.is_none() {
                             s.notifications.seed(id, &inbox, started, &snapshot.value);
                         }
                         group.folders = folders;
