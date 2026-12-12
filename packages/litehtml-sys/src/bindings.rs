@@ -268,6 +268,9 @@ unsafe extern "C" {
     pub fn lh_font_description_weight(fd: *const lh_font_description_t) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
+    pub fn lh_font_description_letter_spacing(fd: *const lh_font_description_t) -> f32;
+}
+unsafe extern "C" {
     pub fn lh_font_description_decoration_line(
         fd: *const lh_font_description_t,
     ) -> ::std::os::raw::c_int;

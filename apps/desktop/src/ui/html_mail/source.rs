@@ -51,7 +51,6 @@ impl Source {
             regions: Vec::new(),
         };
         source.write(doc.root_element(), images, &mut 12_000_000, 0);
-        source.html = litehtml::html::preprocess_attrs(&source.html);
         Parsed::Designed(source)
     }
     fn write(
@@ -91,13 +90,7 @@ impl Source {
         let mut src = None;
         let mut role = None;
         if tag == "img" {
-            let raw = el
-                .attr("src")
-                .filter(|v| !v.trim().is_empty())
-                .or_else(|| el.attr("data-src"))
-                .or_else(|| el.attr("srcset")?.split_whitespace().next())
-                .unwrap_or("")
-                .trim();
+            let raw = mail_core::image_source(el).unwrap_or_default();
             let key = if mail_core::spacer_image(el) {
                 None
             } else if let Some(cid) = mail_core::InlineImage::content_id(raw) {
@@ -226,7 +219,9 @@ impl Source {
         }
         self.html.push('>');
         if tag == "head" {
-            self.html.push_str("<style>body{margin:0;font:15px sans-serif}img,a{max-width:100%}table{border-spacing:0}td,th{padding:0}</style>");
+            self.html.push_str(
+                "<style>body{margin:0;font:15px sans-serif}img,a{max-width:100%}</style>",
+            );
         }
         if matches!(
             tag,

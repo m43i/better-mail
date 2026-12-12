@@ -114,6 +114,7 @@ const char* lh_font_description_family(const lh_font_description_t* fd);
 float       lh_font_description_size(const lh_font_description_t* fd);
 int         lh_font_description_style(const lh_font_description_t* fd);
 int         lh_font_description_weight(const lh_font_description_t* fd);
+float       lh_font_description_letter_spacing(const lh_font_description_t* fd);
 int         lh_font_description_decoration_line(const lh_font_description_t* fd);
 int   lh_font_description_decoration_thickness_is_predefined(const lh_font_description_t* fd);
 int   lh_font_description_decoration_thickness_predef(const lh_font_description_t* fd);

@@ -280,6 +280,11 @@ void style::add_property(string_id name, const css_token_vector& value, const st
 	case _line_height_:
 		return add_length_property(name, val, "normal", f_number|f_length_percentage|f_positive, important);
 
+	// Better Mail: normal resets inherited spacing. Negative lengths tighten the text.
+	case _letter_spacing_:
+	case _word_spacing_:
+		return add_length_property(name, val, "normal", f_length, important);
+
 	// font-size = <absolute-size> | <relative-size> | <length-percentage [0,∞]>   https://developer.mozilla.org/en-US/docs/Web/CSS/font-size#formal_syntax
 	case _font_size_:
 		return add_length_property(name, val, font_size_strings, f_length_percentage|f_positive, important);
@@ -1330,7 +1335,8 @@ void style::parse_text_decoration_line(const css_token_vector& tokens, bool impo
 		if(token.type == IDENT)
 		{
 			int idx = value_index(token.ident(), style_text_decoration_line_strings);
-			if(idx >= 0)
+			// Better Mail: "none" is index zero and contributes no bits.
+			if(idx > 0)
 			{
 				val |= 1 << (idx - 1);
 			}

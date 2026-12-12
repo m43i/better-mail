@@ -823,6 +823,11 @@ impl<'a> FontDescription<'a> {
         unsafe { sys::lh_font_description_weight(self.ptr) }
     }
 
+    /// Better Mail: the computed CSS letter spacing in logical pixels.
+    pub fn letter_spacing(&self) -> f32 {
+        unsafe { sys::lh_font_description_letter_spacing(self.ptr) }
+    }
+
     pub fn decoration_line(&self) -> TextDecorationLine {
         TextDecorationLine(unsafe { sys::lh_font_description_decoration_line(self.ptr) })
     }
@@ -2762,6 +2767,32 @@ mod tests {
                 x,
                 "{selector}"
             );
+        }
+    }
+
+    /// Better Mail: a padded footer can use the same centered column as the body
+    /// until the viewport leaves too little room for both the column and padding.
+    #[test]
+    fn a_centered_footer_should_only_inset_its_column_on_narrow_screens() {
+        let html = r#"<body style="margin:0">
+            <style>table{border-spacing:0}td{padding:0}</style>
+            <table width="100%">
+            <tr><td align="center">
+                <table id="content" width="100%" align="center" style="max-width:560px"><tr><td>A</td></tr></table>
+            </td></tr>
+            <tr><td align="center" style="padding:24px">
+                <table id="footer" width="100%" style="max-width:560px"><tr><td>B</td></tr></table>
+            </td></tr></table></body>"#;
+        let mut container = TestContainer::new();
+        let mut doc = Document::from_html(html, &mut container, None, None).unwrap();
+        for (width, content_x, footer_x) in [(730., 85., 85.), (420., 0., 24.)] {
+            let _ = doc.render(width);
+            let root = doc.root().unwrap();
+            assert_eq!(
+                root.select_one("#content").unwrap().placement().x,
+                content_x
+            );
+            assert_eq!(root.select_one("#footer").unwrap().placement().x, footer_x);
         }
     }
 

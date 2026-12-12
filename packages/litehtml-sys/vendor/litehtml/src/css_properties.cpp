@@ -446,6 +446,20 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
 	descr.emphasis_color		= m_text_emphasis_color;
 	descr.emphasis_position		= m_text_emphasis_position;
 
+	// Better Mail: resolve relative lengths once on the declaring element. Only ex
+	// and ch need a measurement of the unspaced font before we can shape the label.
+	m_letter_spacing = el->get_property<css_length>(_letter_spacing_, true, 0, offset(m_letter_spacing));
+	m_word_spacing = el->get_property<css_length>(_word_spacing_, true, 0, offset(m_word_spacing));
+	font_metrics metrics;
+	metrics.font_size = font_size;
+	if(is_one_of(m_letter_spacing.units(), css_units_ex, css_units_ch) ||
+	   is_one_of(m_word_spacing.units(), css_units_ex, css_units_ch))
+	{
+		doc->get_font(descr, &metrics);
+	}
+	doc->cvt_units(m_letter_spacing, metrics, 0);
+	doc->cvt_units(m_word_spacing, metrics, 0);
+	descr.letter_spacing = m_letter_spacing.val();
 	m_font = doc->get_font(descr, &m_font_metrics);
 }
 

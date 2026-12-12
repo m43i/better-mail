@@ -17,7 +17,7 @@ use crate::{
     BackgroundLayer, BackgroundRepeat, BorderRadiuses, BorderStyle, Borders, Color, ColorPoint,
     ConicGradient, DocumentContainer, DrawContext, FontDescription, FontHandle, FontMetrics,
     FontStyle, LinearGradient, ListMarker, ListStyleType, MediaFeatures, MediaType, Position,
-    RadialGradient, Size, TextTransform,
+    RadialGradient, Size, TextDecorationLine, TextTransform,
 };
 
 /// Better Mail: a layout thread keeps one font database, glyph cache and text-width cache.
@@ -37,6 +37,7 @@ struct WidthKey {
     family: String,
     size: u32,
     line_height: u32,
+    letter_spacing: u32,
     weight: u16,
     italic: bool,
 }
@@ -66,6 +67,7 @@ fn shaped_width(
         family: font.family.clone(),
         size: font.size.to_bits(),
         line_height: line_height.to_bits(),
+        letter_spacing: font.letter_spacing.to_bits(),
         weight: font.weight.0,
         italic: font.style != Style::Normal,
     };
@@ -79,7 +81,11 @@ fn shaped_width(
     let attrs = attrs_from_font(font);
     buffer.set_text(&mut fs, text, &attrs, Shaping::Advanced);
     buffer.shape_until_scroll(&mut fs, false);
-    let width = buffer.layout_runs().map(|run| run.line_w).sum::<f32>();
+    let width = buffer
+        .layout_runs()
+        .map(|run| run.line_w)
+        .sum::<f32>()
+        .max(0.);
     let mut widths = widths.borrow_mut();
     if widths.len() >= MAX_WIDTHS {
         widths.clear();
@@ -95,6 +101,43 @@ struct FontData {
     weight: Weight,
     style: Style,
     metrics: FontMetrics,
+    letter_spacing: f32,
+    decoration: TextDecorationLine,
+    decoration_color: Color,
+}
+
+impl FontData {
+    /// Better Mail: litehtml draws one word or space at a time. Use the glyph baseline
+    /// and the full laid-out width so the rule continues through spaces on the same line.
+    fn draw_decorations(
+        &self,
+        pixmap: &mut tiny_skia::Pixmap,
+        clip: Option<&tiny_skia::Mask>,
+        pos: Position,
+        scale: f32,
+        top: i32,
+        baseline_y: i32,
+    ) {
+        let baseline = (top + baseline_y) as f32;
+        let left = (pos.x * scale).trunc();
+        let right = ((pos.x + pos.width) * scale).trunc();
+        let thickness = (self.size / 16.).round().max(1.);
+        let paint = PixbufContainer::solid_paint(self.decoration_color);
+        let mut rule = |line, y: f32| {
+            if !self.decoration.contains(line) {
+                return;
+            }
+            if let Some(rect) = Rect::from_ltrb(left, y, right, y + thickness) {
+                pixmap.fill_rect(rect, &paint, Transform::identity(), clip);
+            }
+        };
+        rule(TextDecorationLine::UNDERLINE, baseline + thickness);
+        rule(TextDecorationLine::OVERLINE, top as f32);
+        rule(
+            TextDecorationLine::LINE_THROUGH,
+            baseline - (self.metrics.x_height * scale / 2.).round(),
+        );
+    }
 }
 
 /// A pixel buffer rendering backend that implements [`DocumentContainer`].
@@ -498,18 +541,45 @@ impl PixbufContainer {
     }
 }
 
-/// Create cosmic-text `Attrs` from internal font data.
-fn attrs_from_font<'a>(font: &'a FontData) -> Attrs<'a> {
-    let family = match font.family.as_str() {
+/// Better Mail: litehtml supplies a CSS family list. Pick one installed family for
+/// measurement and drawing, keeping the font database's spelling for cosmic-text.
+fn resolve_family(list: &str) -> String {
+    thread_local! {
+        static FAMILIES: HashMap<String, String> = SHARED.with(|shared| {
+            shared.fonts.borrow().db().faces()
+                .flat_map(|face| &face.families)
+                .map(|(name, _)| (name.to_lowercase(), name.clone()))
+                .collect()
+        });
+    }
+    for name in list.split(',') {
+        let name = name.trim().to_lowercase();
+        if !matches!(font_family(&name), Family::Name(_)) {
+            return name;
+        }
+        if let Some(installed) = FAMILIES.with(|families| families.get(&name).cloned()) {
+            return installed;
+        }
+    }
+    "sans-serif".into()
+}
+
+fn font_family(name: &str) -> Family<'_> {
+    match name {
         "serif" => Family::Serif,
-        "sans-serif" | "sans serif" => Family::SansSerif,
-        "monospace" => Family::Monospace,
+        "sans-serif" | "sans serif" | "system-ui" | "ui-sans-serif" => Family::SansSerif,
+        "monospace" | "ui-monospace" => Family::Monospace,
         "cursive" => Family::Cursive,
         "fantasy" => Family::Fantasy,
         name => Family::Name(name),
-    };
+    }
+}
+
+/// Create cosmic-text `Attrs` from internal font data.
+fn attrs_from_font(font: &FontData) -> Attrs<'_> {
     Attrs::new()
-        .family(family)
+        .family(font_family(&font.family))
+        .letter_spacing(font.letter_spacing)
         .weight(font.weight)
         .style(font.style)
 }
@@ -646,7 +716,7 @@ impl DocumentContainer for PixbufContainer {
     }
 
     fn create_font(&mut self, descr: &FontDescription) -> (FontHandle, FontMetrics) {
-        let family_str = descr.family().to_string();
+        let family_str = resolve_family(descr.family());
         let size = descr.size();
         let s = self.scale_factor;
         let physical_size = size * s;
@@ -665,16 +735,10 @@ impl DocumentContainer for PixbufContainer {
         let line_height = (physical_size * 1.2).ceil();
         let ct_metrics = Metrics::new(physical_size, line_height);
 
-        let font_family = match family_str.as_str() {
-            "serif" => Family::Serif,
-            "sans-serif" | "sans serif" => Family::SansSerif,
-            "monospace" => Family::Monospace,
-            "cursive" => Family::Cursive,
-            "fantasy" => Family::Fantasy,
-            name => Family::Name(name),
-        };
-
-        let attrs = Attrs::new().family(font_family).weight(weight).style(style);
+        let attrs = Attrs::new()
+            .family(font_family(&family_str))
+            .weight(weight)
+            .style(style);
 
         let mut fs = self.font_system.borrow_mut();
 
@@ -736,6 +800,10 @@ impl DocumentContainer for PixbufContainer {
                 weight,
                 style,
                 metrics,
+                // Better Mail: cosmic-text takes tracking in em, independent of display scale.
+                letter_spacing: descr.letter_spacing() / size,
+                decoration: descr.decoration_line(),
+                decoration_color: descr.decoration_color(),
             },
         );
 
@@ -792,6 +860,16 @@ impl DocumentContainer for PixbufContainer {
 
         for run in buffer.layout_runs() {
             let baseline_y = run.line_y as i32;
+            if font_data.decoration != TextDecorationLine::NONE {
+                font_data.draw_decorations(
+                    &mut self.pixmap,
+                    self.cached_clip_mask.as_ref(),
+                    pos,
+                    self.scale_factor,
+                    draw_y,
+                    baseline_y,
+                );
+            }
             for glyph in run.glyphs.iter() {
                 let physical = glyph.physical((0.0, 0.0), 1.0);
 

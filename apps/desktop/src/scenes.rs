@@ -210,13 +210,13 @@ To: Alex <alex@example.org>
 Subject: Field notes from the coast
 Content-Type: text/html; charset=utf-8
 
-<style>body { width:100%; background:#fff } table {border-collapse:collapse}</style>
+<style>html, body { height:100%; width:100%; background:#fff } table {border-collapse:collapse}</style>
 <table width="100%" border="0" bgcolor="white"><tr><td>
 <p>Hi Alex,</p>
 <p>The light along the seawall held. I think we have our <b>opening photograph</b> for the winter issue.</p>
 <p>Could you check the captions in the <a href="https://example.org/coast/proof">page proofs</a> before Thursday?</p>
 <p>Thanks,<br>Avery</p>
-<blockquote style="border-left:1px solid grey">Please send the final captions this week.</blockquote>
+<div class="gmail_quote" style="border-left:1px solid grey">Please send the final captions this week.</div>
 </td></tr></table>"##;
     if let Ok(parsed) = Letter::parse(raw) {
         *letter = parsed;
@@ -234,13 +234,13 @@ pub fn html_mail(s: &mut State) {
         return;
     };
     let template = r##"<html><head><style>.masthead {background-color:#244943;color:#ffffff;padding:20px}
-        .copy {padding:18px;color:#21332d} .button {background-color:#24534a;color:#ffffff;padding:8px 14px;border-radius:4px}</style></head>
+        .copy {padding:18px;color:#21332d} .button {background-color:#24534a;color:#ffffff;padding:8px 14px;border-radius:4px;letter-spacing:1px;word-spacing:2px;text-decoration:none}</style></head>
         <body bgcolor="#f8f6ee"><table width="100%"><tr><td class="masthead">
         <b>Coast Journal</b></td><td class="masthead" align="right">December edition</td></tr></table>
         <div class="copy"><h2>Winter print proof</h2><p>Hi Alex,</p>
         <p>These are the <strong>six inks</strong> for our winter issue.</p>
         <img src="cid:coast-inks@example.org" alt="Six ink swatches">
-        <p>Please check the captions before Thursday.</p>
+        <p>Please check the <a href="https://example.org/captions" style="color:#21332d;text-decoration:underline">captions</a> before Thursday.</p>
         <a class="button" href="https://example.org/proofs">View page proofs</a>
         <p><img src="https://example.org/winter-cover.jpg" alt="Winter cover"></p></div></body></html>"##;
     letter.html = Some(template.to_string());

@@ -10,6 +10,17 @@ el_td::el_td(const shared_ptr<document>& doc) : html_tag(doc)
 
 void el_td::parse_attributes()
 {
+	// Better Mail: cellpadding belongs to cells of the nearest table only.
+	for(auto ancestor = parent(); ancestor; ancestor = ancestor->parent())
+	{
+		if(ancestor->tag() == _table_)
+		{
+			if(const char* padding = ancestor->get_attr("cellpadding"))
+				map_to_pixel_length_property(_padding_, padding);
+			break;
+		}
+	}
+
 	// https://html.spec.whatwg.org/multipage/rendering.html#tables-2:attr-tdth-width
 	const char* str = get_attr("width");
 	if (str)

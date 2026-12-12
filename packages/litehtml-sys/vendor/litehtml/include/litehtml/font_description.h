@@ -13,6 +13,8 @@ namespace litehtml
 		std::string				family;	// Font Family
 		pixel_t					size = 0;	// Font size
 		font_style				style = font_style_normal;	// Font stype, see the enum font_style
+		// Better Mail: the shaper needs the letter spacing in CSS pixels.
+		pixel_t					letter_spacing = 0;
 		int						weight;	// Font weight.
 		int						decoration_line = text_decoration_line_none;	// Decoration line. A bitset of flags of the enum text_decoration_line
 		css_length				decoration_thickness;	// Decoration line thickness in pixels. See predefined values in enumtext_decoration_thickness
@@ -27,6 +29,7 @@ namespace litehtml
 			std::string out;
 			out += family;
 			out += ":sz=" + std::to_string(size);
+			out += ":ls=" + std::to_string(letter_spacing);
 			out += ":st=" + std::to_string(style);
 			out += ":w=" + std::to_string(weight);
 			out += ":dl=" + std::to_string(decoration_line);

@@ -253,6 +253,9 @@ STRING_ID(
 	_font_weight_,
 	_font_size_,
 	_line_height_,
+	// Better Mail: inline text spacing.
+	_letter_spacing_,
+	_word_spacing_,
 	_text_decoration_,
 	_text_decoration_style_,
 	_text_decoration_line_,

@@ -10,7 +10,7 @@ pub use inline_image::InlineImage;
 mod body;
 pub use body::{
     BodyBlock, BodyKind, BodySpan, StructuredBody, designed_html, html_body, html_text,
-    spacer_image,
+    image_source, spacer_image,
 };
 pub mod search;
 pub use search::MailSearch;
