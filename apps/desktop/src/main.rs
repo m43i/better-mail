@@ -11,6 +11,7 @@ mod mail_links;
 mod mail_reader;
 mod notifications;
 mod organize;
+mod reminders;
 mod scenes;
 mod screening;
 mod search;
@@ -41,11 +42,12 @@ fn main() {
         poll: Some(|s, now, tx| {
             let opened = s.open_pending_mail_link();
             let delivery = s.poll_delivery(now, tx);
+            let banner = s.poll_banner(tx);
             let (sprung, wait) = s.poll_spring_load(now);
             if let Some(wait) = wait {
                 tx.wake_after(std::time::Duration::from_secs_f64(wait));
             }
-            s.poll_bridge(now, tx) || delivery || sprung || opened
+            s.poll_bridge(now, tx) || delivery || sprung || opened || banner
         }),
         setup: Some(|s: &mut State, waker| {
             s.marks = Some(ui::ProviderMarks::new(waker));
@@ -57,6 +59,7 @@ fn main() {
         scenes: &[
             ("manual-setup", |s| s.login.manual_open = true),
             ("mailbox", scenes::mailbox),
+            ("mail-notification", notifications::scene),
             ("mailbox-letters", |s| {
                 scenes::mailbox(s);
                 s.expanded_thread = s.current_thread().map(|t| t.id);
@@ -155,7 +158,33 @@ fn main() {
                 scenes::settings(s, settings::Tab::Mail);
                 s.screening.accounts.insert(s.accounts[0].id);
             }),
+            ("reminders", reminders::scene),
+            ("reminder-editor", |s| {
+                reminders::scene(s);
+                s.edit_reminder(s.reminders.book.items[0].id);
+            }),
             ("calendar", scenes::calendar),
+            ("calendar-reminders", |s| {
+                reminders::scene(s);
+                scenes::calendar(s);
+                s.calendar.period = calendar::Period::Week;
+            }),
+            ("calendar-guests", |s| {
+                use mail_core::calendar::Guest;
+                scenes::calendar(s);
+                if let Some((source, mut event)) =
+                    s.calendar.events.iter().find(|(_, e)| e.id == "1").cloned()
+                {
+                    event.scheduling.organizer = Some("studio@example.org".into());
+                    event.scheduling.alert = Some(15);
+                    event.scheduling.guests = vec![
+                        Guest::new("mira@example.org".into(), "Mira Novak".into(), "accepted"),
+                        Guest::new("lee@example.org".into(), "Lee Chen".into(), "tentative"),
+                        Guest::new("sam@example.org".into(), String::new(), "needsAction"),
+                    ];
+                    s.calendar.detail = Some((source, event));
+                }
+            }),
             ("calendar-inbox", calendar::invites::scene),
             ("calendar-week", |s| {
                 scenes::calendar(s);
@@ -206,7 +235,7 @@ fn main() {
                 if let Some((source, original)) = held {
                     s.calendar.gesture = Some(calendar::gesture::Gesture::Adjust {
                         source,
-                        original,
+                        original: Box::new(original),
                         edge: calendar::gesture::Edge::Move,
                         days: 1,
                         minutes: 90,
@@ -259,6 +288,7 @@ fn main() {
             }
             s.receive_mail_link(url);
         })
+        .on_focus(State::notification_focus)
         .on_close(tray::window_closed)
         .on_quit(|s, _| s.flush_draft());
     let handle = app.handle();
@@ -283,6 +313,9 @@ fn main() {
             last_minute = minute;
             refresh.update_if(move |s, _| {
                 let theme_changed = s.appearance.apply_desktop_theme(desktop);
+                if minute_changed {
+                    s.check_alerts();
+                }
                 let save_failed = s.autosave();
                 let sync = s.auto_sync_due(std::time::Instant::now());
                 if reopened
@@ -303,7 +336,11 @@ fn main() {
                         || save_failed
                         || reopened
                         || sync
-                        || (minute_changed && s.screen == state::Screen::Calendar))
+                        || (minute_changed
+                            && matches!(
+                                s.screen,
+                                state::Screen::Calendar | state::Screen::Reminders
+                            )))
             });
         }
     });
@@ -402,6 +439,7 @@ fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         return true;
     }
     match (&s.screen, &event.key) {
+        (Screen::Reminders, Key::Command('n')) => s.new_reminder(),
         (Screen::Mail, Key::Command('n')) => s.compose(mail_core::Draft::default()),
         (Screen::Mail, Key::Command('r'))
             if s.draft_window.is_none() && s.message_menu.is_none() =>

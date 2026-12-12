@@ -18,6 +18,7 @@ use crate::{
 };
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 pub use editor::EventForm;
+pub(crate) use editor::frequency_label;
 use mail_core::{
     Uuid,
     calendar::{Appointment, CalendarAgenda, CalendarCollection, DateRange},
@@ -98,6 +99,13 @@ impl Default for Calendar {
 }
 impl Calendar {
     fn replace_events(&mut self, account: Option<Uuid>, rows: Vec<Appointment>) {
+        if self.editor.is_none()
+            && let Some((source, detail)) = &mut self.detail
+            && *source == account
+            && let Some(fresh) = rows.iter().find(|r| r.id == detail.id)
+        {
+            *detail = fresh.clone();
+        }
         self.events.retain(|(source, _)| *source != account);
         self.events.extend(rows.into_iter().map(|r| (account, r)));
         self.events.sort_by_cached_key(|(_, e)| match e.when {
@@ -186,6 +194,15 @@ impl Calendar {
             let needle = needle.to_lowercase();
             event.title.to_lowercase().contains(&needle)
                 || event.location.to_lowercase().contains(&needle)
+                || event
+                    .scheduling
+                    .organizer
+                    .as_ref()
+                    .is_some_and(|email| email.to_lowercase().contains(&needle))
+                || event.scheduling.guests.iter().any(|g| {
+                    g.name.to_lowercase().contains(&needle)
+                        || g.email.to_lowercase().contains(&needle)
+                })
         }
     }
     /// Visible appointments in the current range.

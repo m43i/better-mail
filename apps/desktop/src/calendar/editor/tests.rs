@@ -21,6 +21,7 @@ fn editing_a_later_occurrence_uses_the_master_date_notes_and_series_delete_confi
         id: Uuid::new_v4().to_string(),
         title: "Editorial review".into(),
         location: "Studio".into(),
+        scheduling: Default::default(),
         meeting: None,
         when: When::AllDay {
             start: day,
@@ -90,4 +91,35 @@ fn a_new_appointment_should_carry_the_calendar_chosen_for_it() {
         form.appointment().unwrap().calendar_id.as_deref(),
         Some("family")
     );
+}
+
+#[test]
+fn an_invitation_should_require_valid_guests_and_report_overlapping_appointments() {
+    let mut state = State::default();
+    crate::scenes::calendar(&mut state);
+    let mut f = EventForm::new(state.calendar.date);
+    f.title = TextEdit::new("Team call");
+    f.source = Some(state.accounts[1].id);
+    f.guests = TextEdit::new("invalid");
+    state.calendar.editor = Some(f);
+    let mut rt = Runtime::new(state, crate::ui::view, (1180., 860.), Env::new(true, 1.));
+    rt.frame(0.);
+    assert!(rt.find("event-conflict").is_some());
+    assert!(rt.find("event-guests").is_some());
+    click(&mut rt, "save-event");
+    assert_eq!(rt.state.notice, L::BadGuests.get());
+}
+
+#[test]
+fn editing_a_meeting_should_keep_its_guests_and_alert() {
+    let mut f = EventForm::new("2026-03-03".parse().unwrap());
+    f.title = TextEdit::new("Dinner");
+    let mut event = f.appointment().unwrap();
+    event
+        .scheduling
+        .invite("mia@example.org", "me@example.org")
+        .unwrap();
+    event.scheduling.alert = Some(30);
+    let edited = EventForm::edit(&event).appointment().unwrap();
+    assert_eq!(edited.scheduling, event.scheduling);
 }

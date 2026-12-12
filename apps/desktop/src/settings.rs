@@ -194,11 +194,14 @@ impl State {
         next: impl FnOnce(&mut State) + Send + 'static,
     ) {
         let done = move |s: &mut Self, saved: MailPreferences| {
-            if s.preferences.notify_new_mail != saved.notify_new_mail {
+            if s.preferences.watches_new_mail() != saved.watches_new_mail() {
                 s.notifications.reset();
-                if saved.notify_new_mail && s.handle.is_some() {
-                    crate::notifications::request_permission();
-                }
+            }
+            if !saved.notify_in_app || saved.notify_preview != s.preferences.notify_preview {
+                s.notifications.dismiss_banner();
+            }
+            if saved.notify_new_mail && !s.preferences.notify_new_mail && s.handle.is_some() {
+                crate::notifications::request_permission();
             }
             let previously_allowed = s.sender_images_allowed();
             s.preferences = saved;

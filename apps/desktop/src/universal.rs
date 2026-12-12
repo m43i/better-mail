@@ -18,14 +18,16 @@ pub enum Section {
     Contacts,
     Mail,
     Calendar,
+    Reminders,
     Folders,
     Tags,
 }
 impl Section {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Contacts,
         Self::Mail,
         Self::Calendar,
+        Self::Reminders,
         Self::Folders,
         Self::Tags,
     ];
@@ -34,6 +36,7 @@ impl Section {
             Self::Contacts => L::Contacts,
             Self::Mail => L::Mail,
             Self::Calendar => L::Calendar,
+            Self::Reminders => L::Reminders,
             Self::Folders => L::Folders,
             Self::Tags => L::Tags,
         }
@@ -43,6 +46,7 @@ impl Section {
             Self::Contacts => "contacts",
             Self::Mail => "mail",
             Self::Calendar => "calendar",
+            Self::Reminders => "reminders",
             Self::Folders => "folders",
             Self::Tags => "tags",
         }
@@ -52,6 +56,7 @@ impl Section {
 #[derive(Clone)]
 pub enum Target {
     Contact(String),
+    Reminder(Uuid),
     Message(Box<Member>),
     Event(Option<Uuid>, Appointment),
     Folder(Uuid, String),
@@ -69,6 +74,7 @@ pub struct Hit {
 impl Hit {
     pub fn section(&self) -> Section {
         match self.target {
+            Target::Reminder(_) => Section::Reminders,
             Target::Contact(_) => Section::Contacts,
             Target::Message(_) => Section::Mail,
             Target::Event(..) => Section::Calendar,
@@ -78,6 +84,7 @@ impl Hit {
     }
     pub fn key(&self) -> String {
         match &self.target {
+            Target::Reminder(id) => format!("found-reminder-{id}"),
             Target::Contact(id) => format!("found-contact-{id}"),
             Target::Message(m) => {
                 format!("found-mail-{}-{}-{}", m.key.account, m.key.folder, m.key.id)
@@ -286,6 +293,7 @@ impl State {
         match self.screen {
             Screen::Calendar => &self.calendar.filter,
             Screen::Contacts => &self.contacts.query,
+            Screen::Reminders => &self.reminders.query,
             _ => &self.search,
         }
     }
@@ -352,6 +360,18 @@ impl State {
                         title: c.display_name().into(),
                         detail: detail.into(),
                         target: Target::Contact(c.key().to_owned()),
+                    });
+                }
+            }
+        }
+        if !text.is_empty() && results.accepts(Section::Reminders) {
+            for item in &self.reminders.book.items {
+                if let Some(rank) = query.rank(&self.reminders.search_text(item)) {
+                    results.add(Hit {
+                        rank,
+                        title: item.title.clone(),
+                        detail: self.reminders.list_name(item).into(),
+                        target: Target::Reminder(item.id),
                     });
                 }
             }
@@ -518,6 +538,13 @@ impl State {
                     s.calendar.filter = TextEdit::new(text);
                 });
             }
+            Some(Section::Reminders) => {
+                self.dismiss_search();
+                self.after_settings(move |s| {
+                    s.visit_reminders();
+                    s.reminders.search(text);
+                });
+            }
             Some(Section::Folders | Section::Tags) => {}
             _ => self.search(),
         }
@@ -529,6 +556,10 @@ impl State {
             s.calendar.detail = None;
             s.size_composer(ComposeSize::Minimized);
             match target {
+                Target::Reminder(id) => {
+                    s.visit_reminders();
+                    s.edit_reminder(id);
+                }
                 Target::Contact(key) => {
                     s.visit_contacts();
                     s.contacts.query = TextEdit::default();

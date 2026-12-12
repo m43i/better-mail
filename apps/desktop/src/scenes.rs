@@ -429,6 +429,7 @@ pub fn calendar(s: &mut State) {
                 id,
                 title: title.into(),
                 location: place.into(),
+                scheduling: Default::default(),
                 meeting: None,
                 when: When::Timed {
                     start: start.to_utc(),
@@ -442,6 +443,7 @@ pub fn calendar(s: &mut State) {
         id: "print-run".into(),
         title: "Winter issue print run".into(),
         location: "Lumen Prints".into(),
+        scheduling: Default::default(),
         meeting: None,
         when: When::AllDay {
             start: monday,
@@ -461,6 +463,7 @@ pub fn calendar(s: &mut State) {
             id: "market".into(),
             title: "Winter market".into(),
             location: String::new(),
+            scheduling: Default::default(),
             meeting: None,
             when: When::AllDay {
                 start: monday + Days::new(5),

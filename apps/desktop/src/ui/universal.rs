@@ -35,6 +35,7 @@ fn result(s: &State, hit: &Hit, query: &str, selected: bool, p: Palette) -> El {
         target => {
             let glyph = match target {
                 Target::Message(_) => &MAIL,
+                Target::Reminder(_) => &REMINDERS,
                 Target::Event(..) => &CALENDAR,
                 Target::Folder(..) => &FOLDER,
                 _ => &super::tags::TAG,
@@ -167,6 +168,7 @@ pub(super) fn panel(s: &State, session: &Session, p: Palette) -> El {
     if !query.is_empty() {
         let action = match session.scope() {
             Some(Section::Contacts) => Some(L::SearchContacts),
+            Some(Section::Reminders) => Some(L::Reminders),
             Some(Section::Calendar) => Some(L::FilterEvents),
             None | Some(Section::Mail) => Some(if s.screen != Screen::Mail {
                 L::SearchMail

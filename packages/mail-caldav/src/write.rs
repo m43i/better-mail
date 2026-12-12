@@ -148,6 +148,28 @@ fn event_fields(uid: &str, event: &Appointment) -> Event {
     };
     e
 }
+fn new_event(uid: &str, event: &Appointment) -> Result<Event> {
+    let mut e = event_fields(uid, event);
+    if !event.scheduling.guests.is_empty() {
+        let organizer = event.scheduling.organizer.as_deref().ok_or_else(invalid)?;
+        e.add_property("ORGANIZER", format!("mailto:{organizer}"));
+        for guest in &event.scheduling.guests {
+            let mut attendee =
+                icalendar::Property::new("ATTENDEE", format!("mailto:{}", guest.email));
+            attendee
+                .add_parameter("RSVP", "TRUE")
+                .add_parameter("PARTSTAT", "NEEDS-ACTION");
+            e.append_multi_property(attendee);
+        }
+    }
+    if let Some(minutes) = event.scheduling.alert {
+        e.alarm(icalendar::Alarm::display(
+            &event.title,
+            -chrono::Duration::minutes(minutes.into()),
+        ));
+    }
+    Ok(e)
+}
 impl CalendarWriter for CalDav {
     fn create(&self, request: Uuid, event: &Appointment) -> Result<String> {
         let folder = match event.calendar_id.as_deref() {
@@ -160,7 +182,7 @@ impl CalendarWriter for CalDav {
             .pop_if_empty()
             .push(&format!("{request}.ics"));
         let uid = request.to_string();
-        let e = event_fields(&uid, event);
+        let e = new_event(&uid, event)?;
         let id = format!(
             "{}|{}|{}",
             folder.path(),
@@ -179,6 +201,7 @@ impl CalendarWriter for CalDav {
                 || previous.title != event.title
                 || previous.when != event.when
                 || previous.location != event.location
+                || !previous.scheduling.same_guests(&event.scheduling)
             {
                 return Err(MailError::StaleMailbox);
             }
@@ -293,6 +316,34 @@ fn patch(body: &str, original: &Appointment, edited: &Appointment) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caldav_meeting_should_request_responses_and_round_trip_its_alarm() {
+        let mut event = Appointment {
+            id: "abc".into(),
+            calendar_id: None,
+            title: "Dinner".into(),
+            location: String::new(),
+            meeting: None,
+            scheduling: Default::default(),
+            when: When::from_provider("2026-04-04", "2026-04-05", true).unwrap(),
+        };
+        event
+            .scheduling
+            .invite("a@example.org,b@example.org", "host@example.org")
+            .unwrap();
+        event.scheduling.alert = Some(15);
+        let ics = Calendar::from(new_event("abc", &event).unwrap()).to_string();
+        assert!(ics.contains("RSVP=TRUE"));
+        let saved = decode(&ics, "/home/").unwrap();
+        assert!(saved[0].scheduling.same_guests(&event.scheduling));
+        assert_eq!(saved[0].scheduling.alert, Some(15));
+        let answered = decode(&ics.replace("NEEDS-ACTION", "DECLINED"), "/home/").unwrap();
+        assert_eq!(
+            answered[0].scheduling.guests[0].reply,
+            Some(mail_core::invitations::Rsvp::Decline)
+        );
+    }
     #[test]
     fn calendar_writes_check_the_entity_version_and_keep_a_concurrent_server_edit() {
         let mut server = mockito::Server::new();

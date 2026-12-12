@@ -67,6 +67,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         Screen::Organize => threads::organizer(s, p, bounds),
         Screen::Mail => mailbox::workspace(s, p, bounds[0]),
+        Screen::Reminders => row()
+            .w_full()
+            .h_full()
+            .child(crate::reminders::view(s, p, bounds[0]))
+            .child(mailbox::rail(s, p)),
         Screen::Contacts => row()
             .w_full()
             .h_full()
@@ -82,6 +87,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = selection::drag_area(
         col()
             .key("window")
+            .on_layout_tx(|s: &mut State, [_, _, width, _], tx| {
+                s.notifications.compact = width < mailbox::COMPACT_WIDTH;
+                tx.live_only();
+            })
             .w_full()
             .grow(1.)
             .min_h(0.)
@@ -105,6 +114,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         root
     };
+    let root = if matches!(
+        s.screen,
+        Screen::Reminders | Screen::Calendar | Screen::Mail
+    ) {
+        crate::reminders::overlay(s, p, root)
+    } else {
+        root
+    };
     let root = mail_dialogs::confirm_delete(s, p, bounds, root);
     let root = link_prompt::overlay(s, p, bounds, root);
     let root = if s.settings.origin.is_some() {
@@ -121,6 +138,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root
     };
     let root = tags::dialog(s, p, root.children(select::floating()));
+    let root = crate::notifications::overlay(s, p, bounds[0], root);
     selection::drag_overlay(s, p, root).on_key_preview(mail_search::shortcut)
 }
 
@@ -131,6 +149,7 @@ fn page_key(s: &State) -> String {
     let name = match s.settings.origin.unwrap_or(s.screen) {
         Screen::Mail => "mail",
         Screen::Calendar => "calendar",
+        Screen::Reminders => "reminders",
         Screen::Contacts => "contacts",
         Screen::Organize => "organize",
         Screen::Remove | Screen::Move => "mail-dialog",

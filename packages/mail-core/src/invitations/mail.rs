@@ -75,6 +75,7 @@ impl MeetingRequest {
                         id: uid.clone(),
                         title: e.get_summary().unwrap_or_default().into(),
                         location: e.get_location().unwrap_or_default().into(),
+                        scheduling: crate::calendar::Scheduling::from_ical(&e),
                         meeting: crate::calendar::ical_meeting_link(&e),
                         when: event_time(&e).ok()??,
                     })

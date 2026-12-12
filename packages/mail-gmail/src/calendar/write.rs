@@ -48,9 +48,29 @@ impl CalendarWriter for GoogleCalendar {
             }
         };
         let (start, end) = moments(&event.when);
-        let response = self.0.request(Method::POST,&["calendars",calendar,"events"])?
-            .json(&json!({"id":id,"summary":event.title,"location":event.location,"start":start,"end":end}))
-            .send().map_err(|e| service("Google Calendar")(e.without_url()))?;
+        let mut req = self
+            .0
+            .request(Method::POST, &["calendars", calendar, "events"])?;
+        let mut data = json!({"id":id,"summary":event.title,"location":event.location,"start":start,"end":end});
+        if !event.scheduling.guests.is_empty() {
+            req = req.query(&[("sendUpdates", "all")]);
+            data["attendees"] = Value::Array(
+                event
+                    .scheduling
+                    .guests
+                    .iter()
+                    .map(|g| json!({"email":g.email}))
+                    .collect(),
+            );
+        }
+        if let Some(minutes) = event.scheduling.alert {
+            data["reminders"] =
+                json!({"useDefault":false,"overrides":[{"method":"popup","minutes":minutes}]});
+        }
+        let response = req
+            .json(&data)
+            .send()
+            .map_err(|e| service("Google Calendar")(e.without_url()))?;
         if response.status() == StatusCode::CONFLICT {
             // Recover only our original insertion, never overwrite a conflicting event.
             let prior: super::Event = execute(
@@ -64,6 +84,8 @@ impl CalendarWriter for GoogleCalendar {
                 && saved.title == event.title
                 && saved.location == event.location
                 && saved.when == event.when
+                && saved.scheduling.same_guests(&event.scheduling)
+                && saved.scheduling.alert == event.scheduling.alert
             {
                 return Ok(identity(id));
             }
@@ -109,16 +131,54 @@ impl CalendarWriter for GoogleCalendar {
             patch.insert("start".into(), start);
             patch.insert("end".into(), end);
         }
-        if !patch.is_empty() {
+        let alert_changed = original.scheduling.alert != event.scheduling.alert;
+        if !patch.is_empty() || alert_changed {
             let (id, calendar) = original
                 .id
                 .split_once('|')
                 .unwrap_or((&original.id, "primary"));
-            execute(
-                self.0
-                    .request(Method::PATCH, &["calendars", calendar, "events", id])?
-                    .json(&patch),
-            )?;
+            let mut req = self
+                .0
+                .request(Method::PATCH, &["calendars", calendar, "events", id])?;
+            if !patch.is_empty() && !original.scheduling.guests.is_empty() {
+                req = req.query(&[("sendUpdates", "all")]);
+            }
+            if alert_changed {
+                // A Google patch replaces the entire overrides array. Read it under an
+                // entity tag and change only the displayed popup, keeping other channels.
+                let current: Value = execute(
+                    self.0
+                        .request(Method::GET, &["calendars", calendar, "events", id])?
+                        .query(&[("fields", "etag,reminders")]),
+                )?
+                .json()
+                .map_err(service("Google reminders"))?;
+                let mut alerts = current["reminders"]["overrides"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let popup = alerts.iter().position(|a| a["method"] == "popup");
+                if popup.and_then(|i| alerts[i]["minutes"].as_u64())
+                    != original.scheduling.alert.map(u64::from)
+                {
+                    return Err(MailError::StaleMailbox);
+                }
+                if let Some(i) = popup {
+                    alerts.remove(i);
+                }
+                if let Some(minutes) = event.scheduling.alert {
+                    alerts.insert(0, json!({"method":"popup","minutes":minutes}));
+                }
+                patch.insert(
+                    "reminders".into(),
+                    json!({"useDefault":false,"overrides":alerts}),
+                );
+                req = req.header(
+                    "If-Match",
+                    current["etag"].as_str().ok_or(MailError::StaleMailbox)?,
+                );
+            }
+            execute(req.json(&patch))?;
         }
         Ok(())
     }
@@ -128,6 +188,7 @@ impl CalendarWriter for GoogleCalendar {
         let res = self
             .0
             .request(Method::DELETE, &["calendars", calendar, "events", id])?
+            .query(&[("sendUpdates", "all")])
             .send()
             .map_err(|e| service("Google Calendar")(e.without_url()))?;
         if !matches!(res.status(), StatusCode::NOT_FOUND | StatusCode::GONE) {
@@ -143,6 +204,50 @@ mod tests {
     use super::*;
     use mail_http::Api;
     use mockito::Matcher;
+
+    #[test]
+    fn creating_a_meeting_should_notify_guests_and_save_a_popup() {
+        let mut server = mockito::Server::new();
+        let source = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap(), false);
+        let mut event=serde_json::from_value::<super::super::Event>(json!({"id":"id","summary":"Sync","start":{"date":"2026-05-04"},"end":{"date":"2026-05-05"}})).unwrap().appointment().unwrap().unwrap();
+        event
+            .scheduling
+            .invite("a@example.org", "host@example.org")
+            .unwrap();
+        event.scheduling.alert = Some(10);
+        let add=server.mock("POST","/calendars/primary/events").match_query(Matcher::UrlEncoded("sendUpdates".into(),"all".into()))
+            .match_body(Matcher::PartialJson(json!({"attendees":[{"email":"a@example.org"}],"reminders":{"useDefault":false,"overrides":[{"method":"popup","minutes":10}]}})))
+            .with_body(r#"{"id":"id"}"#).create();
+        source.create(Uuid::new_v4(), &event).unwrap();
+        add.assert();
+    }
+    #[test]
+    fn changing_a_google_popup_should_preserve_other_alerts_and_guest_replies() {
+        let mut server = mockito::Server::new();
+        let api = GoogleCalendar(Api::new(&server.url(), "test".into()).unwrap(), false);
+        let data = json!({"id":"abc","start":{"date":"2026-05-04"},"end":{"date":"2026-05-05"},"etag":"v1","attendees":[{"email":"a@example.org","responseStatus":"accepted"}],"reminders":{"overrides":[{"method":"popup","minutes":10},{"method":"email","minutes":30}]}});
+        let event = serde_json::from_value::<super::super::Event>(data.clone())
+            .unwrap()
+            .appointment()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event.scheduling.guests[0].reply,
+            Some(mail_core::invitations::Rsvp::Accept)
+        );
+        let path = "/calendars/primary/events/abc";
+        server
+            .mock("GET", path)
+            .match_query(Matcher::Any)
+            .with_body(data.to_string())
+            .create();
+        let update=server.mock("PATCH",path).match_header("if-match","v1")
+          .match_body(Matcher::Json(json!({"reminders":{"useDefault":false,"overrides":[{"method":"popup","minutes":15},{"method":"email","minutes":30}]}}))).create();
+        let mut edited = event.clone();
+        edited.scheduling.alert = Some(15);
+        api.update(&event, &edited).unwrap();
+        update.assert();
+    }
     #[test]
     fn primary_calendar_uses_stable_id_and_patches_only_edited_fields() {
         let mut server = mockito::Server::new();
@@ -155,6 +260,7 @@ mod tests {
             id: request.to_string(),
             title: "Deadline".into(),
             location: "Desk".into(),
+            scheduling: Default::default(),
             meeting: None,
             when: When::from_provider("2026-03-26", "2026-03-27", true).unwrap(),
         };
@@ -176,6 +282,7 @@ mod tests {
         source.update(&event, &changed).unwrap();
         let remove = server
             .mock("DELETE", path.as_str())
+            .match_query(Matcher::UrlEncoded("sendUpdates".into(), "all".into()))
             .with_status(204)
             .create();
         source.delete(&event.id).unwrap();
@@ -194,6 +301,7 @@ mod tests {
             id: request.to_string(),
             title: "Trip".into(),
             location: String::new(),
+            scheduling: Default::default(),
             meeting: None,
             when: When::from_provider("2026-04-04", "2026-04-06", true).unwrap(),
         };
@@ -217,6 +325,7 @@ mod tests {
             id: request.to_string(),
             title: "Dinner".into(),
             location: String::new(),
+            scheduling: Default::default(),
             meeting: None,
             when: When::from_provider("2026-04-04", "2026-04-05", true).unwrap(),
         };
@@ -252,6 +361,7 @@ mod tests {
             id: request.to_string(),
             title: "Dinner".into(),
             location: String::new(),
+            scheduling: Default::default(),
             meeting: None,
             when: When::from_provider("2026-04-04", "2026-04-05", true).unwrap(),
         };
@@ -274,6 +384,7 @@ mod tests {
             id: String::new(),
             title: "Dinner".into(),
             location: String::new(),
+            scheduling: Default::default(),
             meeting: None,
             when: When::from_provider("2026-04-04", "2026-04-05", true).unwrap(),
         };

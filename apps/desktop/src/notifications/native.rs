@@ -1,22 +1,42 @@
-//! Native notifications carry only an account, mailbox and message ID. Recheck that target
-//! against the local index when the user acts, since mail can move while a toast is visible.
+//! Native actions carry identifiers. Recheck them against the local store when the user acts.
 use super::{Alert, Label, State, Uuid};
 use crate::state::Action;
 use mail_core::ReplyMode;
+use mail_engine::reminders::{AlertAction, Edit};
 use mail_engine::threads::MessageKey;
 use rune::{AppHandle, WindowHandle};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Click {
     Inbox,
+    Reminders(Uuid),
+    Alert(Uuid, i64, AlertAction),
+    Calendar(chrono::NaiveDate),
     Open(MessageKey),
     Reply(MessageKey),
     Read(MessageKey),
 }
 
 impl Click {
+    fn opens_window(&self) -> bool {
+        !matches!(self, Self::Read(_) | Self::Alert(..))
+    }
+
     fn parse<'a>(action: Option<&str>, get: impl Fn(&str) -> Option<&'a str>) -> Option<Self> {
         let open = matches!(action, None | Some("default"));
+        if get("view") == Some("reminders") {
+            let id = get("id")?.parse().ok()?;
+            let action = match action {
+                _ if open => return Some(Self::Reminders(id)),
+                Some("complete") => AlertAction::Complete,
+                Some("snooze") => AlertAction::Snooze,
+                _ => return None,
+            };
+            return Some(Self::Alert(id, get("trigger")?.parse().ok()?, action));
+        }
+        if open && get("view") == Some("calendar") {
+            return Some(Self::Calendar(get("day")?.parse().ok()?));
+        }
         if get("view") == Some("inbox") {
             return open.then_some(Self::Inbox);
         }
@@ -50,7 +70,7 @@ pub(crate) fn install(app: AppHandle<State>) {
         let Some(click) = Click::parse(event.action(), |key| event.get(key)) else {
             return;
         };
-        if !matches!(click, Click::Read(_)) {
+        if click.opens_window() {
             if let Some(token) = event.activation_token() {
                 app.activate(token.to_owned());
             } else {
@@ -58,6 +78,12 @@ pub(crate) fn install(app: AppHandle<State>) {
             }
         }
         app.update(move |s, _| {
+            if click.opens_window() {
+                #[cfg(target_os = "linux")]
+                super::hyprland::focus();
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                rune_notify::bring_to_front();
+            }
             s.notifications.pending.push_back((click, false));
             s.drain_notification_clicks();
         });
@@ -96,13 +122,81 @@ pub(super) fn post(alert: Alert) {
     rune_notify::post(&notification);
 }
 
+fn reminder_notification(id: Uuid, trigger: i64) -> rune_notify::Notification {
+    rune_notify::Notification::new(Uuid::new_v4().to_string(), Label::Reminders.get())
+        .info("view", "reminders")
+        .info("id", id.to_string())
+        .info("trigger", trigger.to_string())
+        .action("complete", Label::CompleteReminder.get())
+        .action("snooze", Label::SnoozeReminder.get())
+}
+
 impl State {
+    pub fn check_alerts(&self) {
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        // Linux reports unavailable until the first asynchronous bus probe finishes.
+        rune_notify::permission(move |permission| {
+            if matches!(
+                permission,
+                rune_notify::Permission::Allowed | rune_notify::Permission::Provisional
+            ) {
+                std::thread::spawn(move || Self::post_due_alerts(handle));
+            }
+        });
+    }
+
+    fn post_due_alerts(handle: AppHandle<Self>) {
+        let alerts = mail_engine::Engine::open().and_then(|e| e.due_alerts(chrono::Utc::now()));
+        let alerts = match alerts {
+            Ok(list) => list,
+            Err(err) => {
+                eprintln!("Reminder alerts: {err}");
+                return;
+            }
+        };
+        if alerts.is_empty() {
+            return;
+        }
+        handle.update(move |s, _| {
+            let mut failed = Vec::new();
+            for alert in alerts {
+                let mut n = if let Some(id) = alert.reminder {
+                    reminder_notification(id, alert.trigger.timestamp())
+                } else {
+                    rune_notify::Notification::new(
+                        Uuid::new_v4().to_string(),
+                        Label::Calendar.get(),
+                    )
+                    .info("view", "calendar")
+                    .info("day", alert.day.to_string())
+                };
+                if s.preferences.notify_preview {
+                    n = n.body(&alert.title);
+                }
+                if !rune_notify::post(&n) {
+                    failed.push(alert);
+                }
+            }
+            if !failed.is_empty() {
+                std::thread::spawn(move || {
+                    if let Err(err) = mail_engine::Engine::open()
+                        .and_then(|e| failed.iter().try_for_each(|a| e.release_alert(a)))
+                    {
+                        eprintln!("Releasing undelivered alerts: {err}");
+                    }
+                });
+            }
+        });
+    }
+
     pub(crate) fn drain_notification_clicks(&mut self) {
         while self.handle.is_some() && self.busy.is_none() {
             let Some((click, closing_settings)) = self.notifications.pending.pop_front() else {
                 break;
             };
-            if !matches!(click, Click::Read(_)) && self.settings.origin.is_some() {
+            if click.opens_window() && self.settings.origin.is_some() {
                 if closing_settings {
                     // A failed settings save leaves the modal and its error visible.
                     continue;
@@ -113,11 +207,40 @@ impl State {
                     break;
                 }
             }
+            if click.opens_window() {
+                self.notifications.dismiss_banner();
+                self.dismiss_search();
+                self.filters.open = false;
+                self.open_select = None;
+                self.message_menu = None;
+                self.more_mail_actions = false;
+                self.size_composer(crate::state::ComposeSize::Minimized);
+            }
             if click == Click::Inbox {
                 self.all_inboxes();
                 continue;
             }
             let key = match &click {
+                Click::Alert(id, trigger, action) => {
+                    let edit = Edit::Alert(*id, *trigger, *action);
+                    self.run(
+                        Label::Working,
+                        move |e| e.edit_reminders(edit),
+                        |s, book| {
+                            s.reminders.book = book;
+                        },
+                    );
+                    continue;
+                }
+                Click::Reminders(id) => {
+                    self.visit_reminders();
+                    self.edit_reminder(*id);
+                    continue;
+                }
+                Click::Calendar(day) => {
+                    self.visit_calendar(*day, crate::calendar::Period::Day);
+                    continue;
+                }
                 Click::Inbox => unreachable!(),
                 Click::Open(k) | Click::Reply(k) | Click::Read(k) => k.clone(),
             };
@@ -128,7 +251,12 @@ impl State {
                 Label::Working,
                 move |engine| engine.indexed_summary(&key),
                 move |s, summary| {
-                    let Some(summary) = summary else { return };
+                    let Some(summary) = summary else {
+                        if click.opens_window() {
+                            s.all_inboxes();
+                        }
+                        return;
+                    };
                     match click {
                         Click::Open(key) => {
                             s.all_inboxes();
@@ -228,6 +356,35 @@ mod tests {
         assert_eq!(Click::parse(Some("delete"), lookup), None);
     }
 
+    #[test]
+    fn reminder_actions_should_require_the_original_trigger_and_work_in_the_tray() {
+        let id = Uuid::new_v4();
+        let value = id.to_string();
+        let lookup = |key: &str| match key {
+            "view" => Some("reminders"),
+            "id" => Some(value.as_str()),
+            "trigger" => Some("123"),
+            _ => None,
+        };
+        assert_eq!(Click::parse(None, lookup), Some(Click::Reminders(id)));
+        for (name, action) in [
+            ("complete", AlertAction::Complete),
+            ("snooze", AlertAction::Snooze),
+        ] {
+            let click = Click::parse(Some(name), lookup).unwrap();
+            assert_eq!(click, Click::Alert(id, 123, action));
+            assert!(!click.opens_window());
+            assert_eq!(
+                Click::parse(Some(name), |k| if k == "trigger" {
+                    None
+                } else {
+                    lookup(k)
+                }),
+                None
+            );
+        }
+    }
+
     /// The harness supplies a private session bus, fake daemon and synthetic mail.
     #[cfg(target_os = "linux")]
     #[test]
@@ -267,6 +424,13 @@ mod tests {
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(8)).unwrap(),
             Some(Click::Read(key))
+        );
+        let id = Uuid::new_v4();
+        let reminder = reminder_notification(id, 123).body("Pick up prints");
+        assert!(rune_notify::post(&reminder));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(8)).unwrap(),
+            Some(Click::Alert(id, 123, AlertAction::Snooze))
         );
     }
 }

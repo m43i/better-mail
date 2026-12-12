@@ -430,16 +430,25 @@ pub(super) fn notifications(s: &State, p: Palette) -> El {
         Some(&BELL),
         notify_new_mail
     )];
+    rows.push(setting!(
+        s,
+        p,
+        "settings-notify-in-app",
+        MailBanners,
+        Some(L::MailBannersHint),
+        None,
+        notify_in_app
+    ));
+    rows.push(setting!(
+        s,
+        p,
+        "settings-notify-preview",
+        NotificationPreview,
+        Some(L::NotificationPreviewHint),
+        None,
+        notify_preview
+    ));
     if s.preferences.notify_new_mail {
-        rows.push(setting!(
-            s,
-            p,
-            "settings-notify-preview",
-            NotificationPreview,
-            Some(L::NotificationPreviewHint),
-            None,
-            notify_preview
-        ));
         rows.push(setting!(
             s,
             p,

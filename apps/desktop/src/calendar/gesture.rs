@@ -39,7 +39,7 @@ pub enum Gesture {
     /// Moving or resizing an existing appointment by whole days and snapped minutes.
     Adjust {
         source: Option<Uuid>,
-        original: Appointment,
+        original: Box<Appointment>,
         edge: Edge,
         days: i64,
         minutes: i64,
@@ -266,7 +266,7 @@ impl State {
                 }
                 self.calendar.gesture = Some(Gesture::Adjust {
                     source,
-                    original: event.clone(),
+                    original: Box::new(event.clone()),
                     edge,
                     days: 0,
                     minutes: 0,

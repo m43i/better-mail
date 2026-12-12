@@ -415,6 +415,7 @@ fn clock_of(when: &When) -> String {
         id: String::new(),
         title: String::new(),
         location: String::new(),
+        scheduling: Default::default(),
         meeting: None,
         when: when.clone(),
     })
@@ -764,6 +765,7 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
         .min_h(0.)
         .child(headers)
         .child(all_day)
+        .children(crate::reminders::lane(s, p, &days, GUTTER, day_width))
         .child(
             scroll(col().w_full().child(body))
                 .key(SCROLLER)

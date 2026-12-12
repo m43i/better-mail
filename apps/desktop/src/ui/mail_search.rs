@@ -107,6 +107,7 @@ pub(super) fn controls(s: &State, p: Palette) -> El {
                 s.dismiss_search();
                 match s.screen {
                     Screen::Calendar => s.calendar.filter = Default::default(),
+                    Screen::Reminders => s.reminders.query = Default::default(),
                     Screen::Contacts => s.contacts.query = Default::default(),
                     Screen::Mail if !s.query.is_empty() => s.submit_query(MailSearch::default()),
                     _ => {}

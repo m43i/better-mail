@@ -18,6 +18,7 @@ pub enum Screen {
     OAuth(Cloud),
     Mail,
     Calendar,
+    Reminders,
     Contacts,
     Move,
     Remove,
@@ -74,6 +75,7 @@ pub struct State {
     pub managed_account: Option<Uuid>,
     pub notifications: crate::notifications::Notifications,
     pub contacts: crate::contacts::Directory,
+    pub reminders: crate::reminders::Reminders,
     pub calendar: crate::calendar::Calendar,
     pub tags: crate::tags::Tags,
     pub folders: Vec<Folder>,
@@ -159,11 +161,16 @@ impl State {
                 Ok((
                     e.accounts()?,
                     e.calendar_preferences(),
+                    e.reminders(),
                     e.mail_preferences(),
                     e.unread_inbox_count(),
                 ))
             },
-            |s, (accounts, preferences, mail, unread)| {
+            |s, (accounts, preferences, reminders, mail, unread)| {
+                match reminders {
+                    Ok(book) => s.reminders.book = book,
+                    Err(err) => s.notice = err.to_string(),
+                }
                 match mail {
                     Ok(prefs) => s.preferences = prefs,
                     Err(err) => s.notice = err.to_string(),
@@ -179,6 +186,7 @@ impl State {
                     Ok(preferences) => s.calendar.preferences = preferences,
                     Err(err) => s.notice = err.to_string(),
                 }
+                s.check_alerts();
                 s.sync_native_calendar(true);
                 s.reload_tags();
                 s.reload_contacts();

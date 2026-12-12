@@ -22,6 +22,7 @@ mod credentials;
 pub mod places;
 mod preferences;
 pub use preferences::{MailPreferences, MailboxOptions, SyncInterval};
+pub mod reminders;
 pub mod rules;
 pub mod screener;
 mod store;

@@ -112,12 +112,25 @@ impl State {
                         if let Some(note) = receipt.warning {
                             list.warnings.insert(account, note);
                         }
+                        if !list.open {
+                            s.notice = list.warnings.get(&account).cloned().unwrap_or_default();
+                            if s.calendar
+                                .detail
+                                .as_ref()
+                                .is_some_and(|(source, e)| *source == Some(account) && e.id == key)
+                            {
+                                s.calendar.detail = None;
+                            }
+                        }
                         s.mirror_calendar_edit();
                         s.reload_calendar();
                     }
                     Err(e) => {
                         if matches!(e, MailError::CalendarConsent(_)) {
                             s.calendar.reconnect_calendar = Some(account);
+                        }
+                        if !list.open {
+                            s.notice = e.to_string();
                         }
                         list.warnings.insert(account, e.to_string());
                     }
@@ -126,6 +139,45 @@ impl State {
         );
     }
 }
+fn responses(s: &State, p: Palette, account: Uuid, invite: &Invitation) -> El {
+    let mut actions = row().w_full().gap(6.).flex_wrap();
+    for (text, answer, slug) in [
+        (L::AcceptInvite, Rsvp::Accept, "accept"),
+        (L::MaybeInvite, Rsvp::Tentative, "maybe"),
+        (L::DeclineInvite, Rsvp::Decline, "decline"),
+    ] {
+        let invite = invite.clone();
+        actions = actions.child(
+            button(
+                p,
+                &format!("invite-{account}-{}-{slug}", invite.event.id),
+                text,
+                answer == Rsvp::Accept,
+                move |s| s.answer_invite(account, invite.clone(), answer),
+            )
+            .disabled(s.calendar.invites.checking.contains(&account) || s.busy.is_some()),
+        );
+    }
+    actions
+}
+
+pub(super) fn pending(
+    s: &State,
+    p: Palette,
+    source: Option<Uuid>,
+    event: &mail_core::calendar::Appointment,
+) -> Option<El> {
+    let id = source?;
+    let invite = s
+        .calendar
+        .invites
+        .rows
+        .get(&id)?
+        .iter()
+        .find(|i| i.event.id == event.id && i.event.when == event.when)?;
+    Some(responses(s, p, id, invite))
+}
+
 fn close(s: &mut State) {
     s.calendar.invites.open = false;
 }
@@ -232,24 +284,7 @@ pub(crate) fn overlay(s: &State, p: Palette, [width, height]: [f32; 2], root: El
         if !event.location.is_empty() {
             item = item.child(label(&event.location, META, p.muted).wrap_anywhere());
         }
-        let mut actions = row().w_full().gap(6.).flex_wrap();
-        for (text, answer, slug) in [
-            (L::AcceptInvite, Rsvp::Accept, "accept"),
-            (L::MaybeInvite, Rsvp::Tentative, "maybe"),
-            (L::DeclineInvite, Rsvp::Decline, "decline"),
-        ] {
-            let invite = invite.clone();
-            actions = actions.child(
-                button(
-                    p,
-                    &format!("invite-{account}-{}-{slug}", invite.event.id),
-                    text,
-                    answer == Rsvp::Accept,
-                    move |s| s.answer_invite(account, invite.clone(), answer),
-                )
-                .disabled(inbox.checking.contains(&account) || s.busy.is_some()),
-            );
-        }
+        let actions = responses(s, p, account, invite);
         content = content.child(item.child(actions));
     }
     let card = col()
@@ -288,4 +323,51 @@ pub(crate) fn scene(s: &mut State) {
         }],
     );
     s.calendar.invites.open = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn only_a_matching_invitation_should_offer_replies_in_the_appointment_details() {
+        for matches in [true, false] {
+            let mut s = State::default();
+            scene(&mut s);
+            s.calendar.invites.open = false;
+            let account = s.accounts[0].id;
+            let event = s.calendar.invites.rows[&account][0].event.clone();
+            let source = if matches { account } else { s.accounts[1].id };
+            s.calendar.detail = Some((Some(source), event.clone()));
+            let mut rt = Runtime::new(s, crate::ui::view, (1120., 860.), Env::new(true, 1.));
+            rt.frame(0.);
+            for slug in ["accept", "maybe", "decline"] {
+                assert_eq!(
+                    rt.find(&format!("invite-{account}-{}-{slug}", event.id))
+                        .is_some(),
+                    matches
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn refreshing_the_calendar_should_update_guest_replies_in_open_details() {
+        let mut s = State::default();
+        scene(&mut s);
+        let account = s.accounts[0].id;
+        let mut event = s.calendar.invites.rows[&account][0].event.clone();
+        event
+            .scheduling
+            .invite("mia@example.org", "host@example.org")
+            .unwrap();
+        s.calendar.detail = Some((Some(account), event.clone()));
+        event.scheduling.guests[0].reply = Some(Rsvp::Accept);
+        s.calendar.replace_events(Some(account), vec![event]);
+        assert_eq!(
+            s.calendar.detail.unwrap().1.scheduling.guests[0].reply,
+            Some(Rsvp::Accept)
+        );
+    }
 }

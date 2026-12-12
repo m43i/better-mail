@@ -35,8 +35,10 @@ def session():
         @dbus.service.method(IFACE, in_signature="susssasa{sv}i", out_signature="u")
         def Notify(self, app, replaces, icon, title, body, actions, hints, timeout):
             observed.append((str(title), str(body), list(actions[::2])))
-            GLib.timeout_add(125, lambda: self.ActionInvoked(1, "read"))
-            return 1
+            number = len(observed)
+            action = "read" if number == 1 else "snooze"
+            GLib.timeout_add(125, lambda: self.ActionInvoked(number, action))
+            return number
 
     daemon = Daemon(name, "/org/freedesktop/Notifications")
     loop = GLib.MainLoop()
@@ -46,9 +48,11 @@ def session():
         subprocess.run(["cargo", "test", "--locked", "-p", "better-mail-desktop",
                         "freedesktop_notification_action_roundtrip", "--", "--ignored"], check=True,
                        env={**os.environ, "BETTER_MAIL_NOTIFICATION_TEST": "1"})
-        assert len(observed) == 1, observed
+        assert len(observed) == 2, observed
         title, body, actions = observed[0]
         assert (title, body, set(actions)) == ("Fixture", "One &lt; Two", {"default", "read", "reply"}), observed
+        _, body, actions = observed[1]
+        assert (body, set(actions)) == ("Pick up prints", {"default", "complete", "snooze"}), observed
     finally:
         loop.quit()
         worker.join(timeout=3)

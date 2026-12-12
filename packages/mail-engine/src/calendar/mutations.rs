@@ -229,6 +229,7 @@ mod tests {
             id: "same-id".into(),
             title: "Deadline".into(),
             location: "Desk".into(),
+            scheduling: Default::default(),
             meeting: None,
             when: When::from_provider("2026-03-26", "2026-03-27", true).unwrap(),
         };

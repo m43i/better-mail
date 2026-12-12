@@ -20,6 +20,14 @@ impl Engine {
             start: chrono::NaiveDate::from_ymd_opt(1, 1, 1).unwrap_or(chrono::NaiveDate::MIN),
             end: chrono::NaiveDate::from_ymd_opt(9999, 12, 31).unwrap_or(chrono::NaiveDate::MAX),
         };
+        self.saved_appointments_in(account, range)
+    }
+
+    pub(crate) fn saved_appointments_in(
+        &self,
+        account: &mail_core::Account,
+        range: DateRange,
+    ) -> Result<Vec<Appointment>> {
         if !has_calendar(&account.provider) {
             return self.accepted_mail_appointments(account.id, range);
         }

@@ -320,6 +320,15 @@ fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> E
                 &MAIL,
                 move |s| s.change(Action::Read(!read)),
             ))
+            .children(s.selected_key.is_some().then(|| {
+                menu_item(
+                    p,
+                    "remind-mail",
+                    L::NewReminder,
+                    &REMINDERS,
+                    State::remind_mail,
+                )
+            }))
             .child(menu_item(p, "move", L::Move, &FOLDER, |s| {
                 s.screen = Screen::Move
             }))

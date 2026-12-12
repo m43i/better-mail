@@ -12,11 +12,23 @@ use mail_engine::threads::{MessageKey, Pile, ThreadEdit};
 use rune::{Color, El, TextStyle, col, el, icon, row};
 glyph!(BOLT, "M13 3 5 14h6l-1 7 8-11h-6z");
 
+pub(super) const COMPACT_WIDTH: f32 = 870.;
+
+impl State {
+    fn reading_mail(&self) -> bool {
+        (self.reader.pending.is_some() || self.selected.is_some()) && !self.reader_leaving()
+            || self.triage.is_some()
+    }
+
+    pub(crate) fn message_list_visible(&self, compact: bool) -> bool {
+        !compact || (!self.show_folders && !self.reading_mail())
+    }
+}
+
 pub fn workspace(s: &State, p: Palette, width: f32) -> El {
-    let compact = width < 870.;
+    let compact = width < COMPACT_WIDTH;
     let show_folders = !compact || s.show_folders;
-    let reading = (s.reader.pending.is_some() || s.selected.is_some()) && !s.reader_leaving()
-        || s.triage.is_some();
+    let reading = s.reading_mail();
     let mut panes = row().key("mail-panes").w_full().grow(1.).min_h(0.);
     if compact {
         panes = reader::measure_reader(panes, true);
@@ -24,7 +36,7 @@ pub fn workspace(s: &State, p: Palette, width: f32) -> El {
     if show_folders {
         panes = panes.child(sidebar(s, p.sidebar(), compact));
     }
-    if !compact || (!show_folders && !reading) {
+    if s.message_list_visible(compact) {
         panes = panes.child(message_list(s, p, compact));
     }
     if !compact && s.selected_rows().len() > 1 {
@@ -68,6 +80,12 @@ pub(super) fn rail(s: &State, p: Palette) -> El {
     for (key, name, glyph, destination) in [
         ("context-mail", L::Mail, &MAIL, Screen::Mail),
         ("context-calendar", L::Calendar, &CALENDAR, Screen::Calendar),
+        (
+            "context-reminders",
+            L::Reminders,
+            &REMINDERS,
+            Screen::Reminders,
+        ),
         ("context-contacts", L::Contacts, &PEOPLE, Screen::Contacts),
     ] {
         let active = s.screen == destination
@@ -83,10 +101,18 @@ pub(super) fn rail(s: &State, p: Palette) -> El {
             })
             .hover(if active { p.selected } else { p.hover })
             .press(p.line)
-            .child(icon(glyph, 19.).color(if active { p.accent } else { p.muted }));
+            .child(icon(glyph, 19.).color(if active { p.accent } else { p.muted }))
+            .children(
+                (destination == Screen::Reminders && s.reminders.due_today()).then(|| {
+                    dot(p.accent, 6.)
+                        .key("reminders-due")
+                        .pin(None, Some(3.), Some(3.), None)
+                }),
+            );
         rail = rail.child(
             press(tile, key, name.get(), move |s| match destination {
                 Screen::Calendar => s.visit_calendar(s.calendar.date, s.calendar.period),
+                Screen::Reminders => s.visit_reminders(),
                 Screen::Contacts => s.visit_contacts(),
                 _ => s.screen = Screen::Mail,
             })

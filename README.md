@@ -26,10 +26,17 @@
   the rest, and **Power through new** steps through what's unread. Conversations, piles, screening,
   filing rules and tags stay on your computer and leave your server as it is.
 - **Search across views.** Press Ctrl+K or ⌘K to find saved mail, contacts, appointments, folders
-  and tags from any view. Choose a section to narrow results or use the sliders for detailed mail filters.
+  reminders and tags from any view. Choose a section to narrow results or use the sliders for detailed mail filters.
 - **Calendar and contacts.** Your accounts' calendars and address books next to your mail, with
-  invitations you answer in place, appointments you create in the calendar you choose, and meeting
-  links you join with one click.
+  invitations you can send and answer, guest replies, appointment alerts and one-click meeting links.
+- **Notifications.** Mail stays quiet while you’re looking at the receiving inbox. Other views show
+  an in-app banner. Enable desktop notifications in Settings to get new mail alerts while you’re
+  away. Calendar and reminder alerts use the operating system in every view.
+- **Reminders.** Create colored lists, set priorities and due dates, and check off subtasks.
+  Choose **New reminder** from a message’s More menu to link a follow-up to that message.
+  Scheduled reminders also appear in Calendar. Lists stay on this device. Local alerts work while
+  Better Mail is running, including in the tray. On supported desktops you can complete a reminder
+  or snooze it for ten minutes directly from the notification.
 - **Mail as it was designed.** A designed newsletter is drawn as authored; everything else reads in
   the app's theme. Remote images load only when you allow them.
 - **Offline and fast to search.** Every folder downloads in the background into a local index, so

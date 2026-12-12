@@ -36,6 +36,28 @@ struct Event {
     hangout_link: Option<String>,
     conference_data: Option<Conference>,
     description: Option<String>,
+    organizer: Option<Person>,
+    #[serde(default)]
+    attendees: Vec<Person>,
+    reminders: Option<Reminders>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Person {
+    email: Option<String>,
+    display_name: Option<String>,
+    response_status: Option<String>,
+    organizer: Option<bool>,
+}
+#[derive(Deserialize)]
+struct Reminders {
+    #[serde(default)]
+    overrides: Vec<Alert>,
+}
+#[derive(Deserialize)]
+struct Alert {
+    method: String,
+    minutes: u32,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +101,27 @@ impl Event {
             id: self.id,
             title: self.summary.unwrap_or_default(),
             location: self.location.unwrap_or_default(),
+            scheduling: Scheduling {
+                organizer: self.organizer.and_then(|p| p.email),
+                guests: self
+                    .attendees
+                    .into_iter()
+                    .filter(|p| p.organizer != Some(true))
+                    .filter_map(|p| {
+                        Some(Guest::new(
+                            p.email?,
+                            p.display_name.unwrap_or_default(),
+                            p.response_status.as_deref().unwrap_or_default(),
+                        ))
+                    })
+                    .collect(),
+                alert: self.reminders.and_then(|r| {
+                    r.overrides
+                        .into_iter()
+                        .find(|a| a.method == "popup")
+                        .map(|a| a.minutes)
+                }),
+            },
             meeting: video.or(self.hangout_link).or_else(|| {
                 // Descriptions are HTML: an anchor's encoded `&` is a plain `&` in the link.
                 let mut notes = self.description.unwrap_or_default();
@@ -290,6 +333,7 @@ mod tests {
         assert_eq!(agenda.events[1].calendar_id.as_deref(), Some("work"));
         let delete = server
             .mock("DELETE", "/calendars/work/events/item")
+            .match_query(Matcher::UrlEncoded("sendUpdates".into(), "all".into()))
             .with_status(204)
             .create();
         source.delete(&agenda.events[1].id).unwrap();

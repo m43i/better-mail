@@ -44,6 +44,7 @@ pub struct MailPreferences {
     pub default_sender: Option<String>,
     pub mark_read_on_open: bool,
     pub notify_new_mail: bool,
+    pub notify_in_app: bool,
     pub notify_preview: bool,
     pub notify_badge: bool,
     pub notify_attention: bool,
@@ -64,6 +65,7 @@ pub struct MailPreferences {
 #[serde(default)]
 struct StoredOptions {
     notify_new_mail: bool,
+    notify_in_app: bool,
     notify_preview: bool,
     notify_badge: bool,
     notify_attention: bool,
@@ -82,6 +84,7 @@ impl Default for StoredOptions {
     fn default() -> Self {
         Self {
             notify_new_mail: false,
+            notify_in_app: true,
             notify_preview: false,
             notify_badge: true,
             notify_attention: true,
@@ -106,6 +109,7 @@ impl StoredOptions {
             default_sender: None,
             mark_read_on_open: true,
             notify_new_mail: self.notify_new_mail,
+            notify_in_app: self.notify_in_app,
             notify_preview: self.notify_preview,
             notify_badge: self.notify_badge,
             notify_attention: self.notify_attention,
@@ -126,6 +130,7 @@ impl From<&MailPreferences> for StoredOptions {
     fn from(p: &MailPreferences) -> Self {
         Self {
             notify_new_mail: p.notify_new_mail,
+            notify_in_app: p.notify_in_app,
             notify_preview: p.notify_preview,
             notify_badge: p.notify_badge,
             notify_attention: p.notify_attention,
@@ -139,6 +144,12 @@ impl From<&MailPreferences> for StoredOptions {
             sync_interval: p.sync_interval,
             undo_send_seconds: p.undo_send_seconds,
         }
+    }
+}
+
+impl MailPreferences {
+    pub fn watches_new_mail(&self) -> bool {
+        self.notify_new_mail || self.notify_in_app
     }
 }
 
@@ -294,6 +305,7 @@ mod tests {
         assert_eq!(db.mail_preferences().unwrap(), partial);
         let preferences = MailPreferences {
             notify_new_mail: true,
+            notify_in_app: false,
             notify_preview: true,
             notify_badge: false,
             notify_attention: false,
