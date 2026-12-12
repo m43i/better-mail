@@ -351,15 +351,16 @@ impl Body {
 /// that only marks up text (paragraphs, emphasis, text colors and sizes, links, lists, quotes and
 /// inline images) reads as plain text in the app's theme instead. Hidden markup does not count.
 pub fn designed_html(html: &Html) -> bool {
-    let mut pending = vec![html.root_element()];
-    while let Some(node) = pending.pop() {
+    let mut pending = vec![(html.root_element(), false)];
+    while let Some((node, quoted)) = pending.pop() {
         if hidden(node) {
             continue;
         }
-        if designed(node) {
+        if designed(node, quoted) {
             return true;
         }
-        pending.extend(node.child_elements());
+        let quoted = quoted || node.value().name() == "blockquote";
+        pending.extend(node.child_elements().map(|child| (child, quoted)));
     }
     false
 }
@@ -453,7 +454,7 @@ fn text_wrapper(table: ElementRef<'_>) -> bool {
         })
 }
 
-fn designed(node: ElementRef<'_>) -> bool {
+fn designed(node: ElementRef<'_>, quoted: bool) -> bool {
     let el = node.value();
     let style = el.attr("style").unwrap_or_default();
     match el.name() {
@@ -492,7 +493,7 @@ fn designed(node: ElementRef<'_>) -> bool {
     };
     el.attr("bgcolor").is_some_and(|color| !plain_paper(color))
         || el.attr("background").is_some_and(|v| !v.trim().is_empty())
-        || (!style.is_empty() && designed_declarations(style, true))
+        || (!style.is_empty() && designed_declarations(style, StyleContext::inline(node, quoted)))
 }
 
 /// Whether a stylesheet has a rule giving the page a layout or surface. Font definitions and
@@ -515,14 +516,54 @@ fn designed_stylesheet(css: &str) -> bool {
         let selector = head.rsplit('{').next().unwrap_or_default().trim();
         !selector.starts_with("@font-face")
             && !selector.starts_with("@page")
-            && designed_declarations(body, false)
+            && designed_declarations(body, StyleContext::Stylesheet)
     })
+}
+
+enum StyleContext {
+    Stylesheet,
+    Inline,
+    QuotedParagraph,
+    QuotedList,
+    QuotedItem,
+}
+
+impl StyleContext {
+    /// Pasted replies often limit the line length of individual paragraphs and use
+    /// flex columns for ordinary bullets. Descendants still get their own design check.
+    fn inline(node: ElementRef<'_>, quoted: bool) -> Self {
+        if !quoted {
+            return Self::Inline;
+        }
+        let el = node.value();
+        match el.name() {
+            "div" | "p"
+                if node.child_elements().all(|child| {
+                    matches!(
+                        child.value().name(),
+                        "span" | "b" | "i" | "em" | "strong" | "a" | "br"
+                    )
+                }) =>
+            {
+                Self::QuotedParagraph
+            }
+            "ul" | "ol"
+                if declared(el.attr("style").unwrap_or_default(), "flex-direction").as_deref()
+                    == Some("column") =>
+            {
+                Self::QuotedList
+            }
+            "li" => Self::QuotedItem,
+            _ => Self::Inline,
+        }
+    }
 }
 
 /// Whether declarations go beyond styling text. The structured reader applies `display: none`,
 /// `visibility` and `white-space` only from inline styles; in a stylesheet only the authored
 /// layout would apply them.
-fn designed_declarations(css: &str, inline: bool) -> bool {
+fn designed_declarations(css: &str, context: StyleContext) -> bool {
+    let inline = !matches!(context, StyleContext::Stylesheet);
     css.split(';').any(|declaration| {
         let Some((property, value)) = declaration.split_once(':') else {
             return false;
@@ -534,6 +575,19 @@ fn designed_declarations(css: &str, inline: bool) -> bool {
         }
         let value = value.trim().to_ascii_lowercase();
         let value = value.trim_end_matches("!important").trim();
+        if matches!(
+            (&context, property.as_str(), value),
+            (StyleContext::QuotedParagraph, "max-width", _)
+                | (StyleContext::QuotedList, "display", "flex")
+                | (StyleContext::QuotedList, "flex-direction", "column")
+                | (
+                    StyleContext::QuotedItem,
+                    "align-self",
+                    "start" | "flex-start"
+                )
+        ) {
+            return false;
+        }
         match property.as_str() {
             "background" | "background-color" => !plain_paper(value),
             "background-image" | "box-shadow" => value != "none",

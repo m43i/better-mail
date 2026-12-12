@@ -495,6 +495,9 @@ catalog! {
     CloseDraft: "Close draft","Entwurf schließen","Fermer le brouillon";
     CloseDraftPrompt: "Close this draft?","Diesen Entwurf schließen?","Fermer ce brouillon ?";
     Compose: "Compose","Verfassen","Écrire";
+    AddFolder: "Add new folder","Neuer Ordner","Nouveau dossier";
+    FolderName: "Folder name","Ordnername","Nom du dossier";
+    CreateFolder: "Create folder","Ordner erstellen","Créer le dossier";
     SearchFolder: "Search this folder","Diesen Ordner durchsuchen","Rechercher dans ce dossier";
     Refresh: "Refresh","Aktualisieren","Actualiser";
     More: "Load more","Weitere laden","Charger la suite";

@@ -96,3 +96,18 @@ fn mime_draft_moves_to_the_custom_folder_and_retains_its_new_id() {
         req.assert();
     }
 }
+
+#[test]
+fn creating_a_folder_should_return_the_graph_id_in_the_mailbox_root() {
+    let mut server = Server::new();
+    let post = server
+        .mock("POST", "/v1.0/me/mailFolders")
+        .match_body(Matcher::Json(json!({"displayName":"Receipts"})))
+        .with_status(201)
+        .with_body(r#"{"id":"abc","displayName":"Receipts","childFolderCount":0}"#)
+        .create();
+    let mut exchange =
+        Exchange(Api::new(&format!("{}/v1.0/me/", server.url()), "fixture".into()).unwrap());
+    assert_eq!(exchange.create_folder("Receipts").unwrap().id, "abc");
+    post.assert();
+}

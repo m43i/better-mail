@@ -11,6 +11,14 @@ litehtml::pixel_t litehtml::render_item_block_context::_render_content(pixel_t /
     pixel_t last_margin = 0;
 	std::shared_ptr<render_item> last_margin_el;
     bool is_first = true;
+    // Better Mail: legacy HTML alignment positions in-flow blocks (including nested
+    // tables) as well as text. CSS text-align alone only positions line contents.
+    const auto align = css().get_text_align();
+    const char* attr = src_el()->get_attr("align", "");
+    const bool center = align == text_align_center &&
+        (src_el()->tag() == _center_ || t_strcasecmp(attr, "center") == 0);
+    const bool right = align == text_align_right && t_strcasecmp(attr, "right") == 0;
+
     for (const auto& el : m_children)
     {
         // we don't need to process absolute and fixed positioned element on the second pass
@@ -131,6 +139,13 @@ litehtml::pixel_t litehtml::render_item_block_context::_render_content(pixel_t /
 				{
 					el->pos().x += auto_margin;
 				}
+                // Better Mail: width() includes resolved margins, so auto margins
+                // already consume the available space. Never shift an oversized block.
+                if (center || right)
+                {
+                    const pixel_t space = child_width - el->width();
+                    if (space > 0) el->pos().x += center ? space / 2 : space;
+                }
                 if (rw > ret_width)
                 {
                     ret_width = rw;

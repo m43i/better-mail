@@ -120,6 +120,53 @@ fn a_narrow_window_should_return_from_the_reader_to_the_message_list() {
 }
 
 #[test]
+fn the_sidebar_should_offer_folder_creation_above_tags_and_leave_account_removal_in_settings() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let account = s.accounts[1].id;
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, &format!("folders-{account}"));
+    assert!(rt.find("compose").is_some());
+    assert!(rt.find(&format!("compose-{account}")).is_none());
+    assert!(rt.find(&format!("remove-{account}")).is_none());
+    let add = rt.find(&format!("add-folder-{account}")).unwrap();
+    assert!(add.1 < rt.find("mail-new-tag").unwrap().1);
+    press(&mut rt, "open-settings");
+    press(&mut rt, "settings-accounts");
+    press(&mut rt, &format!("settings-remove-{account}"));
+    assert!(rt.find("settings-confirm-remove").is_some());
+}
+
+#[test]
+fn a_new_folder_should_appear_under_the_chosen_account_without_switching_inboxes() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let active = s.active;
+    let account = s.accounts[1].id;
+    let mut rt = runtime(s, 1180.);
+    press(&mut rt, &format!("folders-{account}"));
+    press(&mut rt, &format!("add-folder-{account}"));
+    assert!(rt.state.screen == Screen::NewFolder(account));
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Text("Receipts".into()),
+        mods: Default::default(),
+    });
+    rt.frame(0.);
+    assert_eq!(rt.state.folder_name.text, "Receipts");
+    rt.update(move |s, _| {
+        s.folder_created(
+            account,
+            mail_core::Folder::custom("opaque".into(), "Receipts".into()),
+        );
+    });
+    rt.frame(0.);
+    assert!(rt.find("mail-dialog").is_none());
+    assert!(rt.find(&format!("folder-{account}-opaque")).is_some());
+    assert_eq!(rt.state.active, active);
+    assert!(!rt.state.folders.iter().any(|f| f.id == "opaque"));
+}
+
+#[test]
 fn all_inboxes_should_interleave_accounts_by_date_and_keep_sidebar_folders_independent() {
     let mut s = State::default();
     crate::scenes::mailbox(&mut s);

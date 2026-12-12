@@ -14,14 +14,9 @@ fn dismiss(s: &mut State) {
 }
 
 pub(super) fn view(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
-    let (heading, glyph) = match s.screen {
-        Screen::Remove => (L::Remove, &TRASH),
-        _ => (L::Move, &FOLDER),
-    };
-    let owner = if s.screen == Screen::Move {
-        s.selected_key.as_ref().map(|k| k.account)
-    } else {
-        s.managed_account
+    let (heading, owner) = match s.screen {
+        Screen::NewFolder(id) => (L::AddFolder, Some(id)),
+        _ => (L::Move, s.selected_key.as_ref().map(|k| k.account)),
     };
     let mut title = col()
         .min_w(0.)
@@ -35,22 +30,34 @@ pub(super) fn view(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
         .w_full()
         .gap(10.)
         .center_y()
-        .child(icon(glyph, 19.).color(p.muted))
+        .child(icon(&FOLDER, 19.).color(p.muted))
         .child(title)
         .child(icon_button(p, "cancel", L::Cancel, &CLOSE, dismiss));
     let mut body = col().w_full().gap(3.);
     match s.screen {
-        Screen::Remove => {
+        Screen::NewFolder(_) => {
+            let enabled = s.busy.is_none() && mail_core::Folder::valid_name(&s.folder_name.text);
             body = body
-                .gap(18.)
-                .child(label(L::ConfirmRemove.get(), BODY, p.ink).wrap())
-                .child(row().justify_end().child(button(
-                    p,
-                    "confirm-remove",
-                    L::Remove,
-                    false,
-                    State::remove,
-                )));
+                .gap(14.)
+                .child(
+                    field!(s, p, "folder-name", L::FolderName.get(), folder_name)
+                        .autofocus()
+                        .on_submit(|s: &mut State, _| s.create_folder()),
+                )
+                .child(
+                    row().w_full().justify_end().child(
+                        button(
+                            p,
+                            "create-folder",
+                            L::CreateFolder,
+                            true,
+                            State::create_folder,
+                        )
+                        .disabled(!enabled)
+                        .opacity(if enabled { 1. } else { 0.45 })
+                        .default_button(),
+                    ),
+                );
         }
         _ => {
             for f in s

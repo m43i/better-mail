@@ -16,6 +16,40 @@ pub struct Section {
     pub paged: bool,
 }
 impl State {
+    pub fn create_folder(&mut self) {
+        let Screen::NewFolder(account) = self.screen else {
+            return;
+        };
+        if !Folder::valid_name(&self.folder_name.text) {
+            return;
+        }
+        let name = self.folder_name.text.clone();
+        self.run(
+            crate::i18n::Label::Working,
+            move |e| e.create_folder(account, &name),
+            move |s, created| {
+                s.folder_created(account, created.value);
+                s.notice = created.warning.unwrap_or_default();
+            },
+        );
+    }
+
+    pub(crate) fn folder_created(&mut self, account: Uuid, folder: Folder) {
+        self.screen = Screen::Mail;
+        self.folder_name = TextEdit::default();
+        let section = self.sections.entry(account).or_default();
+        let refresh = section.loading.is_some() || section.folders.is_empty();
+        let mut folders = section.folders.clone();
+        if !folders.iter().any(|f| f.id == folder.id) {
+            folders.push(folder);
+        }
+        self.apply_folder_list(account, folders);
+        // Supersede any discovery kicked off before the provider accepted the new folder.
+        if refresh {
+            self.load_inbox(account, false);
+        }
+    }
+
     pub fn apply_folder_list(&mut self, account: Uuid, mut folders: Vec<Folder>) {
         if !self.accounts.iter().any(|a| a.id == account) {
             return;

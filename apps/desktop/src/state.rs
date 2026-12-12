@@ -21,7 +21,7 @@ pub enum Screen {
     Reminders,
     Contacts,
     Move,
-    Remove,
+    NewFolder(Uuid),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposeSize {
@@ -72,7 +72,7 @@ pub struct State {
     pub sections: std::collections::HashMap<Uuid, crate::inbox::Section>,
     pub expanded_accounts: std::collections::HashSet<Uuid>,
     pub timeline_limit: usize,
-    pub managed_account: Option<Uuid>,
+    pub folder_name: TextEdit,
     pub notifications: crate::notifications::Notifications,
     pub contacts: crate::contacts::Directory,
     pub reminders: crate::reminders::Reminders,
@@ -572,10 +572,7 @@ impl State {
         self.all_inboxes();
         self.finish_account_setup();
     }
-    pub fn remove(&mut self) {
-        let Some(id) = self.managed_account else {
-            return;
-        };
+    pub fn remove_account(&mut self, id: Uuid) {
         self.run(
             Label::Working,
             move |e| e.remove(id),

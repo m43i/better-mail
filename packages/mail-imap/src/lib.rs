@@ -426,6 +426,11 @@ impl Mailbox for Imap {
             Err(error) => Err(error),
         }
     }
+    fn create_folder(&mut self, name: &str) -> Result<Folder> {
+        let wire = folder_name::encode(name);
+        self.session.create(&wire).map_err(service("IMAP CREATE"))?;
+        Ok(Folder::custom(wire, name.into()))
+    }
     fn folders(&mut self) -> Result<Vec<Folder>> {
         let names = self
             .session

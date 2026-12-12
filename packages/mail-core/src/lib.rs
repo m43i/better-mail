@@ -245,6 +245,8 @@ pub trait Mailbox {
     fn draft_handle(&mut self, folder: &str, message: &str) -> Result<String>;
     fn create_draft(&mut self, folder: &str, mime: &[u8]) -> Result<RemoteDraft>;
     fn discard_draft(&mut self, folder: &str, draft: &RemoteDraft) -> Result<()>;
+    /// Create a folder in this account and return its provider-assigned identity.
+    fn create_folder(&mut self, name: &str) -> Result<Folder>;
     fn folders(&mut self) -> Result<Vec<Folder>>;
     fn list(&mut self, folder: &str, query: &str, cursor: Option<&str>) -> Result<Page>;
     /// A plain listing that may reuse summaries the caller already stores. A provider that can

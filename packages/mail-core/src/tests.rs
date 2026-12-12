@@ -301,6 +301,49 @@ fn a_quoted_reply_should_read_as_plain_text() {
 }
 
 #[test]
+fn a_width_limit_on_a_quoted_heading_should_keep_the_readers_theme() {
+    assert!(!designed(
+        r#"<div>Hello</div><blockquote><div style="max-width:1080px"><b>Notes</b></div></blockquote>"#
+    ));
+}
+
+#[test]
+fn a_vertical_list_in_a_reply_should_keep_its_bullets_and_the_readers_theme() {
+    let source = r#"<blockquote><ul style="flex-direction:column;display:flex">
+        <li style="align-self:start">First</li><li>Second</li></ul></blockquote>"#;
+    let letter = crate::Letter::parse(
+        format!("Content-Type: text/html; charset=utf-8\r\n\r\n{source}").as_bytes(),
+    )
+    .unwrap();
+    assert!(letter.html_for_layout().is_none());
+    assert_eq!(
+        letter
+            .blocks
+            .iter()
+            .filter(|block| block.quote_depth == 1
+                && matches!(block.kind, crate::BodyKind::ListItem { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn quoted_designs_should_still_use_the_authored_layout() {
+    for content in [
+        "<ul style='display:flex;flex-direction:row'><li>Left</li><li>Right</li></ul>",
+        "<div style='max-width:480px;background:blue'>Banner</div>",
+        "<div style='max-width:480px'><p>Column</p></div>",
+        "<table width='480'><tr><td>Newsletter</td></tr></table>",
+        "<img src='https://example.org/logo.png'>",
+    ] {
+        assert!(
+            designed(&format!("<blockquote>{content}</blockquote>")),
+            "{content}"
+        );
+    }
+}
+
+#[test]
 fn html_with_its_own_design_should_be_drawn_as_authored() {
     for html in [
         r#"<html><head><style>.card { border: 1px solid; width: 600px }</style></head><body><p class="card">Terms</p></body></html>"#,

@@ -277,3 +277,36 @@ fn a_session_should_ask_for_its_capabilities_once() {
     drop(mailbox);
     assert_eq!(server.join().unwrap(), 1);
 }
+
+#[test]
+fn a_new_imap_folder_should_use_modified_utf7_for_the_wire_name() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let reader = BufReader::new(socket.try_clone().unwrap());
+        for line in reader.lines().take(2) {
+            let line = line.unwrap();
+            let (tag, command) = line.split_once(' ').unwrap();
+            if !command.starts_with("LOGIN ") {
+                assert_eq!(command, r#"CREATE "K&AOQ-ufe &- Belege""#);
+            }
+            write!(socket, "{tag} OK completed\r\n").unwrap();
+        }
+    });
+    let session = Client::new(Box::new(client) as Connection)
+        .login("user", "pass")
+        .unwrap();
+    let mut mailbox = Imap {
+        session,
+        profile: Profile::ICloud,
+        selected: None,
+        extensions: None,
+    };
+    let folder = mailbox.create_folder("Käufe & Belege").unwrap();
+    assert_eq!(
+        folder_name::display(&folder.id).as_deref(),
+        Some("Käufe & Belege")
+    );
+    server.join().unwrap();
+}

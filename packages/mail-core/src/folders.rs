@@ -61,6 +61,19 @@ impl FolderRole {
 }
 
 impl Folder {
+    pub fn custom(id: String, name: String) -> Self {
+        Self {
+            id,
+            name,
+            role: FolderRole::Custom,
+            inbox: false,
+        }
+    }
+
+    pub fn valid_name(name: &str) -> bool {
+        !name.trim().is_empty() && !name.contains(char::is_control)
+    }
+
     pub fn effective_role(&self) -> FolderRole {
         if self.inbox {
             FolderRole::Inbox
