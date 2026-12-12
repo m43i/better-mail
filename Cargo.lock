@@ -486,7 +486,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "better-mail-desktop"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3028,7 +3028,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "mail-caldav"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "chrono",
  "icalendar",
@@ -3042,7 +3042,7 @@ dependencies = [
 
 [[package]]
 name = "mail-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -3065,7 +3065,7 @@ dependencies = [
 
 [[package]]
 name = "mail-discovery"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "hickory-resolver",
  "lettre",
@@ -3077,7 +3077,7 @@ dependencies = [
 
 [[package]]
 name = "mail-engine"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -3103,7 +3103,7 @@ dependencies = [
 
 [[package]]
 name = "mail-exchange"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64 0.22.1",
  "chrono-tz",
@@ -3121,7 +3121,7 @@ dependencies = [
 
 [[package]]
 name = "mail-gmail"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64 0.22.1",
  "mail-core",
@@ -3135,7 +3135,7 @@ dependencies = [
 
 [[package]]
 name = "mail-http"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "mail-core",
  "reqwest",
@@ -3144,7 +3144,7 @@ dependencies = [
 
 [[package]]
 name = "mail-imap"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64 0.22.1",
  "imap",
@@ -3155,7 +3155,7 @@ dependencies = [
 
 [[package]]
 name = "mail-maps"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "image",
  "mail-core",
@@ -3168,7 +3168,7 @@ dependencies = [
 
 [[package]]
 name = "mail-oauth"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "mail-core",
  "oauth2",
@@ -3190,7 +3190,7 @@ dependencies = [
 
 [[package]]
 name = "mail-smtp"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "lettre",
  "mail-core",
