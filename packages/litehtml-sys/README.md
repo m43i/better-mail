@@ -1,6 +1,6 @@
 # litehtml-sys
 
-Better Mail builds the sources from litehtml-sys 0.2.5. The local changes apply the computed table maximum width during column sizing, honor legacy HTML alignment for nested tables and other blocks, use the bundled Gumbo compatibility headers and the target C++ runtime on Windows, compile the C++ renderer as UTF-8 on Windows, use portable logical operators in style parsing, and pass an instantiated string type to the C stylesheet binding. The renderer and Rust API come from litehtml 0.2.6 in `packages/litehtml`.
+Better Mail builds the sources from litehtml-sys 0.2.5. The local changes apply the computed table maximum width during column sizing, honor legacy HTML alignment for nested tables and other blocks, use the bundled Gumbo compatibility headers and the target C++ runtime on Windows, compile the C++ renderer as UTF-8 on Windows, use portable logical operators in style parsing, and pass an instantiated string type to the C stylesheet binding. Text runs round both edges so adjacent decorations meet, and `text-decoration: none` sets no line flags. The renderer and Rust API come from litehtml 0.2.6 in `packages/litehtml`.
 
 [![crates.io](https://img.shields.io/crates/v/litehtml-sys.svg)](https://crates.io/crates/litehtml-sys)
 

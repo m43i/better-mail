@@ -17,7 +17,7 @@ use crate::{
     BackgroundLayer, BackgroundRepeat, BorderRadiuses, BorderStyle, Borders, Color, ColorPoint,
     ConicGradient, DocumentContainer, DrawContext, FontDescription, FontHandle, FontMetrics,
     FontStyle, LinearGradient, ListMarker, ListStyleType, MediaFeatures, MediaType, Position,
-    RadialGradient, Size, TextTransform,
+    RadialGradient, Size, TextDecorationLine, TextTransform,
 };
 
 /// Better Mail: a layout thread keeps one font database, glyph cache and text-width cache.
@@ -95,6 +95,42 @@ struct FontData {
     weight: Weight,
     style: Style,
     metrics: FontMetrics,
+    decoration: TextDecorationLine,
+    decoration_color: Color,
+}
+
+impl FontData {
+    /// Better Mail: litehtml draws one word or space at a time. Use the glyph baseline
+    /// and the full laid-out width so the rule continues through spaces on the same line.
+    fn draw_decorations(
+        &self,
+        pixmap: &mut tiny_skia::Pixmap,
+        clip: Option<&tiny_skia::Mask>,
+        pos: Position,
+        scale: f32,
+        top: i32,
+        baseline_y: i32,
+    ) {
+        let baseline = (top + baseline_y) as f32;
+        let left = (pos.x * scale).trunc();
+        let right = ((pos.x + pos.width) * scale).trunc();
+        let thickness = (self.size / 16.).round().max(1.);
+        let paint = PixbufContainer::solid_paint(self.decoration_color);
+        let mut rule = |line, y: f32| {
+            if !self.decoration.contains(line) {
+                return;
+            }
+            if let Some(rect) = Rect::from_ltrb(left, y, right, y + thickness) {
+                pixmap.fill_rect(rect, &paint, Transform::identity(), clip);
+            }
+        };
+        rule(TextDecorationLine::UNDERLINE, baseline + thickness);
+        rule(TextDecorationLine::OVERLINE, top as f32);
+        rule(
+            TextDecorationLine::LINE_THROUGH,
+            baseline - (self.metrics.x_height * scale / 2.).round(),
+        );
+    }
 }
 
 /// A pixel buffer rendering backend that implements [`DocumentContainer`].
@@ -736,6 +772,8 @@ impl DocumentContainer for PixbufContainer {
                 weight,
                 style,
                 metrics,
+                decoration: descr.decoration_line(),
+                decoration_color: descr.decoration_color(),
             },
         );
 
@@ -792,6 +830,16 @@ impl DocumentContainer for PixbufContainer {
 
         for run in buffer.layout_runs() {
             let baseline_y = run.line_y as i32;
+            if font_data.decoration != TextDecorationLine::NONE {
+                font_data.draw_decorations(
+                    &mut self.pixmap,
+                    self.cached_clip_mask.as_ref(),
+                    pos,
+                    self.scale_factor,
+                    draw_y,
+                    baseline_y,
+                );
+            }
             for glyph in run.glyphs.iter() {
                 let physical = glyph.physical((0.0, 0.0), 1.0);
 

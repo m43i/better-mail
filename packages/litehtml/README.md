@@ -1,7 +1,8 @@
 # litehtml
 
-Better Mail builds the sources from litehtml 0.2.6 (MIT, https://github.com/franzos/litehtml-rs). The local changes are in the pixbuf renderer and keep opening a message fast:
+Better Mail builds the sources from litehtml 0.2.6 (MIT, https://github.com/franzos/litehtml-rs). The local changes include the following improvements.
 
+- The pixbuf renderer draws solid underlines, overlines and strike-throughs in the computed decoration color, including across spaces.
 - Containers on one thread share a font database, glyph cache and word-width cache instead of scanning system fonts and reshaping every word per document.
 - A clip mask is built once per clip stack, rectangular clips fill only their area, and `PixbufContainer::fill` paints an opaque page so the output needs no compositing pass.
 - Images draw into the box litehtml lays out (an `<img>` content box or a background tile after `background-size` and `background-position`), repeat per `background-repeat`, and follow rounded corners. Upstream drew decoded pixels at their natural size, which cropped any image scaled down by its markup.

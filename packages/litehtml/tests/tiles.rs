@@ -10,7 +10,7 @@ const WHITE: Color = Color {
 
 const PAGE: &str = r#"<body style="margin:0;font:15px sans-serif;background:#f4f1e8">
 <div style="background:#3300ff;color:white;height:70px;padding:8px">Banner across the first tile edge</div>
-<p>Text that wraps over several lines, long enough to reach past the end of the first tile and
+<p>Text that <a href="https://example.org">wraps over several lines, long enough to reach past the end of the first tile</a> and
 keep going into the next one so that glyphs straddle the boundary between both tiles.</p>
 <table width="100%"><tr><td style="background:#ffcc00;height:90px">Cell</td></tr></table>
 <div style="height:150px;background:linear-gradient(#ff0000,#0000ff)"></div>
@@ -41,6 +41,31 @@ fn whole(page: &str, width: u32, scale: f32) -> (Vec<u8>, u32) {
     document.draw(DrawContext::default(), 0., 0., None);
     let canvas = document.container();
     (canvas.pixels().to_vec(), canvas.width())
+}
+
+#[test]
+fn an_underlined_link_should_have_a_continuous_line_below_each_run() {
+    let page = r#"<body style="margin:0;font:16px/24px sans-serif">
+        <a href="https://example.org" style="color:black;text-decoration:underline">Read more<br>Read more</a><br>
+        <a href="https://example.org" style="color:black;text-decoration:none">Read more</a>
+        </body>"#;
+    for scale in [1., 1.5, 2.] {
+        let (pixels, width) = whole(page, 180, scale);
+        let line_height = (24. * scale) as usize;
+        let mut lines = [false; 3];
+        let rows = pixels.as_chunks::<4>().0.chunks_exact(width as usize);
+        for (y, row) in rows.enumerate() {
+            // A solid rule below the letters spans both words and the space between them.
+            if row
+                .split(|pixel| pixel[0] >= 128)
+                .any(|run| run.len() as f32 > 50. * scale)
+            {
+                assert!(y % line_height > line_height * 2 / 3);
+                lines[y / line_height] = true;
+            }
+        }
+        assert_eq!(lines, [true, true, false], "scale {scale}");
+    }
 }
 
 #[test]
