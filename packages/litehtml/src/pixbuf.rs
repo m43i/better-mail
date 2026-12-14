@@ -1721,7 +1721,8 @@ fn draw_rounded_borders(
         return;
     }
     // Otherwise each visible side paints the part of the ring between the lines that join its
-    // outer corners to the matching padding-edge corners, up to the middle of the box. A dashed
+    // outer corners to the matching padding-edge corners, as deep as its band and corners reach
+    // into the box (shared in proportion with a visible opposite side that reaches as far). A dashed
     // or dotted side is stroked at its own width and kept inside the ring, so its stroke stops
     // where a missing or thinner neighbour begins.
     let ring_mask = sides
@@ -1741,7 +1742,22 @@ fn draw_rounded_borders(
         (x + w, y + h, -right, -bottom),
         (x, y + h, left, -bottom),
     ];
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    // How far each side's band and its corners reach into the box: top, right, bottom, left.
+    let reach = [
+        top.max(outer.top_left_y).max(outer.top_right_y),
+        right.max(outer.top_right_x).max(outer.bottom_right_x),
+        bottom.max(outer.bottom_left_y).max(outer.bottom_right_y),
+        left.max(outer.top_left_x).max(outer.bottom_left_x),
+    ];
+    let depth = |index: usize| {
+        let extent = if index.is_multiple_of(2) { h } else { w };
+        let (own, opposite) = (reach[index], reach[(index + 2) % 4]);
+        if visible(sides[(index + 2) % 4]) && own + opposite > extent {
+            extent * own / (own + opposite)
+        } else {
+            own
+        }
+    };
     let box_polygon = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
     for (index, border) in sides.iter().enumerate() {
         if !visible(border) {
@@ -1755,11 +1771,12 @@ fn draw_rounded_borders(
             ady * (px - ax) - adx * (py - ay)
         });
         region = clip_polygon(region, |(px, py)| bdx * (py - by) - bdy * (px - bx));
+        let depth = depth(index);
         region = clip_polygon(region, |(px, py)| match index {
-            0 => cy - py,
-            1 => px - cx,
-            2 => py - cy,
-            _ => cx - px,
+            0 => y + depth - py,
+            1 => px - (x + w - depth),
+            2 => py - (y + h - depth),
+            _ => x + depth - px,
         });
         let Some(mut mask) = tiny_skia::Mask::new(pixmap.width(), pixmap.height()) else {
             continue;
