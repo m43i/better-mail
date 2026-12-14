@@ -182,6 +182,8 @@ impl State {
             applied: q,
             ..Default::default()
         };
+        // A search replaces the list Power through was stepping through.
+        self.stop_triage();
         self.clear_reader();
         self.timeline_limit = mail_core::PAGE_SIZE;
         if self.unified && self.pile != mail_engine::threads::Pile::Inbox {

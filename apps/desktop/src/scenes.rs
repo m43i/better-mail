@@ -187,6 +187,7 @@ pub fn mailbox(s: &mut State) {
             })
         })
         .collect();
+    s.book_ready = true;
     if let Some(item) = s.page.messages.first() {
         s.selected_key = Some(MessageKey {
             account: id,

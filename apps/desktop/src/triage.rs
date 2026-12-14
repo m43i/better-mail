@@ -170,11 +170,14 @@ impl State {
         let Some(key) = self.triage.as_ref().and_then(|t| t.current()).cloned() else {
             return;
         };
-        let open = self
+        // The message the reader shows (loaded, or still opening), if it is the current one.
+        let shown = self
             .selected
             .as_ref()
-            .filter(|_| self.selected_key.as_ref() == Some(&key))
-            .map(|(mail, _)| mail.read);
+            .map(|(mail, _)| mail)
+            .or(self.reader.opening.as_ref())
+            .filter(|_| self.selected_key.as_ref() == Some(&key));
+        let open = shown.map(|mail| mail.read);
         let read = match step {
             Step::Next if open != Some(true) => Some(true),
             // Opening may have marked it read. Skipping keeps it new: it was unread when it
@@ -188,6 +191,12 @@ impl State {
         };
         if read.is_none() && thread.is_none() {
             self.advance_triage();
+            return;
+        }
+        if shown.is_none() {
+            // Never change a message the reader does not show (its request failed, or
+            // something else closed it): open it again instead.
+            self.open_triage();
             return;
         }
         if let Some(read) = read {

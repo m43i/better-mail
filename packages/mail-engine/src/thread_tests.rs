@@ -156,6 +156,46 @@ fn a_starred_copy_wins_over_a_read_inbox_copy_in_either_order() {
     }
 }
 #[test]
+fn unstarring_one_copy_of_a_labelled_message_unstars_every_copy_so_it_leaves_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = account(&e, "labels@example.org").id;
+    let folders = serde_json::json!([{"id":"INBOX","name":"Inbox","inbox":true},{"id":"All","name":"All Mail","inbox":false}]);
+    e.db.execute(
+        "INSERT INTO cache(account,kind,folder,resource,data) VALUES(?,'folders','','',?)",
+        params![account.to_string(), serde_json::to_vec(&folders).unwrap()],
+    )
+    .unwrap();
+    let starred = |id: &str| Summary {
+        read: true,
+        starred: true,
+        ..item(id, "labelled", None)
+    };
+    e.index_messages(account, "INBOX", &[starred("10")], false)
+        .unwrap();
+    e.index_messages(account, "All", &[starred("20")], false)
+        .unwrap();
+    e.remember_change(
+        account,
+        "INBOX",
+        "10",
+        mail_core::Change::Star(false),
+        false,
+    )
+    .unwrap();
+    let book = e.conversation_snapshot(&ConversationScope::All).unwrap();
+    let members: Vec<_> = book
+        .conversations()
+        .flat_map(|t| t.members.clone())
+        .collect();
+    assert_eq!(members.len(), 1);
+    assert!(!members[0].mail.starred, "kept {}", members[0].key.folder);
+    let focus = e
+        .conversation_snapshot(&ConversationScope::Mailbox(vec![]))
+        .unwrap();
+    assert_eq!(focus.conversations().count(), 0, "read and unstarred");
+}
+#[test]
 fn unrelated_mail_can_join_a_private_conversation_and_split_again_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::open_at(dir.path()).unwrap();
