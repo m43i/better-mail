@@ -98,6 +98,152 @@ pub fn account_tint(id: mail_core::Uuid) -> Color {
     let hue = (id.as_u128().wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 64) as u64 % 360;
     oklch(0.68, 0.09, hue as f32)
 }
+/// Up to two initials: the first and last word of a name, or of an address's local part
+/// split at dots, dashes and underscores when there is no name.
+pub fn initials(name: &str) -> String {
+    let local = name.split('@').next().unwrap_or(name);
+    let mut words = local
+        .split(|c: char| c.is_whitespace() || (name.contains('@') && ".-_+".contains(c)))
+        .filter(|w| w.chars().next().is_some_and(char::is_alphanumeric));
+    let head = words.next().and_then(|v| v.chars().next()).into_iter();
+    let tail = words.next_back().and_then(|v| v.chars().next());
+    head.chain(tail).flat_map(char::to_uppercase).collect()
+}
+/// A round initials mark in the accent, for contacts and search results.
+pub fn avatar(name: &str, p: Palette, size: f32) -> El {
+    row()
+        .size(size, size)
+        .center()
+        .radius(size / 2.)
+        .fill(p.selected)
+        .child(label(
+            initials(name),
+            if size > 32. { HEADING } else { META },
+            p.accent,
+        ))
+}
+/// A stable hue for a person, from their address, so the same guest keeps one color.
+pub fn person_hue(address: &str) -> Color {
+    let hash = address
+        .to_lowercase()
+        .bytes()
+        .fold(0x811c_9dc5_u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
+    // Spread the hash so addresses that share a domain still land far apart.
+    let hue = (u64::from(hash).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) % 360;
+    oklch(0.68, 0.11, hue as f32)
+}
+/// A round initials mark tinted in the person's hue. `ring` is the surface beneath, drawn as a
+/// thin outline so overlapping marks stay apart.
+pub fn person_avatar(p: Palette, name: &str, address: &str, size: f32, ring: Color) -> El {
+    let hue = person_hue(address);
+    let shown = if name.trim().is_empty() {
+        address
+    } else {
+        name
+    };
+    let dark = crate::ui::tags::dark(p);
+    row()
+        .size(size, size)
+        .center()
+        .radius(size / 2.)
+        .fill(p.bg.mix(hue, if dark { 0.14 } else { 0.28 }))
+        .border(if size < 24. { 1.5 } else { 0. }, ring)
+        .child(label(
+            initials(shown),
+            TextStyle::new((size * 0.4).max(8.), 650.),
+            crate::ui::tags::tinted_ink(hue, p),
+        ))
+        .a11y_hidden()
+}
+/// Overlapping initials marks for up to `limit` people, then "+N" for the rest. Each entry
+/// is a name (possibly empty) and an address.
+pub fn avatar_stack(
+    p: Palette,
+    people: &[(&str, &str)],
+    limit: usize,
+    size: f32,
+    ring: Color,
+    ink: Color,
+) -> El {
+    let shown = people.len().min(limit);
+    let step = size * 0.68;
+    let width = if shown == 0 {
+        0.
+    } else {
+        size + step * (shown - 1) as f32
+    };
+    let mut stack = rune::el().w(width).h(size);
+    for (i, (name, address)) in people.iter().take(shown).enumerate() {
+        stack =
+            stack.child(person_avatar(p, name, address, size, ring).absolute(i as f32 * step, 0.));
+    }
+    let rest = people.len() - shown;
+    row()
+        .gap(4.)
+        .center_y()
+        .child(stack)
+        .children((rest > 0).then(|| label(format!("+{rest}"), FIGURE, ink)))
+}
+/// A soft pill naming a state, such as a guest's reply, in `color`.
+pub fn status_chip(p: Palette, text: &str, color: Color) -> El {
+    let dark = crate::ui::tags::dark(p);
+    row()
+        .h(24.)
+        .px(10.)
+        .center()
+        .radius(12.)
+        .fill(p.bg.mix(color, if dark { 0.1 } else { 0.16 }))
+        .child(label(text, META, crate::ui::tags::tinted_ink(color, p)))
+}
+/// A bordered group inside a dialog, such as a meeting link or a guest list, under its title
+/// with an optional control at the title's end.
+pub fn section_card(p: Palette, key: &str, title: &str, trailing: Option<El>) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .padding(16.)
+        .pt(12.)
+        .gap(12.)
+        .radius(12.)
+        .border(1., p.line)
+        .fill(p.card)
+        .child(
+            row()
+                .w_full()
+                .min_h(32.)
+                .gap(8.)
+                .center_y()
+                .child(label(title, NAV_ON, p.ink).grow(1.).min_w(0.).truncate())
+                .children(trailing),
+        )
+}
+/// A bordered square control holding a glyph, for compact toolbars and copy buttons.
+pub fn outlined_glyph_button(
+    p: Palette,
+    key: &str,
+    name: Label,
+    glyph: &'static Icon,
+    size: f32,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    press(
+        row()
+            .size(size, size)
+            .radius(size * 0.25)
+            .center()
+            .fill(p.card)
+            .border(1., p.line)
+            .hover(p.hover)
+            .press(p.line)
+            .child(icon(glyph, (size * 0.5).round()).color(p.ink)),
+        key,
+        name.get(),
+        action,
+    )
+    .help(name.get())
+}
 pub fn dot(c: Color, size: f32) -> El {
     rune::el().size(size, size).radius(size / 2.).fill(c)
 }
@@ -390,3 +536,22 @@ macro_rules! field {
     }};
 }
 pub(super) use field;
+
+#[cfg(test)]
+mod tests {
+    use super::initials;
+
+    #[test]
+    fn initials_should_come_from_the_first_and_last_name() {
+        assert_eq!(initials("Mira Novak"), "MN");
+        assert_eq!(initials("Ana María de la Cruz"), "AC");
+        assert_eq!(initials("lee"), "L");
+    }
+
+    #[test]
+    fn initials_should_fall_back_to_the_parts_of_an_address() {
+        assert_eq!(initials("sam@example.org"), "S");
+        assert_eq!(initials("jack.brown@example.org"), "JB");
+        assert_eq!(initials("design-team@example.org"), "DT");
+    }
+}

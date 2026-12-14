@@ -1,16 +1,21 @@
 //! The date navigator with calendar and tag visibility. Every change here stays on this device.
 use super::{
     Period,
-    views::{collection_color, collection_name, tint},
+    views::{
+        clock, collection_color, collection_name, event_hint, event_key, is_past, tint, title_of,
+    },
 };
 use crate::{
     i18n::{Label as L, calendar_locale},
     state::State,
-    ui::{components::*, tags::tag_color},
+    ui::{
+        components::*,
+        tags::{tag_color, tinted_ink},
+    },
 };
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use mail_core::Uuid;
-use rune::{Color, El, TextStyle, col, icon, row};
+use rune::{Color, El, TextStyle, col, el, icon, row};
 
 pub(super) const WIDTH: f32 = 252.;
 glyph!(PREV, "M14.5 6l-6 6 6 6");
@@ -18,6 +23,7 @@ glyph!(TICK, "M5 12l4 4L19 7");
 glyph!(MORE, "M5.5 12h.01 M12 12h.01 M18.5 12h.01");
 const DAY: TextStyle = TextStyle::new(12.5, 500.).features("'tnum' 1");
 const DAY_ON: TextStyle = TextStyle::new(12.5, 650.).features("'tnum' 1");
+const YEAR: TextStyle = TextStyle::new(15., 450.);
 
 /// The month the navigator shows.
 pub(super) fn month(s: &State) -> NaiveDate {
@@ -29,7 +35,6 @@ fn navigator(s: &State, p: Palette) -> El {
     let c = &s.calendar;
     let shown = month(s);
     let today = Local::now().date_naive();
-    let range = c.range();
     let mut grid = col()
         .key("calendar-navigator")
         .role("grid")
@@ -66,18 +71,28 @@ fn navigator(s: &State, p: Palette) -> El {
     } else {
         c.period
     };
+    // The week in view reads as a soft band, as long as the grid shows a day or a week.
+    let band = matches!(c.period, Period::Day | Period::Week)
+        .then(|| c.week_start(c.date))
+        .flatten();
     for week in 0..6 {
-        let mut line = row().w_full().role("row");
+        let first = start + Days::new(week * 7);
+        let banded = band == Some(first);
+        let mut line = row().w_full().role("row").radius(9.).fill(if banded {
+            p.hover
+        } else {
+            Color::TRANSPARENT
+        });
+        if banded {
+            line = line.key("navigator-week");
+        }
         for n in 0..7 {
-            let d = start + Days::new(week * 7 + n);
+            let d = first + Days::new(n);
             let selected = d == c.date;
-            let in_range = c.period == Period::Week
-                && range.is_some_and(|r| d >= r.start && d < r.end)
-                && c.show_day(d);
             let current = d.month() == shown.month();
-            let ink = if selected || d == today {
-                p.accent
-            } else if current {
+            let ink = if d == today {
+                tinted_ink(p.accent, p)
+            } else if selected || current {
                 p.ink
             } else {
                 p.faint
@@ -85,17 +100,12 @@ fn navigator(s: &State, p: Palette) -> El {
             let cell = row()
                 .w(0.)
                 .grow(1.)
-                .h(30.)
+                .h(32.)
                 .center()
-                .radius(7.)
-                .fill(if selected {
-                    p.selected
-                } else if in_range {
-                    p.hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(if selected { p.selected } else { p.hover })
+                .radius(8.)
+                .fill(if selected { p.card } else { Color::TRANSPARENT })
+                .border(1., if selected { p.line } else { Color::TRANSPARENT })
+                .hover(if selected { p.card } else { p.hover })
                 .child(label(
                     d.day().to_string(),
                     if selected || d == today { DAY_ON } else { DAY },
@@ -118,11 +128,58 @@ fn navigator(s: &State, p: Palette) -> El {
     grid
 }
 
+/// Today's appointments in time order, each with its time; the ones already over are struck
+/// through.
+fn today_list(s: &State, p: Palette) -> El {
+    let c = &s.calendar;
+    let today = Local::now().date_naive();
+    let mut list = col().key("calendar-today-list").w_full().px(10.).gap(2.);
+    let mut events: Vec<_> = c.day_events(today, &s.tags.book).collect();
+    if events.is_empty() {
+        return list.child(label(L::NoEvents.get(), NAV, p.faint).px(10.).py(4.));
+    }
+    // All-day appointments lead, then the rest by their start.
+    events.sort_by_key(|(_, e)| match e.when {
+        mail_core::calendar::When::AllDay { .. } => None,
+        mail_core::calendar::When::Timed { start, .. } => Some(start),
+    });
+    for (source, event) in events {
+        let past = is_past(event);
+        let title = title_of(event);
+        let mut name = label(title, NAV_ON, if past { p.muted } else { p.ink })
+            .min_w(0.)
+            .truncate();
+        if past {
+            name = name.strike(0, title.len(), None);
+        }
+        let open = event.clone();
+        let source = *source;
+        list = list.child(press(
+            col()
+                .w_full()
+                .px(10.)
+                .py(6.)
+                .gap(2.)
+                .radius(8.)
+                .hover(p.hover)
+                .child(name)
+                .child(label(clock(event), FIGURE, p.muted).truncate()),
+            format!("sidebar-today-{}", event_key(source, event, today)),
+            &event_hint(s, source, event),
+            move |s: &mut State| {
+                s.calendar.detail = Some((source, open.clone()));
+                s.calendar.show_sidebar = false;
+            },
+        ));
+    }
+    list
+}
+
 fn caption(p: Palette, name: L, trailing: Option<El>) -> El {
     row()
         .w_full()
         .h(30.)
-        .mt(16.)
+        .mt(12.)
         .pl(20.)
         .pr(10.)
         .center_y()
@@ -175,17 +232,29 @@ pub(super) fn view(s: &State, p: Palette, compact: bool) -> El {
     let mut header = row()
         .h(HEADER_H)
         .pl(20.)
-        .pr(8.)
-        .gap(2.)
+        .pr(12.)
+        .gap(6.)
         .center_y()
         .child(
-            label(&title, STRONG, p.ink)
+            row()
                 .key("navigator-title")
+                .label(&title)
                 .grow(1.)
                 .min_w(0.)
-                .truncate(),
+                .gap(5.)
+                .child(
+                    label(
+                        shown.format_localized("%B", calendar_locale()).to_string(),
+                        STRONG,
+                        p.ink,
+                    )
+                    .min_w(0.)
+                    .shrink()
+                    .truncate(),
+                )
+                .child(label(shown.format("%Y").to_string(), YEAR, p.muted)),
         )
-        .child(glyph_button(
+        .child(outlined_glyph_button(
             p,
             "navigator-prev",
             L::PreviousMonth,
@@ -195,7 +264,7 @@ pub(super) fn view(s: &State, p: Palette, compact: bool) -> El {
                 s.calendar.navigator = shown.checked_sub_months(Months::new(1));
             },
         ))
-        .child(glyph_button(
+        .child(outlined_glyph_button(
             p,
             "navigator-next",
             L::NextMonth,
@@ -216,6 +285,10 @@ pub(super) fn view(s: &State, p: Palette, compact: bool) -> El {
         ));
     }
     let mut body = col().w_full().pb(16.).child(navigator(s, p));
+    body = body
+        .child(el().h(1.).mx(20.).mt(10.).fill(p.rule))
+        .child(caption(p, L::TodaysAppointments, None))
+        .child(today_list(s, p));
     body = body.child(caption(p, L::Calendars, None));
     let sources = std::iter::once((None, L::LocalCalendar.get()))
         .chain(s.accounts.iter().map(|a| (Some(a.id), a.email.as_str())));
@@ -331,7 +404,7 @@ pub(super) fn view(s: &State, p: Palette, compact: bool) -> El {
         .fill(p.side)
         .border_sides([0., 1., 0., 0.], p.rule)
         .child(header)
-        .child(scroll(body).grow(1.))
+        .child(scroll(body).key("calendar-sidebar-scroll").grow(1.))
         .child(
             row()
                 .w_full()
