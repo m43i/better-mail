@@ -187,7 +187,7 @@ impl State {
         let forget = move |s: &mut State| {
             s.tags.editor = None;
             if s.tags.mail == Some(id) {
-                s.all_inboxes();
+                s.show_focus();
             }
             if s.calendar.preferences.hidden_tags.remove(&id) {
                 let prefs = s.calendar.preferences.clone();

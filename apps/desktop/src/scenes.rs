@@ -131,6 +131,7 @@ pub fn mailbox(s: &mut State) {
         });
     }
     s.unified = true;
+    s.inbox_view = crate::focus::InboxView::Inboxes;
     s.timeline_limit = mail_core::PAGE_SIZE;
     for (index, account) in s.accounts.iter().enumerate() {
         let group = s.sections.entry(account.id).or_default();
@@ -172,6 +173,7 @@ pub fn mailbox(s: &mut State) {
                             from: "Alex".into(),
                             date: "2026-12-05T13:00:00Z".into(),
                             subject: message.subject.clone(),
+                            read: true,
                             ..Default::default()
                         },
                     });
@@ -650,11 +652,74 @@ pub fn screener(s: &mut State) {
     }
 }
 
-/// Power through new on the second of two unread messages.
-pub fn power_through(s: &mut State) {
+/// Focus with the mailbox scene's two unread messages (one of them starred), a Set aside
+/// conversation and a starred message filed in Archive; the starred unread message is open.
+pub fn focus(s: &mut State) {
+    use mail_engine::threads::{Conversation, Member, MessageKey, Pile};
     mailbox(s);
-    let queue = s.unread_inbox();
-    let Some((key, mail)) = queue.first().cloned() else {
+    s.inbox_view = crate::focus::InboxView::Focus;
+    let (first, second) = (s.accounts[0].id, s.accounts[1].id);
+    for (account, id, from, subject, snippet, date, starred, pile) in [
+        (
+            first,
+            "7",
+            "Mira Novak <mira@example.org>",
+            "Typeface licences for the spring issue",
+            "Here are the licence terms we discussed. Nothing is due until March.",
+            "2026-12-04T11:20:00Z",
+            false,
+            Pile::SetAside,
+        ),
+        (
+            second,
+            "8",
+            "Northwind Print <billing@example.com>",
+            "Invoice 2041 for the winter issue",
+            "Payment is due within 30 days of delivery.",
+            "2026-12-03T08:05:00Z",
+            true,
+            Pile::Inbox,
+        ),
+    ] {
+        let key = MessageKey {
+            account,
+            folder: "Archive".into(),
+            id: id.into(),
+        };
+        let mail = Summary {
+            id: id.into(),
+            from: from.into(),
+            to: s
+                .accounts
+                .iter()
+                .find(|a| a.id == account)
+                .map(|a| a.email.clone())
+                .unwrap_or_default(),
+            subject: subject.into(),
+            snippet: snippet.into(),
+            date: date.into(),
+            read: true,
+            starred,
+            ..Default::default()
+        };
+        s.book = s
+            .book
+            .conversations()
+            .cloned()
+            .chain([Conversation {
+                id: Uuid::from_u128(100 + u128::from(id.as_bytes()[0])),
+                name: String::new(),
+                pile,
+                members: vec![Member { key, mail }],
+            }])
+            .collect();
+    }
+    open_unread(s);
+}
+
+/// Opens the newest unread message the list shows, as Power through would.
+fn open_unread(s: &mut State) {
+    let Some((key, mail)) = s.power_through_queue().first().cloned() else {
         return;
     };
     s.selected = letter(
@@ -664,10 +729,16 @@ pub fn power_through(s: &mut State) {
     )
     .map(|l| (mail, l));
     s.selected_key = Some(key);
+}
+
+/// Power through new from Focus, on the first of its two unread messages.
+pub fn power_through(s: &mut State) {
+    focus(s);
+    let queue = s.power_through_queue();
     s.triage = Some(crate::triage::Triage { queue, position: 0 });
 }
 
-/// Three conversations from both accounts chosen in All inboxes, with the bulk toolbar.
+/// Three conversations from both accounts chosen in Inboxes, with the bulk toolbar.
 pub fn mail_selection(s: &mut State) {
     use mail_engine::threads::MessageKey;
     mailbox(s);

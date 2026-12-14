@@ -29,7 +29,8 @@ fn runtime(width: f32, height: f32, compact: bool) -> Runtime<State> {
 
 #[test]
 fn secondary_click_and_keyboard_use_the_focused_message_across_accounts() {
-    let mut rt = runtime(1180., 760., false);
+    // Tall enough for the whole menu below the row, under the Power through bar.
+    let mut rt = runtime(1180., 860., false);
     let account = rt.state.accounts[1].id;
     let other = MessageKey {
         account,

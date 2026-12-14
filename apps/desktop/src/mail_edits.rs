@@ -248,7 +248,7 @@ impl State {
                             .iter()
                             .rev()
                             .any(|(_, c)| matches!(c,Choice::Pile(id,_) if *id==t.id))
-                            && self.shown_pile(t) != self.pile
+                            && !self.keeps_in_view(t)
                     })
         })
     }
@@ -311,6 +311,7 @@ impl State {
             } else if self.unified {
                 self.tags.mail.is_none()
                     && self.pile == Pile::Inbox
+                    && !self.in_focus()
                     && self
                         .sections
                         .get(&account)

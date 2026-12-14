@@ -3,6 +3,7 @@ mod collections;
 mod contacts;
 mod drafts;
 mod filing_rules;
+mod focus;
 mod forms;
 mod i18n;
 mod inbox;
@@ -59,6 +60,13 @@ fn main() {
         scenes: &[
             ("manual-setup", |s| s.login.manual_open = true),
             ("mailbox", scenes::mailbox),
+            ("focus", scenes::focus),
+            ("focus-empty", |s| {
+                scenes::mailbox(s);
+                s.inbox_view = focus::InboxView::Focus;
+                s.clear_reader();
+                s.book = Default::default();
+            }),
             ("mail-notification", notifications::scene),
             ("mailbox-letters", |s| {
                 scenes::mailbox(s);

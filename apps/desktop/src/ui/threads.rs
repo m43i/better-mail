@@ -26,7 +26,7 @@ glyph!(THREAD_BACK, "m14 6-6 6 6 6");
 
 pub fn pile_name(pile: Pile) -> L {
     match pile {
-        Pile::Inbox => L::AllInbox,
+        Pile::Inbox => L::Inboxes,
         Pile::ReplyLater => L::ReplyLater,
         Pile::SetAside => L::SetAside,
         Pile::Screener => L::Screener,

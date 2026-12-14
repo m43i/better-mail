@@ -1,4 +1,4 @@
-//! Power through new: open each unread All inboxes conversation in turn and decide on it.
+//! Power through new: open each unread message of Focus or Inboxes in turn and decide on it.
 use crate::state::{Action, Screen, State};
 use mail_core::Summary;
 use mail_engine::threads::{MessageKey, Pile};
@@ -29,10 +29,6 @@ pub enum Step {
 }
 
 impl State {
-    pub fn has_unread_inbox(&self) -> bool {
-        self.inbox_messages(false).any(|(_, m, _, _)| !m.read)
-    }
-
     /// Keep older unread replies eligible even when a collapsed conversation starts with read mail.
     pub fn unread_inbox(&self) -> Vec<(MessageKey, Summary)> {
         self.inbox_messages(false)
@@ -41,11 +37,30 @@ impl State {
             .collect()
     }
 
+    /// The unread messages Power through would step through from the open list, newest first.
+    /// Empty outside Focus and Inboxes.
+    pub fn power_through_queue(&self) -> Vec<(MessageKey, Summary)> {
+        if !self.inbox_view_open() {
+            Vec::new()
+        } else if self.in_focus() {
+            self.focus_members()
+                .into_iter()
+                .filter(|(_, mail)| !mail.read)
+                .map(|(m, mail)| (m.key.clone(), mail.clone()))
+                .collect()
+        } else {
+            self.unread_inbox()
+        }
+    }
+
+    /// Starts Power through on the open list. While other work holds the app, the session
+    /// starts at once and its first message opens when that work finishes.
     pub fn start_triage(&mut self) {
-        let queue = self.unread_inbox();
-        if queue.is_empty() || self.busy.is_some() {
+        let queue = self.power_through_queue();
+        if queue.is_empty() {
             return;
         }
+        self.selection.clear();
         self.screen = Screen::Mail;
         self.show_folders = false;
         self.message_menu = None;
@@ -53,25 +68,37 @@ impl State {
         self.open_triage();
     }
 
+    /// Opens the current Power through message if a busy moment kept it from opening.
+    pub(crate) fn resume_triage(&mut self) {
+        let waiting = self.triage.as_ref().is_some_and(|t| !t.finished())
+            && self.selected.is_none()
+            && self.reader.pending.is_none();
+        if waiting && self.busy.is_none() {
+            self.open_triage();
+        }
+    }
+
     pub fn stop_triage(&mut self) {
         self.triage = None;
     }
 
-    /// Open the current entry, passing over conversations that have left the inbox meanwhile.
+    /// Open the current entry, passing over conversations that have left the list meanwhile.
     fn open_triage(&mut self) {
-        let Some(triage) = &mut self.triage else {
-            return;
-        };
-        while let Some((key, _)) = triage.current() {
+        while let Some((key, _)) = self.triage.as_ref().and_then(Triage::current) {
             if self
                 .book
                 .containing(key)
-                .is_none_or(|t| t.pile == Pile::Inbox)
+                .is_none_or(|t| self.keeps_in_view(t))
             {
                 break;
             }
-            triage.position += 1;
+            if let Some(triage) = &mut self.triage {
+                triage.position += 1;
+            }
         }
+        let Some(triage) = &self.triage else {
+            return;
+        };
         match triage.current().cloned() {
             Some((key, mail)) => self.open_mail_at(key, mail),
             None => {

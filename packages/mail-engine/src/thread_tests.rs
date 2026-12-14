@@ -52,6 +52,51 @@ fn a_mailbox_snapshot_loads_the_whole_visible_thread_and_filed_mail_without_unre
     assert!(book.containing(&key("3")).is_none());
 }
 #[test]
+fn a_mailbox_snapshot_includes_the_focus_mail_of_unloaded_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = account(&e, "focus@example.org").id;
+    let folders = serde_json::json!([{"id":"INBOX","name":"Inbox","inbox":true},{"id":"Archive","name":"Archive","inbox":false}]);
+    e.db.execute(
+        "INSERT INTO cache(account,kind,folder,resource,data) VALUES(?,'folders','','',?)",
+        params![account.to_string(), serde_json::to_vec(&folders).unwrap()],
+    )
+    .unwrap();
+    let key = |folder: &str, id: &str| MessageKey {
+        account,
+        folder: folder.into(),
+        id: id.into(),
+    };
+    let read = |s: Summary| Summary { read: true, ..s };
+    e.index_messages(
+        account,
+        "INBOX",
+        &[item("1", "unread", None), read(item("2", "read", None))],
+        false,
+    )
+    .unwrap();
+    e.index_messages(
+        account,
+        "Archive",
+        &[
+            Summary {
+                starred: true,
+                ..read(item("3", "starred", None))
+            },
+            item("4", "unread elsewhere", None),
+        ],
+        false,
+    )
+    .unwrap();
+    let book = e
+        .conversation_snapshot(&ConversationScope::Mailbox(vec![]))
+        .unwrap();
+    assert!(book.containing(&key("INBOX", "1")).is_some());
+    assert!(book.containing(&key("Archive", "3")).is_some());
+    assert!(book.containing(&key("INBOX", "2")).is_none());
+    assert!(book.containing(&key("Archive", "4")).is_none());
+}
+#[test]
 fn unrelated_mail_can_join_a_private_conversation_and_split_again_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::open_at(dir.path()).unwrap();

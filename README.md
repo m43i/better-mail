@@ -17,7 +17,8 @@
 
 - **Every account at once.** IMAP and SMTP, Gmail, Microsoft 365 and Outlook.com, Exchange Server,
   iCloud and Fastmail in one window. Start with an address; Better Mail finds the servers and the
-  sign-in. **All inboxes** shows every account newest first. Google and Microsoft sign-in use an
+  sign-in. **Focus** opens on what still needs you (unread, starred and set-aside mail from every
+  account); **Inboxes** shows every account newest first. Google and Microsoft sign-in use an
   OAuth client of your own (see [Sign-in with Google and Microsoft](#sign-in-with-google-and-microsoft))
   unless your build carries one.
 - **Your mail, sorted by you.** Conversations are yours to title and group. **Reply later** and

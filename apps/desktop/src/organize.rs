@@ -74,7 +74,7 @@ impl State {
         });
         rows
     }
-    /// All inboxes rows, newest first. Conversations filed in another pile are left out.
+    /// Inboxes rows, newest first. Conversations filed in another pile are left out.
     pub fn inbox_rows(&self) -> Vec<(&Account, &Summary, Option<i64>, MessageKey)> {
         self.inbox_messages(self.preferences.group_by_conversation)
             .collect()
@@ -179,6 +179,7 @@ impl State {
         self.screen = Screen::Mail;
         self.unified = true;
         self.pile = pile;
+        self.inbox_view = crate::focus::InboxView::Inboxes;
         self.tags.mail = None;
         self.clear_reader();
         self.search = Default::default();

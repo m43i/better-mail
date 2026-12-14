@@ -1,7 +1,8 @@
 # Glossary
 
 - An **in-app banner** announces new mail while Better Mail has focus. A **desktop notification** comes from the operating system.
-- **All inboxes** is the Mail view combining messages from every account in newest-first order.
+- **Inboxes** is the Mail view combining messages from every account's inbox in newest-first order.
+- **Focus** is the Mail view the app opens on and the sidebar lists first: unread inbox mail, conversations in Set aside and starred mail from every account, newest first. Mail leaves it once read (unless set aside or starred), unstarred or taken out of Set aside, but the open message stays until another opens. An empty Focus is inbox zero.
 - **Account** identifies one configured mailbox and its credentials.
 - **Folder** is a provider mailbox, label or virtual collection within an account.
 - **Local draft** is an editable outgoing message stored on this device for one sending account.
@@ -12,10 +13,10 @@
 - **Reply later** holds conversations awaiting a reply. **Set aside** holds conversations kept for reference.
 - **Screener** holds conversations started by unfamiliar senders in an account that screens new senders. **Screened out** keeps mail from senders you declined. Neither changes the server.
 - **Sender decision** remembers whether a sender's new conversations go to the inbox or Screened out.
-- **Power through new** steps through the unread messages in the current All inboxes results, one message at a time.
+- **Power through new** steps through the unread messages Focus or Inboxes lists, one message at a time. It shows above the list only when there is unread mail to step through.
 - **Local appointment** is an editable calendar event saved on the device. Provider appointments appear in the same calendar views. A **calendar collection** is one named calendar on a connected account.
 - **Tag** is a named color saved on this device that marks conversations and appointments. Provider labels, categories and calendars are separate and unchanged.
-- **Selection** is the set of message-list rows chosen together with Ctrl/Cmd-click, Shift-click, their check boxes or the keyboard. **Bulk actions** and dragging rows onto a pile, tag or account folder in the sidebar file the whole selection.
+- **Selection** is the set of message-list rows chosen together with Ctrl/Cmd-click, Shift-click, Ctrl/Cmd+A, Shift+arrow keys or the context menu's Select; chosen rows show it on their card, and Escape clears it. **Bulk actions** and dragging rows onto a pile, tag or account folder in the sidebar file the whole selection.
 - **Select** is a control that shows its current choice and opens its choices in a list floating below it. A **popover** is any such floating list or menu opened from a button; neither moves what is around it.
 - **Date navigator** is the month beside the calendar grid. It pages independently and selects the day the grid shows. **Today's appointments** is the list below it of today's appointments, the ones already over struck through.
 - An **appointment card** is an appointment drawn on the calendar: a pastel tint of its tag or calendar color with its title, its time and, when there is room, its meeting link and guests. Cards of appointments that are over fade.
