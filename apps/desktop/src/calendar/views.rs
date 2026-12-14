@@ -585,19 +585,29 @@ fn dialog_left(s: &State, form: &EventForm, layout: (f32, f32, f32)) -> Option<f
     }
 }
 
+/// The widest the appointment details grow.
+const DETAIL_WIDTH: f32 = 640.;
+
 /// An appointment's details, centred over the calendar; a click outside closes them.
-fn detail_modal(s: &State, p: Palette, source: Option<mail_core::Uuid>, event: &Appointment) -> El {
+fn detail_modal(
+    s: &State,
+    p: Palette,
+    (source, event): (Option<mail_core::Uuid>, &Appointment),
+    width: f32,
+) -> El {
+    // The scrim's padding, then the card's own.
+    let content = (width - 48.).min(DETAIL_WIDTH) - 48.;
     backdrop(if dark(p) { 0.45 } else { 0.18 })
         .backdrop_blur(3.)
         .key("event-details-scrim")
         .padding(24.)
         .child(
-            scroll(super::details::view(s, p, source, event))
+            scroll(super::details::view(s, p, source, event, content))
                 .key("event-details")
                 .role("dialog")
                 .label(title_of(event))
                 .w_full()
-                .max_w(600.)
+                .max_w(DETAIL_WIDTH)
                 .radius(16.)
                 .shadow(12., 40., Color::BLACK.alpha(0.24))
                 .light_dismiss(|s: &mut State| {
@@ -705,7 +715,7 @@ pub fn view(s: &State, p: Palette, width: f32) -> El {
                 );
         }
     } else if let Some((source, event)) = &c.detail {
-        shell = shell.child(detail_modal(s, p, *source, event));
+        shell = shell.child(detail_modal(s, p, (*source, event), main));
     }
     shell
 }

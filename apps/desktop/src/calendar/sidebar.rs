@@ -134,7 +134,7 @@ fn today_list(s: &State, p: Palette) -> El {
     let c = &s.calendar;
     let today = Local::now().date_naive();
     let mut list = col().key("calendar-today-list").w_full().px(10.).gap(2.);
-    let mut events: Vec<_> = c.day_events(today, &s.tags.book).collect();
+    let mut events: Vec<_> = c.todays(&s.tags.book).collect();
     if events.is_empty() {
         return list.child(label(L::NoEvents.get(), NAV, p.faint).px(10.).py(4.));
     }

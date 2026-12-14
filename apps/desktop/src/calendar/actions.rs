@@ -49,9 +49,7 @@ impl State {
                 }
             },
             move |s, event| {
-                s.calendar
-                    .events
-                    .retain(|(source, e)| *source != Some(account) || e.id != event.id);
+                s.calendar.forget(Some(account), &event.id);
                 s.calendar.events.push((Some(account), event.clone()));
                 s.calendar.detail = Some((Some(account), event));
                 s.calendar.editor = None;
@@ -64,9 +62,7 @@ impl State {
             account,
             move |engine| engine.delete_cloud_appointment(account, &target),
             move |s, ()| {
-                s.calendar
-                    .events
-                    .retain(|(source, e)| *source != Some(account) || e.id != id);
+                s.calendar.forget(Some(account), &id);
                 s.calendar.detail = None;
             },
         );

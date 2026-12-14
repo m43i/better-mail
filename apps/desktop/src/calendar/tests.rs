@@ -696,3 +696,107 @@ fn the_details_should_sum_up_how_many_guests_replied() {
         .unwrap();
     assert_eq!(organizer, "Organizer · Mira Novak · mira@example.org");
 }
+
+/// Keys of the sidebar's list of today's appointments.
+fn today_list(rt: &Runtime<State>) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter_map(|e| e.key.filter(|k| k.starts_with("sidebar-today-")))
+        .collect()
+}
+
+fn keeps_today_while_browsing(period: Period) {
+    let mut rt = runtime(1280., period);
+    let today = today_list(&rt);
+    assert!(!today.is_empty());
+    click(&mut rt, "next-month");
+    assert_ne!(rt.state.calendar.date, chrono::Local::now().date_naive());
+    assert_eq!(today_list(&rt), today);
+}
+
+#[test]
+fn today_s_appointments_should_stay_listed_while_tomorrow_is_shown() {
+    keeps_today_while_browsing(Period::Day);
+}
+
+#[test]
+fn today_s_appointments_should_stay_listed_while_next_week_is_shown() {
+    keeps_today_while_browsing(Period::Week);
+}
+
+#[test]
+fn coming_back_to_today_should_show_today_s_appointments_in_the_grid() {
+    let mut rt = runtime(1280., Period::Day);
+    let title = rt
+        .state
+        .calendar
+        .todays(&rt.state.tags.book)
+        .next()
+        .unwrap()
+        .1
+        .id
+        .clone();
+    click(&mut rt, "next-month");
+    click(&mut rt, "prev-month");
+    assert!(rt.state.calendar.events.iter().any(|(_, e)| e.id == title));
+}
+
+#[test]
+fn narrow_details_should_stack_the_summary_so_nothing_is_cut_short() {
+    use mail_core::calendar::Guest;
+    let mut rt = runtime(390., Period::Week);
+    let (source, mut event) = rt
+        .state
+        .calendar
+        .events
+        .iter()
+        .find(|(_, e)| e.title == "Coastal archive visit")
+        .cloned()
+        .unwrap();
+    event.scheduling.organizer = Some("studio.archive@example.org".into());
+    event.scheduling.guests = vec![
+        Guest::new("mira@example.org".into(), "Mira Novak".into(), "accepted"),
+        Guest::new("lee@example.org".into(), "Lee Chen".into(), "tentative"),
+        Guest::new("sam@example.org".into(), String::new(), "needsAction"),
+    ];
+    rt.update(move |s, _| s.calendar.detail = Some((source, event.clone())));
+    frame(&mut rt);
+    let rect = |key: &str| rt.presented(key).expect(key).0;
+    let [x, y, w, _] = rect("event-summary-when");
+    let [x2, y2, w2, _] = rect("event-summary-organizer");
+    let [x3, y3, w3, _] = rect("event-summary-guests");
+    let [_, _, full, _] = rect("event-summary");
+    assert!(x == x2 && x2 == x3, "columns should share their left edge");
+    assert!(y < y2 && y2 < y3, "columns should stack");
+    assert!(
+        w == full && w2 == full && w3 == full,
+        "each column should take the width"
+    );
+}
+
+#[test]
+fn narrow_details_should_put_the_join_button_under_the_meeting_link() {
+    let mut rt = runtime(390., Period::Week);
+    let detail = rt
+        .state
+        .calendar
+        .events
+        .iter()
+        .find(|(_, e)| e.meeting.is_some() || e.title == "Winter issue proofs")
+        .cloned()
+        .unwrap();
+    rt.update(move |s, _| s.calendar.detail = Some(detail.clone()));
+    frame(&mut rt);
+    let title = rt.presented("event-meeting").expect("meeting card").0;
+    let address = rt.presented("meeting-address").expect("address").0;
+    let join = rt.presented("join-meeting").expect("join").0;
+    assert!(
+        join[1] > address[1],
+        "the join button should follow the address"
+    );
+    assert_eq!(
+        join[2],
+        title[2] - 32.,
+        "the join button should span the card"
+    );
+}
