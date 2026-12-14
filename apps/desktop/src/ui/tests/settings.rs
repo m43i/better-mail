@@ -2,7 +2,7 @@ use super::*;
 use rune::{Key, KeyEvent};
 
 #[test]
-fn rail_settings_opens_at_ninety_percent_and_returns_to_each_context() {
+fn header_settings_opens_at_ninety_percent_and_returns_to_each_context() {
     for width in [375., 1180.] {
         let mut state = State::default();
         crate::scenes::mailbox(&mut state);
@@ -14,7 +14,7 @@ fn rail_settings_opens_at_ninety_percent_and_returns_to_each_context() {
         ] {
             press(&mut rt, key);
             let ([x, y, w, h], _) = rt.presented("open-settings").unwrap();
-            assert!(width - (x + w) <= 16. && 760. - (y + h) <= 16.);
+            assert!(x + w <= width && y + h <= 48.);
             press(&mut rt, "open-settings");
             let ([x, y, w, h], _) = rt.presented("settings-dialog").unwrap();
             for (actual, expected) in [

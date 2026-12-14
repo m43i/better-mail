@@ -1,5 +1,6 @@
 mod contact_cards;
 mod form_layout;
+mod header;
 mod reading_preferences;
 mod screening;
 mod screens;
@@ -203,8 +204,7 @@ fn compose_resizes_without_losing_the_draft() {
     let mut rt = runtime(s, 1180.);
     let geometry = |rt: &Runtime<State>| rt.presented("compose-window").unwrap().0;
     let normal = geometry(&rt);
-    let rail_left = rt.presented("context-rail").unwrap().0[0];
-    assert!((normal[0] + normal[2] + 16. - rail_left).abs() < 1.);
+    assert!((normal[0] + normal[2] + 16. - 1180.).abs() < 1.);
     assert!((normal[1] + normal[3] - 760.).abs() < 1.);
     press(&mut rt, "compose-minimize");
     assert_eq!(rt.state.draft_window.unwrap().size, ComposeSize::Minimized);
@@ -411,7 +411,7 @@ fn the_contacts_view_should_show_synced_contacts_and_keep_mail_suggestions_out_o
 }
 
 #[test]
-fn contacts_rail_opens_directory_and_an_existing_contact_can_be_edited() {
+fn the_contacts_tab_opens_the_directory_and_an_existing_contact_can_be_edited() {
     let mut s = State::default();
     crate::scenes::contacts(&mut s);
     s.screen = Screen::Mail;

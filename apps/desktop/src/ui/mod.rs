@@ -1,6 +1,7 @@
 mod accounts;
 mod appearance;
 mod folders;
+mod header;
 pub(crate) mod html_mail;
 mod mail_dialogs;
 mod settings;
@@ -22,7 +23,7 @@ mod threads;
 mod universal;
 use crate::state::{Screen, State};
 use components::*;
-use rune::{Cx, El, col, row};
+use rune::{Cx, El, col};
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     select::begin();
     s.appearance.language.activate();
@@ -67,21 +68,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         Screen::Organize => threads::organizer(s, p, bounds),
         Screen::Mail => mailbox::workspace(s, p, bounds[0]),
-        Screen::Reminders => row()
-            .w_full()
-            .h_full()
-            .child(crate::reminders::view(s, p, bounds[0]))
-            .child(mailbox::rail(s, p)),
-        Screen::Contacts => row()
-            .w_full()
-            .h_full()
-            .child(contacts::view(s, p, bounds[0]))
-            .child(mailbox::rail(s, p)),
-        Screen::Calendar => row()
-            .w_full()
-            .h_full()
-            .child(crate::calendar::view(s, p, bounds[0]))
-            .child(mailbox::rail(s, p)),
+        Screen::Reminders => crate::reminders::view(s, p, bounds[0]),
+        Screen::Contacts => contacts::view(s, p, bounds[0]),
+        Screen::Calendar => crate::calendar::view(s, p, bounds[0]),
         Screen::NewFolder(_) | Screen::Move => mail_dialogs::view(s, p, bounds),
     };
     let root = selection::drag_area(
@@ -129,8 +118,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         root
     };
-    let search = mail_search::controls(s, p);
-    let root = col().w_full().h_full().child(search).child(root);
+    let root = col()
+        .w_full()
+        .h_full()
+        .child(header::bar(s, p, bounds[0]))
+        .child(root);
     let root = context_menu::overlay(s, p, bounds, root);
     let root = if s.screen == Screen::Mail {
         tags::menu_overlay(s, p, selection::menu_overlay(s, p, root))

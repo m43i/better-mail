@@ -425,6 +425,9 @@ fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             _ => {}
         }
     }
+    if s.context_key(event) {
+        return true;
+    }
     if s.screen == Screen::Mail
         && s.message_menu.is_none()
         && s.tags.menu.is_none()

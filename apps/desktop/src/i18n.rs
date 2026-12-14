@@ -251,6 +251,9 @@ catalog! {
     SearchFailed: "Some saved results could not be loaded.","Einige gespeicherte Treffer konnten nicht geladen werden.","Certains résultats enregistrés n’ont pas pu être chargés.";
     SearchShortcut: "Ctrl+K","Strg+K","Ctrl+K";
     SearchShortcutMac: "⌘ K","⌘ K","⌘ K";
+    ShortcutModifier: "Ctrl+","Strg+","Ctrl+";
+    ShortcutModifierMac: "⌘ ","⌘ ","⌘ ";
+    ContextTabs: "Views","Ansichten","Vues";
     SearchContacts: "Search contacts","Kontakte suchen","Rechercher un contact";
     AddressBookConsent: "Reconnect to sync this address book.","Erneut verbinden, um dieses Adressbuch zu synchronisieren.","Reconnectez le compte pour synchroniser ce carnet d’adresses.";
     NoContacts: "No contacts yet","Noch keine Kontakte","Aucun contact pour le moment";

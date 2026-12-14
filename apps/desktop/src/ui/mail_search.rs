@@ -34,7 +34,9 @@ pub(crate) fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx)
     true
 }
 
-pub(super) fn controls(s: &State, p: Palette) -> El {
+/// The universal search field with its shortcut hint (when `hint`) and filters button. The
+/// header places it; results and filters float below it.
+pub(super) fn bar(s: &State, p: Palette, hint: bool) -> El {
     use super::select::LightDismiss;
     use crate::state::Screen;
     let title = L::SearchEverywhere.get();
@@ -84,8 +86,7 @@ pub(super) fn controls(s: &State, p: Palette) -> El {
     let mut bar = row()
         .key("mail-search-bar")
         .h(36.)
-        .w_full()
-        .max_w(690.)
+        .min_w(0.)
         .pl(10.)
         .pr(3.)
         .gap(8.)
@@ -114,7 +115,7 @@ pub(super) fn controls(s: &State, p: Palette) -> El {
                 }
             },
         ));
-    } else {
+    } else if hint {
         let hint = if cfg!(target_os = "macos") {
             L::SearchShortcutMac
         } else {
@@ -158,15 +159,7 @@ pub(super) fn controls(s: &State, p: Palette) -> El {
         super::select::float(super::universal::panel(s, session, p));
         bar = bar.light_dismiss(State::dismiss_search).label(title);
     }
-    row()
-        .key("universal-search")
-        .w_full()
-        .h(48.)
-        .px(12.)
-        .center()
-        .fill(p.rail)
-        .border_sides([0., 0., 1., 0.], p.rule)
-        .child(bar)
+    bar
 }
 fn date_overlay(s: &State, p: Palette) -> Option<El> {
     use crate::calendar::picker::PickerAction;
@@ -481,8 +474,7 @@ mod tests {
                 (iy - y - (h - ih) / 2.).abs() < 1.1 && iy - y >= 7.,
                 "search padding {y} {h} {iy} {ih}"
             );
-            let [rx, _, _, _] = rt.presented("context-rail").unwrap().0;
-            assert!(x + w <= width && rx < width);
+            assert!(x + w <= width);
             click(&mut rt, "toggle-mail-filters");
             assert!(rt.state.filters.open, "filter closed at {width}");
             click(&mut rt, "filter-unread");

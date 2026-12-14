@@ -214,5 +214,5 @@ pub(super) fn panel(s: &State, session: &Session, p: Palette) -> El {
         .hit()
         .child(scopes)
         .child(scroll(list).max_h(454.))
-        .anchored_fit("mail-search-bar", Side::Bottom, Align::Center, 6.)
+        .anchored_fit("mail-search-bar", Side::Bottom, Align::End, 6.)
 }

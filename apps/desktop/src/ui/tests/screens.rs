@@ -33,16 +33,16 @@ fn switching_between_mail_calendar_and_contacts_should_not_animate() {
     switches_at_once(
         &mut rt,
         "context-calendar",
-        &["calendar-view", "context-rail"],
+        &["calendar-view", "context-tabs"],
         &[],
     );
     switches_at_once(
         &mut rt,
         "context-contacts",
-        &["contacts-view", "context-rail"],
+        &["contacts-view", "context-tabs"],
         &[],
     );
-    switches_at_once(&mut rt, "context-mail", &["context-rail"], &[]);
+    switches_at_once(&mut rt, "context-mail", &["context-tabs"], &[]);
 }
 
 #[test]

@@ -35,12 +35,7 @@ pub fn compose(
     let maximized = window.size == ComposeSize::Maximized;
     let minimized = window.size == ComposeSize::Minimized;
     let margin = if width < 600. { 4. } else { 16. };
-    let rail = if width >= 540. + 56. + 2. * margin || minimized {
-        cx.layout_size("context-rail").map_or(56., |size| size[0])
-    } else {
-        0.
-    };
-    let available = width - rail - 2. * margin;
+    let available = width - 2. * margin;
     let dock_height = if !s.parked_drafts.is_empty() && !minimized {
         44.
     } else {
@@ -160,7 +155,7 @@ pub fn compose(
             .child(card)
     } else {
         card.absolute(
-            (width - rail - w - margin).max(0.),
+            (width - w - margin).max(0.),
             (height - h - dock_height).max(0.),
         )
     };
@@ -402,7 +397,7 @@ pub(super) fn dock(s: &State, p: Palette, [width, height]: [f32; 2]) -> Option<E
         return None;
     }
     let margin = if width < 600. { 4. } else { 16. };
-    let available = (width - 56. - 2. * margin).max(0.);
+    let available = (width - 2. * margin).max(0.);
     let reserved = if s
         .draft_window
         .is_some_and(|w| w.size == ComposeSize::Minimized)
@@ -442,10 +437,7 @@ pub(super) fn dock(s: &State, p: Palette, [width, height]: [f32; 2]) -> Option<E
     Some(
         col()
             .key("draft-dock")
-            .absolute(
-                width - 56. - margin - reserved - visible,
-                (height - 43.).max(0.),
-            )
+            .absolute(width - margin - reserved - visible, (height - 43.).max(0.))
             .size(visible, 43.)
             .scroll_x()
             .child(tabs),

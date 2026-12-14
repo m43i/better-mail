@@ -495,8 +495,7 @@ fn detail_modal(s: &State, p: Palette, source: Option<mail_core::Uuid>, event: &
 
 pub fn view(s: &State, p: Palette, width: f32) -> El {
     let c = &s.calendar;
-    // The context rail takes the window's right edge.
-    let main = (width - 56.).max(0.);
+    let main = width;
     let compact = main < 664.;
     let tight = main < 464.;
     let month = c.period == Period::Month;

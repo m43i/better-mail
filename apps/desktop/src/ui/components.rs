@@ -18,7 +18,8 @@ pub const FIGURE: TextStyle = TextStyle::new(12., 500.).features("'tnum' 1");
 pub const HEADER_H: f32 = 56.;
 #[derive(Clone, Copy)]
 pub struct Palette {
-    pub rail: Color,
+    /// The window header behind the context tabs and universal search.
+    pub header: Color,
     pub on_accent: Color,
     pub sidebar_text: Color,
     pub sidebar_muted: Color,
@@ -61,7 +62,7 @@ impl Palette {
             warning: c[Warning],
             danger: c[Danger],
             side: c[Sidebar],
-            rail: c[Rail],
+            header: c[Header],
             hover: c[Hover],
             selected: c[SidebarSelected],
             line: c[Divider],

@@ -63,63 +63,7 @@ pub fn workspace(s: &State, p: Palette, width: f32) -> El {
                 .child(notice(s, p)),
         );
     }
-    row().w_full().h_full().child(root).child(rail(s, p))
-}
-pub(super) fn rail(s: &State, p: Palette) -> El {
-    let p = p.sidebar();
-    let mut rail = col()
-        .key("context-rail")
-        .w(56.)
-        .h_full()
-        .pt((HEADER_H - 36.) / 2.)
-        .pb(10.)
-        .gap(6.)
-        .center_y()
-        .fill(p.rail)
-        .border_sides([0., 0., 0., 1.], p.rule);
-    for (key, name, glyph, destination) in [
-        ("context-mail", L::Mail, &MAIL, Screen::Mail),
-        ("context-calendar", L::Calendar, &CALENDAR, Screen::Calendar),
-        (
-            "context-reminders",
-            L::Reminders,
-            &REMINDERS,
-            Screen::Reminders,
-        ),
-        ("context-contacts", L::Contacts, &PEOPLE, Screen::Contacts),
-    ] {
-        let active = s.screen == destination
-            || (destination == Screen::Mail && s.screen == Screen::Organize);
-        let tile = row()
-            .size(36., 36.)
-            .radius(9.)
-            .center()
-            .fill(if active {
-                p.selected
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover(if active { p.selected } else { p.hover })
-            .press(p.line)
-            .child(icon(glyph, 19.).color(if active { p.accent } else { p.muted }))
-            .children(
-                (destination == Screen::Reminders && s.reminders.due_today()).then(|| {
-                    dot(p.accent, 6.)
-                        .key("reminders-due")
-                        .pin(None, Some(3.), Some(3.), None)
-                }),
-            );
-        rail = rail.child(
-            press(tile, key, name.get(), move |s| match destination {
-                Screen::Calendar => s.visit_calendar(s.calendar.date, s.calendar.period),
-                Screen::Reminders => s.visit_reminders(),
-                Screen::Contacts => s.visit_contacts(),
-                _ => s.screen = Screen::Mail,
-            })
-            .help(name.get()),
-        );
-    }
-    rail.child(el().grow(1.)).child(super::settings::gear(p))
+    root
 }
 /// Sidebar rows share one grid: 8pt pane inset, 10pt row inset, a 16pt icon column and a
 /// 10pt gutter, so every label in the sidebar starts at the same x.
