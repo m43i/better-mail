@@ -800,3 +800,31 @@ fn narrow_details_should_put_the_join_button_under_the_meeting_link() {
         "the join button should span the card"
     );
 }
+
+#[test]
+fn a_changed_reply_on_today_s_appointment_should_reach_its_open_details_from_another_week() {
+    use mail_core::calendar::Guest;
+    let mut rt = runtime(1280., Period::Week);
+    let (source, event) = rt
+        .state
+        .calendar
+        .todays(&rt.state.tags.book)
+        .last()
+        .cloned()
+        .unwrap();
+    click(&mut rt, "next-month");
+    rt.update({
+        let event = event.clone();
+        move |s, _| s.calendar.detail = Some((source, event.clone()))
+    });
+    frame(&mut rt);
+    let mut fresh = event.clone();
+    fresh.scheduling.guests = vec![Guest::new(
+        "lee@example.org".into(),
+        "Lee Chen".into(),
+        "declined",
+    )];
+    rt.state.calendar.replace_today(source, vec![fresh.clone()]);
+    let open = &rt.state.calendar.detail.as_ref().unwrap().1;
+    assert_eq!(open.scheduling.guests, fresh.scheduling.guests);
+}

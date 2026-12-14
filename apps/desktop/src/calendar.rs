@@ -117,6 +117,7 @@ impl Calendar {
     }
 
     fn replace_today(&mut self, account: Option<Uuid>, rows: Vec<Appointment>) {
+        self.refresh_detail(account, &rows);
         let today = today_range();
         self.today.retain(|(source, _)| *source != account);
         self.today.extend(
@@ -176,7 +177,8 @@ impl Calendar {
             .filter(move |(source, e)| on_day(e, today) && self.visible(tags, *source, e))
     }
 
-    fn replace_events(&mut self, account: Option<Uuid>, rows: Vec<Appointment>) {
+    /// Brings the open details up to date with freshly loaded rows, unless they are being edited.
+    fn refresh_detail(&mut self, account: Option<Uuid>, rows: &[Appointment]) {
         if self.editor.is_none()
             && let Some((source, detail)) = &mut self.detail
             && *source == account
@@ -184,6 +186,10 @@ impl Calendar {
         {
             *detail = fresh.clone();
         }
+    }
+
+    fn replace_events(&mut self, account: Option<Uuid>, rows: Vec<Appointment>) {
+        self.refresh_detail(account, &rows);
         self.events.retain(|(source, _)| *source != account);
         self.events.extend(rows.into_iter().map(|r| (account, r)));
         self.events.sort_by_cached_key(|(_, e)| match e.when {
