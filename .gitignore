@@ -3,3 +3,4 @@
 .turbo/
 .agent-tools/
 /dist/
+core.[0-9]*

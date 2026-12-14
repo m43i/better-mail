@@ -36,6 +36,9 @@ Scripts live in `package.json`; Turborepo maps Rust tasks to Cargo. Run `bun run
   look at the PNG. Scenes are listed in `apps/desktop/src/main.rs` (`mailbox`, `html-mail`,
   `settings`, …). `--tree` dumps the element tree.
 - Live network tests are `#[ignore]`d: `cargo test -p <crate> -- --ignored`.
+- Build cache: with `cargo-reapi` installed (Linux, macOS), Turbo's Cargo tasks restore library
+  compiles from one cache shared by every worktree. Run other Cargo commands as
+  `bun scripts/cargo.ts <args>` to use it too; `bun run cache:gc` trims it.
 
 ## Build general
 
