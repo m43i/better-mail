@@ -17,6 +17,20 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     frame(rt);
 }
 
+/// Scrolls the sidebar until `key` shows, for rows below today's appointments.
+fn reveal(rt: &mut Runtime<State>, key: &str) {
+    rt.set_wheel_glide(false);
+    for _ in 0..12 {
+        let ([x, y, w, h], _) = rt.presented("calendar-sidebar-scroll").expect("sidebar");
+        let Some((_, at)) = rt.find(key) else { return };
+        if at > y + 4. && at < y + h - 4. {
+            return;
+        }
+        rt.wheel(x + w / 2., y + h / 2., if at < y { 240. } else { -240. });
+        frame(rt);
+    }
+}
+
 fn runtime(width: f32, period: Period) -> Runtime<State> {
     let mut state = State::default();
     crate::scenes::calendar(&mut state);
@@ -68,6 +82,7 @@ fn hiding_a_synced_calendar_should_keep_other_calendars_from_the_same_account_vi
         views::event_color(&rt.state, Some(account), &travel, palette),
     );
     let key = format!("sidebar-collection-{account}-client-work");
+    reveal(&mut rt, &key);
     click(&mut rt, &key);
     assert!(
         !rt.state
@@ -87,7 +102,7 @@ fn the_week_grid_should_scroll_through_all_twenty_four_hours() {
     rt.update(|s, _| s.calendar.date = NaiveDate::from_ymd_opt(2001, 1, 3).unwrap());
     frame(&mut rt);
     let ([_, _, _, height], _) = rt.presented("calendar-grid").unwrap();
-    assert!(height >= 24. * 56.);
+    assert!(height >= 24. * super::timeline::HOUR);
     let viewport = rt.presented("calendar-time-scroll").unwrap().0;
     rt.set_wheel_glide(false);
     let (x, y) = (viewport[0] + 20., viewport[1] + 50.);
@@ -105,14 +120,14 @@ fn the_week_grid_should_scroll_through_all_twenty_four_hours() {
 fn zooming_the_week_should_keep_the_time_at_the_top_of_the_view() {
     let mut rt = runtime(1280., Period::Week);
     let scroll = "calendar-time-scroll";
-    rt.update(|_, tx| tx.scroll_to_instant(scroll, 0., super::timeline::TOP + 10. * 56.));
+    rt.update(|_, tx| tx.scroll_to_instant(scroll, 0., super::timeline::TOP + 10. * 72.));
     frame(&mut rt);
     click(&mut rt, "calendar-zoom-in");
     let (_, after) = rt.scroll_offset_f64(scroll).unwrap();
-    assert_eq!(after, f64::from(super::timeline::TOP) + 10. * 72.);
+    assert_eq!(after, f64::from(super::timeline::TOP) + 10. * 96.);
     click(&mut rt, "calendar-zoom-out");
     let (_, after) = rt.scroll_offset_f64(scroll).unwrap();
-    assert_eq!(after, f64::from(super::timeline::TOP) + 10. * 56.);
+    assert_eq!(after, f64::from(super::timeline::TOP) + 10. * 72.);
 }
 
 #[test]
@@ -220,6 +235,7 @@ fn a_new_tag_is_assigned_to_the_open_appointment_and_hiding_it_filters_the_week(
     assert!(rt.state.tags.picker.is_none());
     click(&mut rt, "back-calendar");
     assert!(rt.find(&key).is_some());
+    reveal(&mut rt, &format!("sidebar-tag-{}", tag.id));
     click(&mut rt, &format!("sidebar-tag-{}", tag.id));
     assert!(rt.state.calendar.preferences.hidden_tags.contains(&tag.id));
     assert!(
@@ -229,6 +245,7 @@ fn a_new_tag_is_assigned_to_the_open_appointment_and_hiding_it_filters_the_week(
     click(&mut rt, &format!("sidebar-tag-{}", tag.id));
     assert!(rt.find(&key).is_some());
     // Hiding a calendar from the sidebar takes its appointments away too.
+    reveal(&mut rt, &format!("sidebar-calendar-{}", source.unwrap()));
     click(&mut rt, &format!("sidebar-calendar-{}", source.unwrap()));
     assert!(
         rt.state
@@ -245,6 +262,7 @@ fn deleting_a_tag_from_the_sidebar_removes_it_everywhere_after_confirmation() {
     let mut rt = runtime(1280., Period::Week);
     let tag = rt.state.tags.book.tags()[0].clone();
     assert!(rt.state.tags.book.count(tag.id) > 0);
+    reveal(&mut rt, &format!("edit-tag-{}", tag.id));
     click(&mut rt, &format!("edit-tag-{}", tag.id));
     assert_eq!(rt.state.tags.editor.as_ref().unwrap().name.text, tag.name);
     click(&mut rt, "delete-tag");
@@ -545,4 +563,136 @@ fn a_map_that_failed_or_named_no_place_should_be_asked_for_again_after_a_while()
     assert!(opened(true, 120), "an old failure is tried again");
     assert!(!opened(false, 120), "no place holds for a while");
     assert!(opened(false, 2 * 60 * 60), "then the engine is asked again");
+}
+
+#[test]
+fn the_now_line_should_cross_the_whole_week_at_the_current_time() {
+    let mut rt = runtime(1280., Period::Week);
+    let before = Local::now();
+    frame(&mut rt);
+    let after = Local::now();
+    let ([grid_x, grid_y, grid_w, _], _) = rt.presented("calendar-grid").unwrap();
+    let ([x, y, w, h], _) = rt.presented("calendar-now").unwrap();
+    let at = |t: chrono::DateTime<Local>| {
+        use chrono::Timelike;
+        let minute = (t.hour() * 60 + t.minute()) as f32;
+        grid_y + super::timeline::TOP + minute * super::timeline::HOUR / 60.
+    };
+    let centre = y + h / 2.;
+    assert!(
+        (centre - at(before)).abs() < 1. || (centre - at(after)).abs() < 1.,
+        "the line sits at the current minute"
+    );
+    assert_eq!((x, w), (grid_x, grid_w), "the line spans every day");
+    let ([_, pill_y, _, pill_h], _) = rt.presented("calendar-now-time").unwrap();
+    assert!(
+        (pill_y + pill_h / 2. - centre).abs() < 1.,
+        "the time pill sits on the line"
+    );
+}
+
+#[test]
+fn the_now_line_should_stay_away_from_weeks_without_today() {
+    let mut rt = runtime(1280., Period::Week);
+    click(&mut rt, "next-month");
+    assert!(rt.presented("calendar-now").is_none());
+    assert!(rt.presented("calendar-now-time").is_none());
+}
+
+#[test]
+fn a_past_appointment_should_fade_toward_the_page() {
+    use mail_core::calendar::When;
+    let mut event = rt_event("Editorial stand-up");
+    let hour = chrono::Duration::hours(1);
+    let now = chrono::Utc::now();
+    event.when = When::Timed {
+        start: now - hour * 2,
+        end: now - hour,
+    };
+    assert!(views::is_past(&event));
+    event.when = When::Timed {
+        start: now + hour,
+        end: now + hour * 2,
+    };
+    assert!(!views::is_past(&event));
+    let p = crate::ui::components::Palette::from_colors(
+        &crate::themes::Appearance::default().colors(false, None, false),
+    );
+    let color = rune::oklch(0.63, 0.15, 255.);
+    let distance =
+        |a: rune::Color, b: rune::Color| (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs();
+    let (live, past) = (
+        views::card_inks(color, p, false),
+        views::card_inks(color, p, true),
+    );
+    assert!(distance(past.title, p.bg) < distance(live.title, p.bg));
+    assert!(distance(past.fill, p.bg) < distance(live.fill, p.bg));
+}
+
+fn rt_event(title: &str) -> mail_core::calendar::Appointment {
+    let mut state = State::default();
+    crate::scenes::calendar(&mut state);
+    state
+        .calendar
+        .events
+        .into_iter()
+        .find(|(_, e)| e.title == title)
+        .unwrap()
+        .1
+}
+
+#[test]
+fn the_details_should_open_as_a_dialog_that_closes_on_escape_and_from_its_corner() {
+    let mut rt = runtime(1280., Period::Week);
+    open_event(&mut rt, "Coastal archive visit");
+    assert!(rt.find("event-details").is_some());
+    assert!(rt.find("event-breadcrumb").is_some());
+    assert!(
+        rt.find("calendar-timeline").is_some(),
+        "the calendar stays behind it"
+    );
+    press_key(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.calendar.detail.is_none());
+    assert!(rt.find("event-details").is_none());
+    open_event(&mut rt, "Coastal archive visit");
+    click(&mut rt, "back-calendar");
+    assert!(rt.state.calendar.detail.is_none());
+}
+
+#[test]
+fn the_details_should_sum_up_how_many_guests_replied() {
+    use mail_core::calendar::Guest;
+    let mut rt = runtime(1280., Period::Week);
+    let (source, mut event) = rt
+        .state
+        .calendar
+        .events
+        .iter()
+        .find(|(_, e)| e.title == "Coastal archive visit")
+        .cloned()
+        .unwrap();
+    event.scheduling.organizer = Some("mira@example.org".into());
+    event.scheduling.guests = vec![
+        Guest::new("mira@example.org".into(), "Mira Novak".into(), "accepted"),
+        Guest::new("lee@example.org".into(), "Lee Chen".into(), "accepted"),
+        Guest::new("ana@example.org".into(), "Ana Ruiz".into(), "accepted"),
+        Guest::new("sam@example.org".into(), String::new(), "needsAction"),
+    ];
+    rt.update(move |s, _| s.calendar.detail = Some((source, event.clone())));
+    frame(&mut rt);
+    let summary = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("event-summary-guests"))
+        .and_then(|e| e.label.clone())
+        .unwrap();
+    assert_eq!(summary, "Guests · 4 people · 3 accepted · 1 pending");
+    assert!(rt.find("guest-sam@example.org").is_some());
+    let organizer = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("event-summary-organizer"))
+        .and_then(|e| e.label.clone())
+        .unwrap();
+    assert_eq!(organizer, "Organizer · Mira Novak · mira@example.org");
 }

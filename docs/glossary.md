@@ -17,7 +17,9 @@
 - **Tag** is a named color saved on this device that marks conversations and appointments. Provider labels, categories and calendars are separate and unchanged.
 - **Selection** is the set of message-list rows chosen together with Ctrl/Cmd-click, Shift-click, their check boxes or the keyboard. **Bulk actions** and dragging rows onto a pile, tag or account folder in the sidebar file the whole selection.
 - **Select** is a control that shows its current choice and opens its choices in a list floating below it. A **popover** is any such floating list or menu opened from a button; neither moves what is around it.
-- **Date navigator** is the month beside the calendar grid. It pages independently and selects the day the grid shows.
+- **Date navigator** is the month beside the calendar grid. It pages independently and selects the day the grid shows. **Today's appointments** is the list below it of today's appointments, the ones already over struck through.
+- An **appointment card** is an appointment drawn on the calendar: a pastel tint of its tag or calendar color with its title, its time and, when there is room, its meeting link and guests. Cards of appointments that are over fade.
+- The **now line** marks the current time across the day and week grid, with the time in a pill beside the hours.
 - **Meeting link** is the web address an appointment is joined at (Google Meet, Zoom, Teams, Jitsi, BigBlueButton, Discord and others). It comes from the provider's conference data or is recognised in the location or invitation notes, and shows as a join button.
 - **Place map** is the street map of the place an appointment's location names, found on OpenStreetMap. A location that names no place, such as a room or a meeting link, stays text.
 

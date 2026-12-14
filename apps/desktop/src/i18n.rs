@@ -136,7 +136,15 @@ catalog! {
     Accepted: "Accepted","Zugesagt","Accepté";
     Tentative: "Maybe","Vielleicht","Peut-être";
     Declined: "Declined","Abgesagt","Refusé";
-    AwaitingReply: "No reply","Ausstehend","Sans réponse";
+    AwaitingReply: "Pending","Ausstehend","En attente";
+    GuestPeople: "{count} people","{count} Personen","{count} personnes";
+    OneGuestPerson: "1 person","1 Person","1 personne";
+    GuestsAccepted: "{count} accepted","{count} zugesagt","{count} accepté(s)";
+    GuestsMaybe: "{count} maybe","{count} vielleicht","{count} peut-être";
+    GuestsDeclined: "{count} declined","{count} abgesagt","{count} refusé(s)";
+    GuestsPending: "{count} pending","{count} ausstehend","{count} en attente";
+    DateAndTime: "Date & time","Datum & Uhrzeit","Date et heure";
+    MeetingLink: "Meeting link","Meeting-Link","Lien de la réunion";
     OverlapsEvent: "Overlaps with {event}","Überschneidung mit {event}","Chevauchement avec {event}";
     EventAlert: "Alert","Erinnerung","Alerte";
     NoAlert: "No alert","Keine Erinnerung","Aucune alerte";
@@ -379,6 +387,7 @@ catalog! {
     Location: "Location","Ort","Lieu";
     AllDay: "All day","Ganztägig","Toute la journée";
     NoEvents: "No appointments","Keine Termine","Aucun rendez-vous";
+    TodaysAppointments: "Today’s appointments","Heutige Termine","Rendez-vous du jour";
     LocalCalendar: "On this device","Auf diesem Gerät","Sur cet appareil";
     Edit: "Edit","Bearbeiten","Modifier";
     Save: "Save","Speichern","Enregistrer";

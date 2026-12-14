@@ -4,16 +4,20 @@ use super::gesture::{Edge, Gesture, Phase, SHORTEST, SNAP, locked};
 use super::{
     Calendar, Period,
     views::{
-        EVENT_TIME, EVENT_TITLE, clock, event_color, event_fill, event_hint, event_key, title_of,
+        CardInks, EVENT_TIME, EVENT_TITLE, card_inks, clock, event_color, event_fill, event_hint,
+        event_key, is_past, title_of,
     },
 };
 use crate::i18n::calendar_locale;
 use crate::{
     i18n::Label as L,
     state::State,
-    ui::{components::*, tags::tinted_ink},
+    ui::{
+        components::*,
+        tags::{dark, tinted_ink},
+    },
 };
-use chrono::{Local, NaiveDate, Timelike};
+use chrono::{Datelike, Local, NaiveDate, Timelike};
 use mail_core::{
     Uuid,
     calendar::{Appointment, When},
@@ -21,18 +25,27 @@ use mail_core::{
 use mail_engine::tags::TagBook;
 use rune::{Cursor, Drag, El, TextStyle, Tx, col, el, row};
 
-const HOUR_HEIGHTS: [f32; 5] = [32., 44., 56., 72., 96.];
+/// Hour row heights per zoom step; the default gives an hour room for a title on two lines,
+/// its time and the guests below.
+const HOUR_HEIGHTS: [f32; 5] = [44., 56., 72., 96., 128.];
 pub(super) const DEFAULT_ZOOM: usize = 2;
 #[cfg(test)]
 pub(super) const HOUR: f32 = HOUR_HEIGHTS[DEFAULT_ZOOM];
 const SCROLLER: &str = "calendar-time-scroll";
-pub(super) const GUTTER: f32 = 58.;
+pub(super) const GUTTER: f32 = 64.;
 /// Space above the first hour line so its label is not clipped.
 pub(super) const TOP: f32 = 10.;
 const LANE: f32 = 26.;
 /// Room for the scroll bar beside the timed grid.
 pub(super) const SCROLLBAR: f32 = 10.;
-const HOUR_LABEL: TextStyle = TextStyle::new(11., 500.).features("'tnum' 1");
+const HOUR_LABEL: TextStyle = TextStyle::new(11.5, 500.).features("'tnum' 1");
+const NOW_LABEL: TextStyle = TextStyle::new(11., 650.).features("'tnum' 1");
+const DAY_HEAD: TextStyle = TextStyle::new(13., 500.).features("'tnum' 1");
+const DAY_HEAD_ON: TextStyle = TextStyle::new(13., 650.).features("'tnum' 1");
+/// Hour labels sit just under their line, inside the hour they start.
+const HOUR_LABEL_DROP: f32 = 5.;
+/// The current time's pill in the gutter.
+const NOW_PILL: [f32; 2] = [46., 20.];
 
 pub(super) struct Slot<'a> {
     pub source: Option<Uuid>,
@@ -200,7 +213,7 @@ impl Grid {
         (y - TOP) * 60. / self.hour
     }
     fn height(self, start: u32, end: u32) -> f32 {
-        ((end - start) as f32 * self.hour / 60.).max(20.) - 2.
+        ((end - start) as f32 * self.hour / 60.).max(20.) - 4.
     }
     /// Whole columns the pointer travelled, kept inside the visible days.
     fn days(self, dx: f32, column: usize) -> i64 {
@@ -212,47 +225,95 @@ impl Grid {
     }
 }
 
-/// The text inside a block: title, time and, when tall enough, the place.
+/// The text inside a card: its title on up to two lines, its time and, when tall enough, the
+/// place and a footer with the meeting and guests.
 fn block_body(
-    p: Palette,
-    color: rune::Color,
-    title: &str,
-    time: String,
-    location: &str,
-    width: f32,
-    height: f32,
+    inks: CardInks,
+    (title, time, location): (&str, String, &str),
+    footer: Option<El>,
+    [width, height]: [f32; 2],
 ) -> El {
-    let ink = tinted_ink(color, p);
-    let time_ink = color.mix(p.ink, 0.22);
     // Narrow overlapping lanes give the text every point they can.
     let body = col()
         .grow(1.)
         .min_w(0.)
-        .px(if width < 72. { 4. } else { 6. })
-        .py(3.)
-        .gap(1.);
-    if height < 36. || width < 44. {
+        .px(if width < 72. { 4. } else { 8. })
+        .py(if height < 40. { 3. } else { 6. })
+        .gap(2.);
+    if height < 40. || width < 44. {
         return body.center_y().child(
             row()
                 .w_full()
                 .gap(5.)
                 .center_y()
-                .child(label(title, EVENT_TITLE, ink).min_w(0.).shrink().truncate())
+                .child(
+                    label(title, EVENT_TITLE, inks.title)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate(),
+                )
                 .children((width >= 110.).then(|| {
-                    label(time.clone(), EVENT_TIME, time_ink)
+                    label(time.clone(), EVENT_TIME, inks.time)
                         .shrink()
                         .truncate()
                 })),
         );
     }
-    let lines = (((height - 8. - 15.) / 16.).floor() as usize).max(1);
+    let footer = footer.filter(|_| height >= 92. && width >= 84.);
+    let place_room = if footer.is_some() { 112. } else { 72. };
+    // Two lines for the title, or three in a narrow lane, as far as the card's height allows.
+    let room = (((height - 12. - 15.) / 16.).floor() as usize).max(1);
+    let lines = room.min(if width < 100. { 3 } else { 2 });
+    let title = label(title, EVENT_TITLE, inks.title).max_lines(lines);
+    // A lane too narrow for a whole word breaks it rather than clipping it.
+    let title = if width < 56. {
+        title.wrap_anywhere()
+    } else {
+        title.wrap()
+    };
     let mut body = body
-        .child(label(title, EVENT_TITLE, ink).wrap().max_lines(lines))
-        .child(label(time, EVENT_TIME, time_ink).truncate());
-    if height >= 76. && !location.is_empty() {
-        body = body.child(label(location, EVENT_TIME, p.muted).truncate());
+        .child(title)
+        .child(label(time, EVENT_TIME, inks.time).truncate());
+    if height >= place_room && !location.is_empty() {
+        body = body.child(label(location, EVENT_TIME, inks.time).truncate());
+    }
+    if let Some(footer) = footer {
+        body = body.child(el().grow(1.)).child(footer);
     }
     body
+}
+
+/// What a card's footer shows: a mark for its meeting link, then its guests' initials.
+pub(super) fn card_footer(p: Palette, e: &Appointment, inks: CardInks) -> Option<El> {
+    let link = e.meeting_link();
+    let guests: Vec<(&str, &str)> = e
+        .scheduling
+        .guests
+        .iter()
+        .map(|g| (g.name.as_str(), g.email.as_str()))
+        .collect();
+    if link.is_none() && guests.is_empty() {
+        return None;
+    }
+    let mut footer = row().key("card-footer").gap(5.).center_y().min_w(0.);
+    if let Some(link) = link {
+        footer = footer.child(
+            row()
+                .size(18., 18.)
+                .center()
+                .radius(5.)
+                .fill(inks.fill.mix(p.card, 0.6))
+                .child(rune::icon(&super::views::VIDEO, 12.).color(inks.time))
+                .help(super::views::service_name(link.service)),
+        );
+        if !guests.is_empty() {
+            footer = footer.child(dot(inks.time, 3.));
+        }
+    }
+    if !guests.is_empty() {
+        footer = footer.child(avatar_stack(p, &guests, 3, 18., inks.fill, inks.time));
+    }
+    Some(footer)
 }
 
 /// A grab strip along one edge of a block that changes the appointment's length.
@@ -311,22 +372,24 @@ fn block(
         hint = format!("{hint} · {}", reason.get());
     }
     let open = event.clone();
+    let inks = card_inks(color, p, is_past(&event));
     let mut block = press(
         row()
-            .radius(4.)
-            .clip_rounded(4.)
-            .fill(event_fill(color, p))
-            .hover(p.bg.mix(color, 0.26))
+            .radius(8.)
+            .clip_rounded(8.)
+            .fill(inks.fill)
+            .hover(inks.hover)
+            .border(1., inks.fill.mix(p.bg, 0.35))
             .opacity(if held { 0.35 } else { 1. })
-            .child(el().w(3.).h_full().fill(color))
             .child(block_body(
-                p,
-                color,
-                title_of(&event),
-                clock(&event),
-                &super::views::where_of(&event),
-                width,
-                height,
+                inks,
+                (
+                    title_of(&event),
+                    clock(&event),
+                    &super::views::where_of(&event),
+                ),
+                card_footer(p, &event, inks),
+                [width, height],
             )),
         key.clone(),
         &hint,
@@ -391,20 +454,18 @@ fn proposal(
     when: &When,
     [width, height]: [f32; 2],
 ) -> El {
+    let inks = card_inks(color, p, false);
     row()
-        .radius(5.)
-        .clip_rounded(5.)
-        .fill(p.bg.mix(color, 0.32))
+        .radius(8.)
+        .clip_rounded(8.)
+        .fill(p.bg.mix(color, 0.3))
         .border(1.5, color)
         .shadow(4., 14., rune::Color::BLACK.alpha(0.25))
         .child(block_body(
-            p,
-            color,
-            title,
-            clock_of(when),
-            "",
-            width,
-            height,
+            inks,
+            (title, clock_of(when), ""),
+            None,
+            [width, height],
         ))
         .inert()
 }
@@ -446,47 +507,58 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
         single,
     };
 
+    // The header and all-day rows share a quiet chrome tone so the hours read as the page.
+    let chrome = p.bg.mix(p.side, 0.6);
     let mut headers = row()
+        .key("calendar-day-headers")
         .w_full()
         .h(40.)
+        .fill(chrome)
         .border_sides([0., 0., 1., 0.], p.rule)
-        .child(
-            row()
-                .w(GUTTER)
-                .h_full()
-                .pr(10.)
-                .justify_end()
-                .items_end()
-                .pb(7.)
-                .child(label(zone_name(), CAPTION, p.faint).help(L::TimeNow.get())),
-        );
-    for (i, date) in days.iter().copied().enumerate() {
+        .child(el().w(GUTTER).h_full());
+    for date in days.iter().copied() {
         let is_today = date == today;
         let weekday = date
             .format_localized(if single { "%A" } else { "%a" }, calendar_locale())
             .to_string()
             .trim_end_matches('.')
-            .to_uppercase();
+            .to_owned();
         let full = date
             .format_localized("%A, %-d %B %Y", calendar_locale())
             .to_string();
-        let ink = if is_today { p.accent } else { p.ink };
+        let text = label(
+            format!("{weekday} {}", date.day()),
+            if is_today { DAY_HEAD_ON } else { DAY_HEAD },
+            if is_today {
+                tinted_ink(p.accent, p)
+            } else if date == c.date && !single {
+                p.ink
+            } else {
+                p.muted
+            },
+        )
+        .shrink()
+        .truncate();
         let cell = row()
             .w(day_width)
             .h_full()
-            .gap(5.)
             .center()
-            .border_sides([0., 0., 0., if i == 0 { 0. } else { 1. }], p.rule)
-            .child(
-                label(
-                    weekday,
-                    TextStyle::new(12., 600.).tracking(0.4),
-                    if is_today { p.accent } else { p.muted },
-                )
-                .shrink()
-                .truncate(),
-            )
-            .child(super::views::day_number(p, date, ink, 24.));
+            .px(4.)
+            .border_sides([0., 0., 0., 1.], p.rule)
+            .hover(p.hover)
+            .child(if is_today {
+                row()
+                    .key("calendar-today-head")
+                    .h(26.)
+                    .px(9.)
+                    .min_w(0.)
+                    .center()
+                    .radius(7.)
+                    .fill(p.bg.mix(p.accent, if dark(p) { 0.1 } else { 0.14 }))
+                    .child(text)
+            } else {
+                text
+            });
         headers = headers.child(
             press(cell, format!("day-{date}"), &full, move |s| {
                 s.visit_calendar(date, Period::Day)
@@ -497,7 +569,7 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
 
     let bars = bars(c, tags, &days);
     let lanes = bars.iter().map(|b| b.lane + 1).max().unwrap_or(0);
-    let lane_height = lanes.max(1) as f32 * LANE + 6.;
+    let lane_height = (lanes.max(1) as f32 * LANE + 6.).max(36.);
     let mut lane_area = el().w(total).h(lane_height);
     for i in 1..days.len() {
         lane_area = lane_area.child(
@@ -511,12 +583,8 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
             .px(8.)
             .gap(6.)
             .center_y()
-            .radius(5.)
+            .radius(6.)
             .fill(event_fill(color, p))
-            .border(
-                1.,
-                p.bg.mix(color, if crate::ui::tags::dark(p) { 0.22 } else { 0.3 }),
-            )
             .child(
                 label(title, EVENT_TITLE, tinted_ink(color, p))
                     .min_w(0.)
@@ -537,9 +605,13 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
         }
         let open = event.clone();
         let x = bar.first as f32 * day_width + 3.;
-        let y = 3. + bar.lane as f32 * LANE;
+        let y = (lane_height - lanes.max(1) as f32 * LANE) / 2. + 2. + bar.lane as f32 * LANE;
+        let inks = card_inks(color, p, is_past(&event));
         let mut chip = press(
-            bar_surface(color, title_of(&event)).opacity(if held { 0.35 } else { 1. }),
+            bar_surface(color, title_of(&event))
+                .fill(inks.fill)
+                .hover(inks.hover)
+                .opacity(if held { 0.35 } else { 1. }),
             event_key(source, &event, days[bar.first]),
             &hint,
             move |s: &mut State| s.calendar.detail = Some((source, open.clone())),
@@ -584,16 +656,25 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
         ));
     }
     let lane_area = lane_area.children(moving_bar);
+    // The corner names the time zone the hours are in; the lane beside it holds all-day
+    // appointments.
     let all_day = row()
         .key("all-day-lane")
+        .label(L::AllDay.get())
         .w_full()
+        .min_h(36.)
+        .fill(chrome)
         .border_sides([0., 0., 1., 0.], p.rule)
         .child(
-            label(L::AllDay.get(), CAPTION, p.faint)
+            row()
+                .key("calendar-zone")
                 .w(GUTTER)
+                .min_h(lane_height.max(36.))
                 .pr(10.)
-                .pt(8.)
-                .wrap(),
+                .justify_end()
+                .center_y()
+                .child(label(zone_name(), CAPTION, p.muted).truncate())
+                .help(format!("{} · {}", L::AllDay.get(), zone_name())),
         )
         .child(lane_area);
 
@@ -601,18 +682,19 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
     let now = Local::now();
     let minute = now.hour() * 60 + now.minute();
     let now_index = days.iter().position(|d| *d == today);
-    let now_shown = now_index.is_some();
-    let mut times = el().w(GUTTER).h(grid_height);
-    for hour in 0..=24 {
-        // The current time label replaces an hour label it would collide with.
-        if now_shown && (minute as i64 - hour as i64 * 60).abs() < 16 {
+    let now_y = now_index.map(|_| grid.y(minute));
+    let mut times = el().key("calendar-gutter").w(GUTTER).h(grid_height);
+    for hour in 0..24 {
+        let top = grid.y(hour * 60) + HOUR_LABEL_DROP;
+        // The current time's pill replaces an hour label it would cover.
+        if now_y.is_some_and(|y| y + NOW_PILL[1] / 2. > top && y - NOW_PILL[1] / 2. < top + 14.) {
             continue;
         }
         times = times.child(
-            label(format!("{hour:02}:00"), HOUR_LABEL, p.faint)
+            label(format!("{hour:02}:00"), HOUR_LABEL, p.muted)
                 .key(format!("calendar-hour-{hour}"))
-                .absolute(0., grid.y(hour * 60) - 7.)
-                .w(GUTTER - 10.)
+                .absolute(0., top)
+                .w(GUTTER - 12.)
                 .align(rune::Align::End),
         );
     }
@@ -629,7 +711,19 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
             let day = day_list.get(column).copied().unwrap_or(first_day);
             s.create_gesture(day, grid.minute(d.y), Phase::of(d));
         });
-    let quiet = p.bg.mix(p.rule, 0.7);
+    // Weekends sit on a faint wash so the working week reads first.
+    let weekend = p.bg.mix(p.ink, if dark(p) { 0.012 } else { 0.022 });
+    for (i, date) in days.iter().enumerate() {
+        if !single && date.weekday().num_days_from_monday() >= 5 {
+            columns = columns.child(
+                el().key(format!("calendar-weekend-{date}"))
+                    .absolute(i as f32 * day_width, 0.)
+                    .size(day_width, grid_height)
+                    .fill(weekend),
+            );
+        }
+    }
+    let quiet = p.bg.mix(p.rule, 0.75);
     for hour in 0..=24 {
         columns = columns.child(
             el().absolute(0., grid.y(hour * 60))
@@ -646,15 +740,15 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
     }
     for (i, (date, slots)) in days.iter().zip(&day_slots).enumerate() {
         for slot in slots {
-            let span = (day_width - 6.) / slot.lanes as f32;
+            let span = (day_width - 8.) / slot.lanes as f32;
             let top = grid.y(slot.start);
             let block_height = grid.height(slot.start, slot.end);
-            let block_width = (span - 2.).max(1.);
+            let block_width = (span - if slot.lanes > 1 { 3. } else { 0. }).max(1.);
             columns = columns.child(
                 block(s, p, slot, (i, *date), grid, [block_width, block_height])
                     .absolute(
-                        i as f32 * day_width + 3. + span * slot.lane as f32,
-                        top + 1.,
+                        i as f32 * day_width + 4. + span * slot.lane as f32,
+                        top + 2.,
                     )
                     .size(block_width, block_height),
             );
@@ -700,43 +794,56 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
             let Some((a, b, ..)) = span_on(&when, *date) else {
                 continue;
             };
-            let size = [day_width - 6., grid.height(a, b)];
+            let size = [day_width - 8., grid.height(a, b)];
             columns = columns.child(
                 proposal(p, color, &title, &when, size)
                     .key(format!("{key}-{date}"))
-                    .absolute(i as f32 * day_width + 3., grid.y(a) + 1.)
+                    .absolute(i as f32 * day_width + 4., grid.y(a) + 2.)
                     .size(size[0], size[1]),
             );
         }
     }
-    if let Some(index) = now_index.filter(|_| now_shown) {
-        let y = grid.y(minute);
-        let x = index as f32 * day_width;
-        columns = columns
-            .child(
-                el().absolute(0., y)
-                    .size(total, 1.)
-                    .fill(p.accent.alpha(0.35)),
-            )
-            .child(el().absolute(x, y - 0.5).size(day_width, 2.).fill(p.accent))
-            .child(
-                el().key("calendar-now")
-                    .label(L::TimeNow.get())
-                    .absolute(x - 4., y - 4.)
-                    .size(9., 9.)
-                    .radius(4.5)
-                    .fill(p.accent),
-            );
-        times = times.child(
-            row()
-                .absolute(4., y - 9.)
-                .w(GUTTER - 10.)
-                .h(18.)
-                .justify_end()
-                .center_y()
-                .fill(p.bg)
-                .child(label(now.format("%H:%M").to_string(), HOUR_LABEL, p.accent)),
+    // Now: a line across the whole week at the current time, its time in a pill in the gutter.
+    if let Some(y) = now_y {
+        let stroke = 1.5;
+        columns = columns.child(
+            el().key("calendar-now")
+                .label(L::TimeNow.get())
+                .absolute(0., y - stroke / 2.)
+                .size(total, stroke)
+                .fill(p.accent)
+                .inert(),
         );
+        if let Some(index) = now_index {
+            columns = columns.child(
+                el().absolute(index as f32 * day_width, y - 6.)
+                    .size(2., 12.)
+                    .radius(1.)
+                    .fill(p.accent)
+                    .inert(),
+            );
+        }
+        let [pill_w, pill_h] = NOW_PILL;
+        times = times
+            .child(
+                el().absolute(GUTTER - 6., y - stroke / 2.)
+                    .size(6., stroke)
+                    .fill(p.accent),
+            )
+            .child(
+                row()
+                    .key("calendar-now-time")
+                    .absolute(GUTTER - 6. - pill_w, y - pill_h / 2.)
+                    .size(pill_w, pill_h)
+                    .center()
+                    .radius(6.)
+                    .fill(p.accent)
+                    .child(label(
+                        now.format("%H:%M").to_string(),
+                        NOW_LABEL,
+                        p.on_accent,
+                    )),
+            );
     }
     let offset = c.time_offset.clone();
     let body = row()
@@ -754,7 +861,7 @@ pub(super) fn view(s: &State, p: Palette, width: f32) -> El {
             } else {
                 8.
             };
-            tx.scroll_to_instant(SCROLLER, 0., start * HOUR_HEIGHTS[s.calendar.zoom]);
+            tx.scroll_to_instant(SCROLLER, 0., TOP + start * HOUR_HEIGHTS[s.calendar.zoom]);
         })
         .child(times)
         .child(columns);
@@ -779,50 +886,61 @@ glyph!(ZOOM_IN, "M5 12h14 M12 5v14");
 
 pub(super) fn zoom_controls(s: &State, p: Palette) -> El {
     let zoom = s.calendar.zoom;
-    row().center_y().children(
-        [
-            (
-                "calendar-zoom-out",
-                L::CalendarZoomOut,
-                &ZOOM_OUT,
-                zoom.checked_sub(1),
-            ),
-            (
-                "calendar-zoom-in",
-                L::CalendarZoomIn,
-                &ZOOM_IN,
-                (zoom + 1 < HOUR_HEIGHTS.len()).then_some(zoom + 1),
-            ),
-        ]
-        .into_iter()
-        .map(|(key, name, glyph, next)| {
-            el().key(key)
-                .label(name.get())
-                .help(name.get())
-                .role("button")
-                .cursor(Cursor::Pointer)
-                .size(26., 28.)
-                .center()
-                .radius(6.)
-                .hover(p.hover)
-                .focusable(true)
-                .disabled(next.is_none())
-                .child(rune::icon(glyph, 15.).color(if next.is_some() { p.muted } else { p.faint }))
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if let Some(next) = next {
-                        let offset = s.calendar.time_offset.get();
-                        let scale = HOUR_HEIGHTS[next] / HOUR_HEIGHTS[s.calendar.zoom];
-                        let anchored = if offset > TOP {
-                            TOP + (offset - TOP) * scale
-                        } else {
-                            offset
-                        };
-                        s.calendar.zoom = next;
-                        tx.scroll_to_instant(SCROLLER, 0., anchored);
-                    }
-                })
-        }),
-    )
+    row()
+        .key("calendar-zoom")
+        .h(32.)
+        .center_y()
+        .radius(8.)
+        .border(1., p.line)
+        .fill(p.card)
+        .clip_rounded(8.)
+        .children(
+            [
+                (
+                    "calendar-zoom-out",
+                    L::CalendarZoomOut,
+                    &ZOOM_OUT,
+                    zoom.checked_sub(1),
+                ),
+                (
+                    "calendar-zoom-in",
+                    L::CalendarZoomIn,
+                    &ZOOM_IN,
+                    (zoom + 1 < HOUR_HEIGHTS.len()).then_some(zoom + 1),
+                ),
+            ]
+            .into_iter()
+            .map(|(key, name, glyph, next)| {
+                el().key(key)
+                    .label(name.get())
+                    .help(name.get())
+                    .role("button")
+                    .cursor(Cursor::Pointer)
+                    .size(30., 30.)
+                    .center()
+                    .hover(p.hover)
+                    .focusable(true)
+                    .disabled(next.is_none())
+                    .child(rune::icon(glyph, 15.).color(if next.is_some() {
+                        p.muted
+                    } else {
+                        p.faint
+                    }))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if let Some(next) = next {
+                            let offset = s.calendar.time_offset.get();
+                            let scale = HOUR_HEIGHTS[next] / HOUR_HEIGHTS[s.calendar.zoom];
+                            let anchored = if offset > TOP {
+                                TOP + (offset - TOP) * scale
+                            } else {
+                                offset
+                            };
+                            s.calendar.zoom = next;
+                            tx.scroll_to_instant(SCROLLER, 0., anchored);
+                        }
+                    })
+            }),
+        )
 }
 
 #[cfg(test)]
