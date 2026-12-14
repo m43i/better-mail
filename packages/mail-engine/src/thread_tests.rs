@@ -155,34 +155,43 @@ fn a_starred_copy_wins_over_a_read_inbox_copy_in_either_order() {
         assert!(kept.mail.starred, "inbox first: {inbox_first}");
     }
 }
-#[test]
-fn unstarring_one_copy_of_a_labelled_message_unstars_every_copy_so_it_leaves_focus() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut e = Engine::open_at(dir.path()).unwrap();
-    let account = account(&e, "labels@example.org").id;
-    let folders = serde_json::json!([{"id":"INBOX","name":"Inbox","inbox":true},{"id":"All","name":"All Mail","inbox":false}]);
+/// An account of `provider` whose cached folder list has an inbox and one other folder.
+fn two_folder_account(e: &Engine, provider: Provider, other: &str) -> Uuid {
+    let a = Account::new("copies@example.org", provider).unwrap();
+    e.db.execute(
+        "INSERT INTO accounts(id,email,profile) VALUES(?,?,?)",
+        params![
+            a.id.to_string(),
+            a.email,
+            serde_json::to_string(&a).unwrap()
+        ],
+    )
+    .unwrap();
+    let folders = serde_json::json!([{"id":"INBOX","name":"Inbox","inbox":true},{"id":other,"name":other,"inbox":false}]);
     e.db.execute(
         "INSERT INTO cache(account,kind,folder,resource,data) VALUES(?,'folders','','',?)",
-        params![account.to_string(), serde_json::to_vec(&folders).unwrap()],
+        params![a.id.to_string(), serde_json::to_vec(&folders).unwrap()],
     )
     .unwrap();
-    let starred = |id: &str| Summary {
+    a.id
+}
+#[test]
+fn unstarring_a_gmail_message_under_one_label_unstars_it_under_every_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = two_folder_account(&e, Provider::Gmail, "All");
+    // Gmail lists the same message, by its own ID, under each of its labels.
+    let starred = Summary {
         read: true,
         starred: true,
-        ..item(id, "labelled", None)
+        ..item("g1", "labelled", None)
     };
-    e.index_messages(account, "INBOX", &[starred("10")], false)
+    for folder in ["INBOX", "All"] {
+        e.index_messages(account, folder, std::slice::from_ref(&starred), false)
+            .unwrap();
+    }
+    e.remember_change(account, "INBOX", "g1", mail_core::Change::Star(false))
         .unwrap();
-    e.index_messages(account, "All", &[starred("20")], false)
-        .unwrap();
-    e.remember_change(
-        account,
-        "INBOX",
-        "10",
-        mail_core::Change::Star(false),
-        false,
-    )
-    .unwrap();
     let book = e.conversation_snapshot(&ConversationScope::All).unwrap();
     let members: Vec<_> = book
         .conversations()
@@ -194,6 +203,40 @@ fn unstarring_one_copy_of_a_labelled_message_unstars_every_copy_so_it_leaves_foc
         .conversation_snapshot(&ConversationScope::Mailbox(vec![]))
         .unwrap();
     assert_eq!(focus.conversations().count(), 0, "read and unstarred");
+}
+#[test]
+fn imap_copies_of_a_message_in_two_folders_keep_their_own_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let endpoint = mail_core::Endpoint {
+        host: "imap.example.org".into(),
+        port: 993,
+        starttls: false,
+        bridge_certificate: None,
+    };
+    let imap = Provider::Imap {
+        incoming: endpoint.clone(),
+        outgoing: endpoint,
+        username: "copies".into(),
+        smtp_username: "copies".into(),
+    };
+    let account = two_folder_account(&e, imap, "Archive");
+    // Each folder holds its own copy under its own UID, with the same Message-ID.
+    e.index_messages(account, "INBOX", &[item("7", "copied", None)], false)
+        .unwrap();
+    e.index_messages(account, "Archive", &[item("42", "copied", None)], false)
+        .unwrap();
+    e.remember_change(account, "Archive", "42", mail_core::Change::Read(true))
+        .unwrap();
+    let key = |folder: &str, id: &str| MessageKey {
+        account,
+        folder: folder.into(),
+        id: id.into(),
+    };
+    let inbox = e.indexed_summary(&key("INBOX", "7")).unwrap().unwrap();
+    let archive = e.indexed_summary(&key("Archive", "42")).unwrap().unwrap();
+    assert!(!inbox.read, "the server changed only the Archive copy");
+    assert!(archive.read);
 }
 #[test]
 fn unrelated_mail_can_join_a_private_conversation_and_split_again_after_a_restart() {

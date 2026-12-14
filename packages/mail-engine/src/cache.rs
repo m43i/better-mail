@@ -498,10 +498,8 @@ impl Engine {
         message: &str,
         change: Change<'_>,
     ) -> Result<()> {
-        let all_labels = matches!(change, Change::Permanent)
-            && matches!(self.account(id)?.provider, mail_core::Provider::Gmail);
         mailbox.change(folder, message, change)?;
-        self.remember_change(id, folder, message, change, all_labels)
+        self.remember_change(id, folder, message, change)
     }
 
     /// Keep cached pages, search results and the conversation index consistent with a change
@@ -512,8 +510,11 @@ impl Engine {
         folder: &str,
         message: &str,
         change: Change<'_>,
-        all_labels: bool,
     ) -> Result<()> {
+        // Gmail folders are labels on one message with one ID: its flags, and a permanent
+        // deletion, reach every label. Other providers keep a separate copy per folder.
+        let labels = matches!(self.account(id)?.provider, mail_core::Provider::Gmail);
+        let all_labels = labels && matches!(change, Change::Permanent);
         let account = id.to_string();
         let tx = self.db.transaction().map_err(service("Offline cache"))?;
         let mut stmt = tx
@@ -566,18 +567,10 @@ impl Engine {
                 } else {
                     "$.starred"
                 };
-                // Every copy of the message (Gmail indexes one per label, all with its
-                // Message-ID) takes the flag, so the snapshot keeps the same flags whichever
-                // copy it shows.
                 tx.execute(
                     "UPDATE thread_messages SET data=CAST(json_set(CAST(data AS TEXT),?1,json(?2)) AS BLOB)
-                     WHERE (account=?3 AND folder=?4 AND remote=?5) OR rowid IN (
-                        SELECT c.rowid FROM thread_messages o
-                        JOIN thread_messages c ON c.thread=o.thread AND c.account=o.account
-                        WHERE o.account=?3 AND o.folder=?4 AND o.remote=?5
-                        AND json_extract(CAST(o.data AS TEXT),'$.internet_id')!=''
-                        AND json_extract(CAST(c.data AS TEXT),'$.internet_id')=json_extract(CAST(o.data AS TEXT),'$.internet_id'))",
-                    params![field, if v { "true" } else { "false" }, account, folder, message],
+                     WHERE account=?3 AND (folder=?4 OR ?6) AND remote=?5",
+                    params![field, if v { "true" } else { "false" }, account, folder, message, labels],
                 )
                 .map_err(service("Conversation message"))?;
             }

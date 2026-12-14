@@ -396,6 +396,8 @@ impl State {
     /// extends what is already shown.
     pub fn toggle_row(&mut self, key: &MessageKey) {
         self.selection.revision = self.selection.revision.wrapping_add(1);
+        // The selection summary replaces the reader, so Power through ends.
+        self.stop_triage();
         if self.selection.is_empty()
             && let Some(open) = self.open_row().filter(|open| open != key)
         {
@@ -415,6 +417,7 @@ impl State {
             .collect()
     }
     fn select_range(&mut self, from: &MessageKey, to: &MessageKey, add: bool) {
+        self.stop_triage();
         let keys: Vec<_> = self.selectable_keys();
         let (Some(a), Some(b)) = (
             keys.iter().position(|k| k == from),
@@ -458,6 +461,7 @@ impl State {
         if !self.rows_selectable() {
             return;
         }
+        self.stop_triage();
         self.selection.keys = self.selectable_keys();
         self.selection.anchor = self.selection.keys.first().cloned();
         self.selection.lead = self.selection.keys.last().cloned();
@@ -1012,7 +1016,8 @@ impl State {
         let drafting = self
             .draft_window
             .is_some_and(|w| w.size != crate::state::ComposeSize::Minimized);
-        if self.triage.is_some() || drafting || self.busy.is_some() || !self.rows_selectable() {
+        // Choosing rows ends Power through (see `toggle_row`), so its keys work during it.
+        if drafting || self.busy.is_some() || !self.rows_selectable() {
             return false;
         }
         match event.key {

@@ -262,3 +262,49 @@ fn a_failed_read_during_power_through_marks_and_files_nothing() {
     assert_eq!(s.shown_pile(thread), Pile::Inbox, "nothing was filed");
     assert_eq!(s.triage.as_ref().map(|t| t.position), Some(0));
 }
+
+#[test]
+fn choosing_a_row_during_power_through_ends_it_so_its_keys_mark_nothing_read() {
+    let (mut s, a, _) = focus();
+    s.start_triage();
+    open(&mut s, &key(a, "Inbox", "1"));
+    let primary = rune::Mods {
+        cmd: true,
+        ctrl: true,
+        ..Default::default()
+    };
+    s.click_row(&key(a, "Inbox", "2"), primary);
+    assert!(s.triage.is_none());
+    s.triage_key(&rune::KeyEvent {
+        key: rune::Key::Text("j".into()),
+        mods: rune::Mods::default(),
+    });
+    assert_eq!(s.focus_unread(), 2, "nothing was marked read");
+}
+
+#[test]
+fn power_through_changes_nothing_while_a_selection_summary_replaces_the_reader() {
+    let (mut s, a, _) = focus();
+    // However a session and a selection come to coexist, the summary hides the reader.
+    s.toggle_row(&key(a, "Inbox", "2"));
+    s.triage = Some(crate::triage::Triage::new(s.power_through_queue()));
+    open(&mut s, &key(a, "Inbox", "1"));
+    s.triage(crate::triage::Step::Next);
+    assert_eq!(s.focus_unread(), 2, "nothing was marked read");
+}
+
+#[test]
+fn ctrl_or_cmd_a_during_power_through_ends_it_and_chooses_every_row() {
+    let (mut s, _, _) = focus();
+    s.start_triage();
+    assert!(s.selection_key(&rune::KeyEvent {
+        key: rune::Key::Command('a'),
+        mods: rune::Mods {
+            cmd: true,
+            ctrl: true,
+            ..Default::default()
+        },
+    }));
+    assert!(s.triage.is_none());
+    assert_eq!(s.selected_rows().len(), s.list_rows().len());
+}

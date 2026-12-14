@@ -171,12 +171,13 @@ impl State {
             return;
         };
         // The message the reader shows (loaded, or still opening), if it is the current one.
+        // A selection summary takes the reader's place.
         let shown = self
             .selected
             .as_ref()
             .map(|(mail, _)| mail)
             .or(self.reader.opening.as_ref())
-            .filter(|_| self.selected_key.as_ref() == Some(&key));
+            .filter(|_| self.selected_key.as_ref() == Some(&key) && !self.selecting());
         let open = shown.map(|mail| mail.read);
         let read = match step {
             Step::Next if open != Some(true) => Some(true),
