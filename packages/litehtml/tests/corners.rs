@@ -144,3 +144,18 @@ fn a_thick_top_with_thin_sides_should_paint_the_top_to_its_inner_edge() {
     assert!(is_blue(&canvas, 0, 20));
     assert!(is_blue(&canvas, 102, 20));
 }
+
+#[test]
+fn a_thick_side_should_keep_its_whole_band_against_a_visible_opposite_side() {
+    // 32px tall: the 20px top and the bottom's 16px corners would overlap, but only the
+    // corners may give way; the top band stays red to its inner edge.
+    let canvas = render(
+        "<div style='width:100px;height:10px;border:2px solid #0000ff;border-top:20px solid #ff0000;border-radius:16px'></div>",
+    );
+    assert_eq!(pixel(&canvas, 52, 18), [255, 0, 0]);
+    assert_eq!(pixel(&canvas, 52, 19), [255, 0, 0]);
+    assert_eq!(pixel(&canvas, 52, 24), WHITE);
+    assert!(is_blue(&canvas, 52, 31));
+    assert!(is_blue(&canvas, 1, 21));
+    assert!(is_blue(&canvas, 102, 21));
+}
