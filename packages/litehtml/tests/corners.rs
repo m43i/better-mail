@@ -73,3 +73,50 @@ fn overlapping_corner_radii_should_shrink_together() {
     assert_eq!(pixel(&canvas, 2, 10), WHITE);
     assert_eq!(pixel(&canvas, 50, 16), FILL);
 }
+
+/// Whether the centre of CSS pixel (`x`, `y`) is mostly border blue.
+fn is_blue(canvas: &PixbufContainer, x: u32, y: u32) -> bool {
+    let [r, g, b] = pixel(canvas, x, y);
+    b > 200 && r < 80 && g < 80
+}
+
+#[test]
+fn a_transparent_side_of_a_rounded_border_should_stay_unpainted() {
+    let canvas = render(
+        "<div style='width:100px;height:40px;border:4px solid #0000ff;border-bottom-color:transparent;border-radius:12px'></div>",
+    );
+    assert_eq!(pixel(&canvas, 54, 46), WHITE);
+    assert!(is_blue(&canvas, 54, 1));
+    assert!(is_blue(&canvas, 1, 24));
+}
+
+#[test]
+fn a_missing_side_of_a_dashed_rounded_border_should_draw_no_dashes() {
+    // Without a bottom border the box ends at y = 44.
+    let canvas = render(
+        "<div style='width:100px;height:40px;border:4px dashed #0000ff;border-bottom:none;border-radius:12px'></div>",
+    );
+    assert!((20..88).all(|x| !is_blue(&canvas, x, 43) && !is_blue(&canvas, x, 42)));
+    assert!((20..88).any(|x| is_blue(&canvas, x, 1)));
+}
+
+#[test]
+fn a_single_dashed_side_should_draw_dashes_only_along_that_side() {
+    let canvas = render(
+        "<div style='width:100px;height:40px;border-top:4px dashed #0000ff;border-radius:12px'></div>",
+    );
+    assert!((20..88).any(|x| is_blue(&canvas, x, 1)));
+    assert!((16..40).all(|y| !is_blue(&canvas, 0, y) && !is_blue(&canvas, 99, y)));
+    assert!((20..88).all(|x| !is_blue(&canvas, x, 43)));
+}
+
+#[test]
+fn each_dashed_side_should_be_stroked_at_its_own_width() {
+    // Top and bottom are 2px wide; the 8px sides reach their outer edges, with a dash
+    // centred on the middle of each (y = 22 in a 44px tall border box).
+    let canvas = render(
+        "<div style='width:100px;height:40px;border-style:dashed;border-color:#0000ff;border-width:2px 8px;border-radius:12px'></div>",
+    );
+    assert!(is_blue(&canvas, 1, 22));
+    assert!(is_blue(&canvas, 114, 22));
+}
