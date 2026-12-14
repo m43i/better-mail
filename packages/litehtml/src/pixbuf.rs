@@ -1720,11 +1720,12 @@ fn draw_rounded_borders(
         paint_side(pixmap, 0, clip);
         return;
     }
-    // Otherwise each visible side paints the part of the ring between the lines that join its
-    // outer corners to the matching padding-edge corners, as deep as its band and corners reach
-    // into the box (shared in proportion with a visible opposite side that reaches as far). A dashed
-    // or dotted side is stroked at its own width and kept inside the ring, so its stroke stops
-    // where a missing or thinner neighbour begins.
+    // Otherwise each visible side paints its own part of the ring: the quad between its outer
+    // corners and, at each end, where the line from the outer corner through the padding-edge
+    // corner meets the chord of that corner's inner curve (as browsers split border sides).
+    // Neighbours share that line exactly, and a side's whole band lies inside its quad. A
+    // dashed or dotted side is stroked at its own width and kept inside the ring, so its
+    // stroke stops where a missing or thinner neighbour begins.
     let ring_mask = sides
         .iter()
         .any(|border| {
@@ -1736,48 +1737,60 @@ fn draw_rounded_borders(
             Some(mask)
         })
         .flatten();
+    let (iw, ih) = ((w - left - right).max(0.0), (h - top - bottom).max(0.0));
+    let inner_radii = fit_radii(&inset_radii(&outer, widths), iw, ih);
+    // Per corner (top left, top right, bottom right, bottom left): outer point, padding-edge
+    // point, the inner curve's radii and the direction into the box.
     let corners = [
-        (x, y, left, top),
-        (x + w, y, -right, top),
-        (x + w, y + h, -right, -bottom),
-        (x, y + h, left, -bottom),
+        (
+            (x, y),
+            (x + left, y + top),
+            (inner_radii.top_left_x, inner_radii.top_left_y),
+            (1.0, 1.0),
+        ),
+        (
+            (x + w, y),
+            (x + left + iw, y + top),
+            (inner_radii.top_right_x, inner_radii.top_right_y),
+            (-1.0, 1.0),
+        ),
+        (
+            (x + w, y + h),
+            (x + left + iw, y + top + ih),
+            (inner_radii.bottom_right_x, inner_radii.bottom_right_y),
+            (-1.0, -1.0),
+        ),
+        (
+            (x, y + h),
+            (x + left, y + top + ih),
+            (inner_radii.bottom_left_x, inner_radii.bottom_left_y),
+            (1.0, -1.0),
+        ),
     ];
-    // How far each side's band and its corners reach into the box: top, right, bottom, left.
-    let reach = [
-        top.max(outer.top_left_y).max(outer.top_right_y),
-        right.max(outer.top_right_x).max(outer.bottom_right_x),
-        bottom.max(outer.bottom_left_y).max(outer.bottom_right_y),
-        left.max(outer.top_left_x).max(outer.bottom_left_x),
-    ];
-    let depth = |index: usize| {
-        let extent = if index.is_multiple_of(2) { h } else { w };
-        let (own, opposite) = (reach[index], reach[(index + 2) % 4]);
-        if visible(sides[(index + 2) % 4]) && own + opposite > extent {
-            extent * own / (own + opposite)
+    let splits = corners.map(|(outer, inner, (rx, ry), (sx, sy))| {
+        if rx > 0.0 && ry > 0.0 {
+            corner_split(
+                outer,
+                inner,
+                (inner.0 + sx * rx, inner.1),
+                (inner.0, inner.1 + sy * ry),
+            )
         } else {
-            own
+            inner
         }
-    };
-    let box_polygon = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+    });
     for (index, border) in sides.iter().enumerate() {
         if !visible(border) {
             continue;
         }
-        // The side lies clockwise after corner `index` and before corner `index + 1`.
-        let (ax, ay, adx, ady) = corners[index];
-        let (bx, by, bdx, bdy) = corners[(index + 1) % 4];
-        // Clockwise of the ray from the side's first corner, counter-clockwise of the next.
-        let mut region = clip_polygon(box_polygon.clone(), |(px, py)| {
-            ady * (px - ax) - adx * (py - ay)
-        });
-        region = clip_polygon(region, |(px, py)| bdx * (py - by) - bdy * (px - bx));
-        let depth = depth(index);
-        region = clip_polygon(region, |(px, py)| match index {
-            0 => y + depth - py,
-            1 => px - (x + w - depth),
-            2 => py - (y + h - depth),
-            _ => x + depth - px,
-        });
+        // The side runs clockwise from corner `index` to corner `index + 1`.
+        let next = (index + 1) % 4;
+        let region = [
+            corners[index].0,
+            corners[next].0,
+            splits[next],
+            splits[index],
+        ];
         let Some(mut mask) = tiny_skia::Mask::new(pixmap.width(), pixmap.height()) else {
             continue;
         };
@@ -1837,24 +1850,23 @@ fn side_centres(w: f32, h: f32, r: &BorderRadiuses) -> [f32; 4] {
     centres
 }
 
-/// Keep the part of a convex polygon where `side` is zero or positive (Sutherland–Hodgman).
-fn clip_polygon(points: Vec<(f32, f32)>, side: impl Fn((f32, f32)) -> f32) -> Vec<(f32, f32)> {
-    let mut kept = Vec::with_capacity(points.len() + 1);
-    for (i, &current) in points.iter().enumerate() {
-        let previous = points[(i + points.len() - 1) % points.len()];
-        let (d_current, d_previous) = (side(current), side(previous));
-        if d_current * d_previous < 0.0 {
-            let t = d_previous / (d_previous - d_current);
-            kept.push((
-                previous.0 + (current.0 - previous.0) * t,
-                previous.1 + (current.1 - previous.1) * t,
-            ));
-        }
-        if d_current >= 0.0 {
-            kept.push(current);
-        }
+/// Where the line from a box's `outer` corner through its padding-edge corner `inner` meets the
+/// chord from `start` to `end` across that corner's inner curve, or `inner` when they are
+/// parallel.
+fn corner_split(
+    outer: (f32, f32),
+    inner: (f32, f32),
+    start: (f32, f32),
+    end: (f32, f32),
+) -> (f32, f32) {
+    let (dx, dy) = (inner.0 - outer.0, inner.1 - outer.1);
+    let (ex, ey) = (end.0 - start.0, end.1 - start.1);
+    let det = dx * ey - dy * ex;
+    if det.abs() < 1e-6 {
+        return inner;
     }
-    kept
+    let s = ((start.0 - outer.0) * ey - (start.1 - outer.1) * ex) / det;
+    (outer.0 + dx * s, outer.1 + dy * s)
 }
 
 /// Draw a single border side (top, bottom, left, or right).
@@ -2082,9 +2094,9 @@ mod tests {
     }
 
     #[test]
-    fn clipping_a_square_by_a_diagonal_should_keep_one_triangle() {
-        let square = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
-        let kept = clip_polygon(square, |(x, y)| x - y);
-        assert_eq!(kept, vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+    fn a_corner_should_split_where_its_diagonal_meets_the_inner_chord() {
+        // Equal 4px borders, inner radius 8: the chord runs from (12, 4) to (4, 12).
+        let split = corner_split((0.0, 0.0), (4.0, 4.0), (12.0, 4.0), (4.0, 12.0));
+        assert_eq!(split, (8.0, 8.0));
     }
 }
