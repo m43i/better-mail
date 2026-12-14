@@ -69,6 +69,7 @@ fn main() {
                 s.more_mail_actions = true;
             }),
             ("html-mail", scenes::html_mail),
+            ("rounded-mail", scenes::rounded_mail),
             ("themed-mail", scenes::themed_mail),
             ("mailbox-syncing", scenes::syncing),
             ("mailbox-catch-up", |s| {

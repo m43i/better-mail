@@ -135,33 +135,35 @@ namespace litehtml
 			if (bottom_left_x < 0) bottom_left_x = 0;
 			if (bottom_left_y < 0) bottom_left_y = 0;
 		}
+		// Better Mail: when the radii on any side add up to more than that side, CSS
+		// (Backgrounds 3, "Overlapping Curves") shrinks every radius by the same factor, so
+		// a pill keeps round ends and mixed corners keep their proportions.
 		void fix_values(pixel_t width, pixel_t height)
 		{
 			fix_values();
-			pixel_t half_width = width / 2;
-			pixel_t half_height = height / 2;
-			auto fix_one = [&](pixel_t& radii_x, pixel_t& radii_y)
+			pixel_t factor = 1;
+			auto fit = [&](pixel_t side, pixel_t first, pixel_t second)
 				{
-					pixel_t factor = std::min(half_width / radii_x, half_height / radii_y);
-					radii_x *= factor;
-					radii_y *= factor;
+					pixel_t sum = first + second;
+					if(sum > side && sum > 0)
+					{
+						factor = std::min(factor, std::max(side, (pixel_t) 0) / sum);
+					}
 				};
-
-			if(top_left_x > half_width || top_left_y > half_height)
+			fit(width, top_left_x, top_right_x);
+			fit(width, bottom_left_x, bottom_right_x);
+			fit(height, top_left_y, bottom_left_y);
+			fit(height, top_right_y, bottom_right_y);
+			if(factor < 1)
 			{
-				fix_one(top_left_x, top_left_y);
-			}
-			if(top_right_x > half_width || top_right_y > half_height)
-			{
-				fix_one(top_right_x, top_right_y);
-			}
-			if(bottom_right_x > half_width || bottom_right_y > half_height)
-			{
-				fix_one(bottom_right_x, bottom_right_y);
-			}
-			if(bottom_left_x > half_width || bottom_left_y > half_height)
-			{
-				fix_one(bottom_left_x, bottom_left_y);
+				top_left_x *= factor;
+				top_left_y *= factor;
+				top_right_x *= factor;
+				top_right_y *= factor;
+				bottom_right_x *= factor;
+				bottom_right_y *= factor;
+				bottom_left_x *= factor;
+				bottom_left_y *= factor;
 			}
 		}
 	};

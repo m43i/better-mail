@@ -248,6 +248,35 @@ pub fn html_mail(s: &mut State) {
     s.reader.document = crate::ui::html_mail::Document::parse(template, &mut s.reader_images);
 }
 
+/// Rounded call-to-action buttons, cards and images as newsletters write them.
+pub const ROUNDED_LETTER: &str = r##"<html><body bgcolor="#f1f3f4" style="margin:0;font-family:Arial,sans-serif;color:#202124">
+<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding:20px">
+<table cellpadding="0" cellspacing="0" border="0"><tr><td align="center" bgcolor="#1a73e8" style="border-radius:6px"><a href="https://example.org/confirm" style="display:inline-block;padding:12px 24px;background:#1a73e8;color:#ffffff;border-radius:6px;text-decoration:none;font-weight:bold">Confirm address</a></td></tr></table>
+<p><a href="https://example.org/outline" style="display:inline-block;padding:10px 20px;border:2px solid #1a73e8;border-radius:8px;color:#1a73e8;text-decoration:none">Outlined</a>
+<a href="https://example.org/filled" style="display:inline-block;padding:10px 20px;background:#e8f0fe;border:1px solid #1a73e8;border-radius:8px;color:#1a73e8;text-decoration:none">Filled with border</a></p>
+<p><a href="https://example.org/pill" style="display:inline-block;padding:10px 28px;background:#0b8043;color:#ffffff;border-radius:999px;text-decoration:none">Pill</a>
+<a href="https://example.org/ellipse" style="display:inline-block;padding:10px 28px;background:#a142f4;color:#ffffff;border-radius:50%;text-decoration:none">Half</a>
+<a href="https://example.org/inline" style="padding:6px 12px;background:#d93025;color:#ffffff;border-radius:6px;text-decoration:none">Inline link</a></p>
+<div style="background:#ffffff;border:1px solid #dadce0;border-radius:12px;padding:16px;margin:12px 0">A card with a border.</div>
+<p><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAMAAADXqc3KAAAASFBMVEX0tADzrwLyqgXxpQfwoQrvnAztlw7skhHrjRPqiBbpgxjofhrneh3mdR/lcCHkayTjZibiYSngXCvfVy3eUzDdTjLcSTXbRDe4Q+jOAAAAQElEQVQoz3XBhwGAIADAsIqAAyci/v+pFzQBMwiCYBREQRJkwSSYBYtgFRTBJtgFh+AUXIJbUAWPoAleQRd84gfOpRnhSFu5EwAAAABJRU5ErkJggg==" width="64" height="64" alt="Avatar" style="border-radius:50%">
+<span style="display:inline-block;width:96px;height:48px;background:#e8710a;border-radius:24px 0 24px 0"></span>
+<span style="display:inline-block;width:96px;height:48px;background:#188038;border:4px solid #0d652d;border-radius:30px 6px"></span></p>
+<table cellpadding="0" cellspacing="0" border="0"><tr><td style="border:1px solid #1a73e8;border-radius:4px;background:#e8f0fe;padding:8px 16px"><a href="https://example.org/cell" style="color:#1a73e8;text-decoration:none">Cell with a border</a></td></tr></table>
+<p><a href="https://example.org/raised" style="display:inline-block;padding:10px 20px;background:#f9ab00;border:1px solid #f9ab00;border-bottom:4px solid #b06000;border-radius:10px;color:#202124;text-decoration:none">Raised</a>
+<span style="display:inline-block;padding:10px 20px;background:#fef7e0;border:2px dashed #e37400;border-radius:12px">SAVE20</span></p>
+</td></tr></table></body></html>"##;
+
+/// A designed letter made of rounded buttons, cards and images.
+pub fn rounded_mail(s: &mut State) {
+    mailbox(s);
+    let Some((_, letter)) = &mut s.selected else {
+        return;
+    };
+    letter.html = Some(ROUNDED_LETTER.to_string());
+    letter.themed_html_version = 0;
+    s.reader.document = crate::ui::html_mail::Document::parse(ROUNDED_LETTER, &mut s.reader_images);
+}
+
 pub fn maximized(s: &mut State) {
     compose(s);
     s.size_composer(crate::state::ComposeSize::Maximized);
