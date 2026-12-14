@@ -56,7 +56,13 @@ fn screener_offers_every_destination_and_keeps_screened_out_mail_reviewable() {
     assert_eq!(rt.state.pile, Pile::Screener);
 
     assert!(rt.find("screen-feed").is_none() && rt.find("screen-paper").is_none());
-    assert_eq!(rt.state.unread_inbox().len(), 2);
+    assert_eq!(
+        rt.state
+            .inbox_messages(false)
+            .filter(|(_, m, ..)| !m.read)
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -120,8 +126,8 @@ fn power_through_new_visits_unread_inbox_mail_in_list_order() {
     press(&mut rt, "power-through");
     let triage = rt.state.triage.as_ref().expect("started");
     assert_eq!(triage.queue.len(), 1);
-    assert_eq!(triage.queue[0].0.account, first);
-    assert_eq!(triage.queue[0].0.id, "1");
+    assert_eq!(triage.queue[0].account, first);
+    assert_eq!(triage.queue[0].id, "1");
     assert!(rt.find("triage-bar").is_some());
     assert!(rt.find("triage-next").is_some() && rt.find("triage-skip").is_some());
     assert!(rt.find("power-through").is_none());
@@ -142,9 +148,9 @@ fn triage_keys_act_only_during_a_session_and_never_while_drafting() {
     let mut s = State::default();
     crate::scenes::mailbox(&mut s);
     assert!(!s.triage_key(&key("j")));
-    let queue = s.unread_inbox();
+    let queue = s.power_through_queue();
     assert_eq!(queue.len(), 2);
-    s.triage = Some(Triage { queue, position: 0 });
+    s.triage = Some(Triage::new(queue));
     assert!(!s.triage_key(&key("x")));
     s.draft_window = Some(crate::state::DraftWindow {
         account: s.accounts[0].id,
@@ -154,7 +160,8 @@ fn triage_keys_act_only_during_a_session_and_never_while_drafting() {
     assert!(!s.triage_key(&key("j")));
     s.draft_window = None;
     // The open message is already read, so Next only moves on.
-    let (current, mut mail) = s.triage.as_ref().unwrap().queue[0].clone();
+    let current = s.triage.as_ref().unwrap().queue[0].clone();
+    let mut mail = indexed(&s, &current);
     mail.read = true;
     s.selected = crate::scenes::letter(&mail.from, &mail.subject, "Proofs").map(|l| (mail, l));
     s.selected_key = Some(current);
@@ -186,11 +193,12 @@ fn narrow_triage_keeps_its_finish_action_after_the_last_message() {
             read: false,
             ..older
         });
-    let queue = s.unread_inbox();
-    assert!(queue.iter().any(|(key, _)| key.id == "5"));
+    let queue = s.power_through_queue();
+    assert!(queue.iter().any(|key| key.id == "5"));
     s.selected = None;
     s.triage = Some(Triage {
         position: queue.len(),
+        waiting: false,
         queue,
     });
     let mut rt = runtime(s, 375.);
@@ -203,11 +211,12 @@ fn narrow_triage_keeps_its_finish_action_after_the_last_message() {
 fn archiving_the_current_message_advances_triage_after_the_change_is_applied() {
     let mut s = State::default();
     crate::scenes::mailbox(&mut s);
-    let queue = s.unread_inbox();
-    let (key, mail) = queue[0].clone();
+    let queue = s.power_through_queue();
+    let key = queue[0].clone();
+    let mail = indexed(&s, &key);
     s.selected = crate::scenes::letter(&mail.from, &mail.subject, "Proof").map(|l| (mail, l));
     s.selected_key = Some(key.clone());
-    s.triage = Some(Triage { position: 0, queue });
+    s.triage = Some(Triage::new(queue));
     s.apply_message_change(&key, &crate::state::Action::Archive);
     assert_eq!(s.triage.as_ref().unwrap().position, 1);
     assert!(
@@ -217,4 +226,15 @@ fn archiving_the_current_message_advances_triage_after_the_change_is_applied() {
             .iter()
             .all(|m| m.id != key.id)
     );
+}
+
+/// A message of the mailbox scene as its inbox page lists it.
+fn indexed(s: &State, key: &mail_engine::threads::MessageKey) -> mail_core::Summary {
+    s.sections[&key.account]
+        .page
+        .messages
+        .iter()
+        .find(|m| m.id == key.id)
+        .cloned()
+        .expect("listed")
 }

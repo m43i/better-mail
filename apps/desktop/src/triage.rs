@@ -3,17 +3,28 @@ use crate::state::{Action, Screen, State};
 use mail_core::Summary;
 use mail_engine::threads::{MessageKey, Pile};
 
-/// The unread rows captured when the session started, so arriving mail cannot reorder it.
+/// The unread messages captured when the session started, so arriving mail cannot reorder it.
+/// Each is checked again against the open list before it opens.
 pub struct Triage {
-    pub queue: Vec<(MessageKey, Summary)>,
+    pub queue: Vec<MessageKey>,
     pub position: usize,
+    /// The current message has not opened yet, because other work held the app when it came
+    /// up. Steps wait until it opens, so a step never acts on a message the reader does not show.
+    pub waiting: bool,
 }
 
 impl Triage {
+    pub fn new(queue: Vec<MessageKey>) -> Self {
+        Self {
+            queue,
+            position: 0,
+            waiting: false,
+        }
+    }
     pub fn finished(&self) -> bool {
         self.position >= self.queue.len()
     }
-    pub(crate) fn current(&self) -> Option<&(MessageKey, Summary)> {
+    pub(crate) fn current(&self) -> Option<&MessageKey> {
         self.queue.get(self.position)
     }
 }
@@ -29,51 +40,75 @@ pub enum Step {
 }
 
 impl State {
-    /// Keep older unread replies eligible even when a collapsed conversation starts with read mail.
-    pub fn unread_inbox(&self) -> Vec<(MessageKey, Summary)> {
-        self.inbox_messages(false)
-            .filter(|(_, m, _, _)| !m.read)
-            .map(|(_, m, _, key)| (key, m.clone()))
-            .collect()
-    }
-
     /// The unread messages Power through would step through from the open list, newest first.
-    /// Empty outside Focus and Inboxes.
-    pub fn power_through_queue(&self) -> Vec<(MessageKey, Summary)> {
+    /// Empty outside Focus and Inboxes. Inboxes lists messages rather than conversations here,
+    /// so older unread replies count even when a conversation starts with read mail.
+    pub fn power_through_queue(&self) -> Vec<MessageKey> {
         if !self.inbox_view_open() {
             Vec::new()
         } else if self.in_focus() {
-            self.focus_members()
-                .into_iter()
-                .filter(|(_, mail)| !mail.read)
-                .map(|(m, mail)| (m.key.clone(), mail.clone()))
-                .collect()
+            self.focus().unread.clone()
         } else {
-            self.unread_inbox()
+            self.inbox_messages(false)
+                .filter(|(_, m, _, _)| !m.read)
+                .map(|(.., key)| key)
+                .collect()
         }
     }
 
-    /// Starts Power through on the open list. While other work holds the app, the session
-    /// starts at once and its first message opens when that work finishes.
+    /// How many messages Power through would step through, without building the queue.
+    pub fn power_through_count(&self) -> usize {
+        if !self.inbox_view_open() {
+            0
+        } else if self.in_focus() {
+            self.focus().unread.len()
+        } else {
+            self.inbox_messages(false)
+                .filter(|(_, m, ..)| !m.read)
+                .count()
+        }
+    }
+
+    /// A queued message as the open list shows it now, if it is still unread there.
+    fn still_unread(&self, key: &MessageKey) -> Option<Summary> {
+        if !self.inbox_view_open() {
+            None
+        } else if self.in_focus() {
+            if !self.focus().unread.contains(key) {
+                return None;
+            }
+            let member = self
+                .thread_for(key)?
+                .members
+                .iter()
+                .find(|m| m.key == *key)?;
+            self.edits.visible(key, &member.mail).cloned()
+        } else {
+            self.inbox_messages(false)
+                .find(|(.., k)| k == key)
+                .and_then(|(_, m, ..)| (!m.read).then(|| m.clone()))
+        }
+    }
+
+    /// Starts Power through on the open list. The message that was open closes; while other
+    /// work holds the app, the first queued message opens when that work finishes.
     pub fn start_triage(&mut self) {
         let queue = self.power_through_queue();
         if queue.is_empty() {
             return;
         }
         self.selection.clear();
+        self.clear_reader();
         self.screen = Screen::Mail;
         self.show_folders = false;
         self.message_menu = None;
-        self.triage = Some(Triage { queue, position: 0 });
+        self.triage = Some(Triage::new(queue));
         self.open_triage();
     }
 
     /// Opens the current Power through message if a busy moment kept it from opening.
     pub(crate) fn resume_triage(&mut self) {
-        let waiting = self.triage.as_ref().is_some_and(|t| !t.finished())
-            && self.selected.is_none()
-            && self.reader.pending.is_none();
-        if waiting && self.busy.is_none() {
+        if self.triage.as_ref().is_some_and(|t| t.waiting) {
             self.open_triage();
         }
     }
@@ -82,27 +117,27 @@ impl State {
         self.triage = None;
     }
 
-    /// Open the current entry, passing over conversations that have left the list meanwhile.
+    /// Opens the current entry as the list shows it now, passing over messages that were read,
+    /// filed or removed meanwhile. While other work holds the app the entry waits.
     fn open_triage(&mut self) {
-        while let Some((key, _)) = self.triage.as_ref().and_then(Triage::current) {
-            if self
-                .book
-                .containing(key)
-                .is_none_or(|t| self.keeps_in_view(t))
-            {
-                break;
+        let busy = self.busy.is_some();
+        if let Some(triage) = &mut self.triage {
+            triage.waiting = busy;
+        }
+        if busy {
+            return;
+        }
+        loop {
+            let Some(key) = self.triage.as_ref().and_then(Triage::current).cloned() else {
+                self.clear_reader();
+                return;
+            };
+            if let Some(mail) = self.still_unread(&key) {
+                self.open_mail_at(key, mail);
+                return;
             }
             if let Some(triage) = &mut self.triage {
                 triage.position += 1;
-            }
-        }
-        let Some(triage) = &self.triage else {
-            return;
-        };
-        match triage.current().cloned() {
-            Some((key, mail)) => self.open_mail_at(key, mail),
-            None => {
-                self.clear_reader();
             }
         }
     }
@@ -118,21 +153,21 @@ impl State {
         let Some(triage) = self.triage.as_mut() else {
             return;
         };
-        if triage.current().is_some_and(|(current, _)| current == key) {
+        if triage.current() == Some(key) {
             self.advance_triage();
         } else if let Some(offset) = triage.queue[triage.position..]
             .iter()
-            .position(|(next, _)| next == key)
+            .position(|next| next == key)
         {
             triage.queue.remove(triage.position + offset);
         }
     }
 
     pub fn triage(&mut self, step: Step) {
-        if self.busy.is_some() {
+        if self.busy.is_some() || self.triage.as_ref().is_none_or(|t| t.waiting) {
             return;
         }
-        let Some((key, original)) = self.triage.as_ref().and_then(|t| t.current()).cloned() else {
+        let Some(key) = self.triage.as_ref().and_then(|t| t.current()).cloned() else {
             return;
         };
         let open = self
@@ -142,8 +177,9 @@ impl State {
             .map(|(mail, _)| mail.read);
         let read = match step {
             Step::Next if open != Some(true) => Some(true),
-            // Opening may have marked it read. Skipping keeps it new.
-            Step::Skip if !original.read && open == Some(true) => Some(false),
+            // Opening may have marked it read. Skipping keeps it new: it was unread when it
+            // opened.
+            Step::Skip if open == Some(true) => Some(false),
             _ => None,
         };
         let thread = match step {

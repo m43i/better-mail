@@ -25,6 +25,8 @@ pub(crate) struct MailEdits {
     arrivals: Vec<Arrival>,
     refresh: HashSet<(Uuid, String)>,
     choices: Vec<(u64, Choice)>,
+    /// Changes whenever the projection of pending edits does; see [`MailEdits::revision`].
+    revision: u64,
 }
 
 struct PendingMessage {
@@ -57,8 +59,17 @@ pub(crate) enum Choice {
 
 impl MailEdits {
     fn ticket(&mut self) -> u64 {
+        self.changed();
         self.next = self.next.wrapping_add(1);
         self.next
+    }
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+    /// Changes whenever a pending edit is staged or finished, so views that project edits
+    /// (Focus) can be cached.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
     pub fn visible<'a>(&'a self, key: &MessageKey, original: &'a Summary) -> Option<&'a Summary> {
         self.messages
@@ -206,6 +217,7 @@ impl State {
         action: &Action,
         success: bool,
     ) {
+        self.edits.changed();
         if let Some(m) = self.edits.messages.get_mut(key) {
             if success {
                 action.update_row(&mut m.base);

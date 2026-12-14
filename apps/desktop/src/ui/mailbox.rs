@@ -556,7 +556,7 @@ fn power_through_bar(s: &State, p: Palette) -> Option<El> {
     if s.triage.is_some() || s.selecting() {
         return None;
     }
-    let count = s.power_through_queue().len();
+    let count = s.power_through_count();
     if count == 0 {
         return None;
     }
@@ -650,6 +650,7 @@ fn account_warnings(s: &State, p: Palette, mut list: El) -> El {
 /// A quiet centred placeholder for empty lists.
 fn empty(p: Palette) -> El {
     col()
+        .key("no-messages")
         .w_full()
         .py(48.)
         .gap(10.)
@@ -739,16 +740,21 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
         }
     } else if s.in_focus() {
         let rows = s.list_rows();
-        let loading = s.sections.values().any(|g| g.loading.is_some());
-        if rows.is_empty() && !loading && s.sections.values().all(|g| g.warning.is_empty()) {
-            list = list.child(focus_empty(p));
+        // Inbox zero only for the whole of Focus once everything has loaded; a search that
+        // finds nothing is an ordinary empty result, and loading says so in the footer.
+        if rows.is_empty() {
+            if s.filters.applied != Default::default() {
+                list = list.child(empty(p));
+            } else if s.focus_loaded() {
+                list = list.child(focus_empty(p));
+            }
         }
         let shown = rows.len();
         for row in rows {
             list = list.child(entry(s, p, row.key, row.mail, row.date, row.address));
         }
         list = account_warnings(s, p, list);
-        if shown >= s.timeline_limit && s.focus_rows().len() > s.timeline_limit {
+        if shown >= s.timeline_limit && s.focus().rows.len() > s.timeline_limit {
             list = list.child(more(button(
                 p,
                 "load-more",

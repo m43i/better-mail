@@ -70,6 +70,7 @@ pub struct State {
     pub unified: bool,
     /// What the unified inbox view lists; see [`crate::focus`].
     pub inbox_view: crate::focus::InboxView,
+    pub(crate) focus_cache: crate::focus::FocusCache,
     pub collection: crate::collections::Collection,
     pub sections: std::collections::HashMap<Uuid, crate::inbox::Section>,
     pub expanded_accounts: std::collections::HashSet<Uuid>,

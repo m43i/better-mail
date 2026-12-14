@@ -719,7 +719,14 @@ pub fn focus(s: &mut State) {
 
 /// Opens the newest unread message the list shows, as Power through would.
 fn open_unread(s: &mut State) {
-    let Some((key, mail)) = s.power_through_queue().first().cloned() else {
+    let Some(key) = s.power_through_queue().first().cloned() else {
+        return;
+    };
+    let Some(mail) = s
+        .thread_for(&key)
+        .and_then(|t| t.members.iter().find(|m| m.key == key))
+        .map(|m| m.mail.clone())
+    else {
         return;
     };
     s.selected = letter(
@@ -734,8 +741,7 @@ fn open_unread(s: &mut State) {
 /// Power through new from Focus, on the first of its two unread messages.
 pub fn power_through(s: &mut State) {
     focus(s);
-    let queue = s.power_through_queue();
-    s.triage = Some(crate::triage::Triage { queue, position: 0 });
+    s.triage = Some(crate::triage::Triage::new(s.power_through_queue()));
 }
 
 /// Three conversations from both accounts chosen in Inboxes, with the bulk toolbar.

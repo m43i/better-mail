@@ -79,6 +79,13 @@ fn main() {
             ("html-mail", scenes::html_mail),
             ("themed-mail", scenes::themed_mail),
             ("mailbox-syncing", scenes::syncing),
+            ("mailbox-check-failed", |s| {
+                scenes::mailbox(s);
+                let second = s.accounts[1].id;
+                if let Some(group) = s.sections.get_mut(&second) {
+                    group.warning = "The server did not answer. Check your connection.".into();
+                }
+            }),
             ("mailbox-catch-up", |s| {
                 scenes::mailbox(s);
                 s.history_status =

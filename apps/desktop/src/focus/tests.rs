@@ -119,12 +119,11 @@ fn inboxes_is_a_separate_view_from_focus() {
 #[test]
 fn power_through_from_focus_steps_through_its_unread_messages() {
     let (s, a, _) = focus();
-    let queue: Vec<_> = s
-        .power_through_queue()
-        .into_iter()
-        .map(|(k, _)| k)
-        .collect();
-    assert_eq!(queue, [key(a, "Inbox", "1"), key(a, "Inbox", "2")]);
+    assert_eq!(
+        s.power_through_queue(),
+        [key(a, "Inbox", "1"), key(a, "Inbox", "2")]
+    );
+    assert_eq!(s.power_through_count(), 2);
 }
 
 #[test]
@@ -146,4 +145,90 @@ fn power_through_starts_while_other_work_runs() {
     s.busy = Some(crate::i18n::Label::Working);
     s.start_triage();
     assert_eq!(s.triage.as_ref().map(|t| t.queue.len()), Some(2));
+}
+
+/// Opens a message in the reader the way a click does, without the network.
+fn open(s: &mut State, key: &MessageKey) {
+    let mail = s
+        .thread_for(key)
+        .and_then(|t| t.members.iter().find(|m| m.key == *key))
+        .map(|m| m.mail.clone())
+        .expect("in the book");
+    s.selected = crate::scenes::letter(&mail.from, &mail.subject, "Hello").map(|l| (mail, l));
+    s.selected_key = Some(key.clone());
+}
+
+#[test]
+fn power_through_started_while_busy_closes_the_open_message_and_steps_only_once_its_first_opens() {
+    let (mut s, _, b) = focus();
+    open(&mut s, &key(b, "Archive", "8"));
+    s.busy = Some(crate::i18n::Label::Working);
+    s.start_triage();
+    assert!(s.selected.is_none(), "the earlier message no longer shows");
+    assert!(s.triage.as_ref().is_some_and(|t| t.waiting));
+    s.busy = None;
+    // A step before the first message opens does nothing.
+    s.triage(crate::triage::Step::Next);
+    assert_eq!(s.triage.as_ref().map(|t| t.position), Some(0));
+    assert_eq!(s.focus_unread(), 2);
+    // The busy work ends with no message open: the first queued message opens.
+    s.resume_triage();
+    assert!(s.triage.as_ref().is_some_and(|t| !t.waiting));
+    s.triage(crate::triage::Step::Skip);
+    assert_eq!(s.triage.as_ref().map(|t| t.position), Some(1));
+}
+
+#[test]
+fn power_through_passes_over_a_queued_message_read_since_it_started_even_if_it_stays_in_focus() {
+    let (mut s, a, _) = focus();
+    s.start_triage();
+    // Starred, it stays listed in Focus, but it is no longer unread.
+    s.change_at(key(a, "Inbox", "2"), Action::Star(true));
+    s.change_at(key(a, "Inbox", "2"), Action::Read(true));
+    s.triage(crate::triage::Step::Skip);
+    assert!(
+        s.triage
+            .as_ref()
+            .is_some_and(crate::triage::Triage::finished)
+    );
+}
+
+#[test]
+fn power_through_passes_over_a_queued_message_that_left_the_book() {
+    let (mut s, a, _) = focus();
+    s.start_triage();
+    let gone = key(a, "Inbox", "2");
+    s.book = s
+        .book
+        .conversations()
+        .filter(|t| t.members.iter().all(|m| m.key != gone))
+        .cloned()
+        .collect();
+    s.triage(crate::triage::Step::Skip);
+    assert!(
+        s.triage
+            .as_ref()
+            .is_some_and(crate::triage::Triage::finished)
+    );
+}
+
+#[test]
+fn focus_is_projected_once_until_what_it_lists_from_changes() {
+    let (mut s, a, _) = focus();
+    let first = s.focus();
+    assert!(std::rc::Rc::ptr_eq(&first, &s.focus()), "a frame reuses it");
+    s.change_at(key(a, "Inbox", "2"), Action::Read(true));
+    let read = s.focus();
+    assert!(
+        !std::rc::Rc::ptr_eq(&first, &read),
+        "a pending edit renews it"
+    );
+    assert_eq!(read.badge, 1);
+    s.book = s.book.conversations().cloned().collect();
+    assert!(
+        !std::rc::Rc::ptr_eq(&read, &s.focus()),
+        "a new book renews it"
+    );
+    s.filters.applied.subject = "proofs".into();
+    assert_eq!(s.focus().rows.len(), 1, "a search renews it");
 }

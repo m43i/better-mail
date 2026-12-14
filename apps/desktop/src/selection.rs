@@ -276,9 +276,7 @@ impl State {
             return self.member_rows(self.pile_rows());
         }
         if self.in_focus() {
-            let mut rows = self.focus_rows();
-            rows.truncate(self.timeline_limit);
-            return self.member_rows(rows);
+            return self.member_rows(self.focus_rows(self.timeline_limit));
         }
         if self.unified {
             return self
@@ -436,17 +434,23 @@ impl State {
         self.selection.menu = None;
     }
 
-    /// The open message's row in the list, if it is listed.
+    /// The open message's row in the list, if it is listed. When the list groups
+    /// conversations, the row of the open message's conversation stands in for it.
     fn open_row(&self) -> Option<MessageKey> {
         let open = self
             .selected_key
             .as_ref()
             .filter(|_| self.selected.is_some())?;
-        let thread = self.current_thread().map(|t| t.id);
-        self.list_rows()
-            .into_iter()
-            .map(|r| r.key)
-            .find(|k| k == open || (thread.is_some() && self.thread_for(k).map(|t| t.id) == thread))
+        let rows: Vec<_> = self.list_rows().into_iter().map(|r| r.key).collect();
+        if rows.contains(open) {
+            return Some(open.clone());
+        }
+        if !self.preferences.group_by_conversation {
+            return None;
+        }
+        let thread = self.current_thread()?.id;
+        rows.into_iter()
+            .find(|k| self.thread_for(k).is_some_and(|t| t.id == thread))
     }
 
     pub fn select_all(&mut self) {

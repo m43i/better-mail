@@ -11,6 +11,7 @@ impl State {
             return;
         };
         let (_, choice) = self.edits.choices.remove(pos);
+        self.edits.changed();
         if success {
             match choice {
                 Choice::Pile(id, pile) => {
