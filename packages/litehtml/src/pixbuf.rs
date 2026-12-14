@@ -594,6 +594,77 @@ fn intersect_masks(dst: &mut tiny_skia::Mask, src: &tiny_skia::Mask) {
     }
 }
 
+/// Whether any corner of `radii` is rounded.
+fn is_rounded(radii: &BorderRadiuses) -> bool {
+    [
+        radii.top_left_x,
+        radii.top_left_y,
+        radii.top_right_x,
+        radii.top_right_y,
+        radii.bottom_right_x,
+        radii.bottom_right_y,
+        radii.bottom_left_x,
+        radii.bottom_left_y,
+    ]
+    .iter()
+    .any(|r| *r > 0.0)
+}
+
+/// Better Mail: CSS shrinks every radius by one factor when the radii along any side add up
+/// to more than that side (Backgrounds 3, "Overlapping Curves"). Clamping each radius to half
+/// its own side instead stretches an unfitted pill (`border-radius: 999px`) into an ellipse.
+fn fit_radii(radii: &BorderRadiuses, w: f32, h: f32) -> BorderRadiuses {
+    // A corner with either radius zero (or negative) is square.
+    let corner = |x: f32, y: f32| {
+        if x > 0.0 && y > 0.0 {
+            (x, y)
+        } else {
+            (0.0, 0.0)
+        }
+    };
+    let (tl_x, tl_y) = corner(radii.top_left_x, radii.top_left_y);
+    let (tr_x, tr_y) = corner(radii.top_right_x, radii.top_right_y);
+    let (br_x, br_y) = corner(radii.bottom_right_x, radii.bottom_right_y);
+    let (bl_x, bl_y) = corner(radii.bottom_left_x, radii.bottom_left_y);
+    let fit = |side: f32, sum: f32| {
+        if sum > side && sum > 0.0 {
+            side.max(0.0) / sum
+        } else {
+            1.0
+        }
+    };
+    let f = fit(w, tl_x + tr_x)
+        .min(fit(w, bl_x + br_x))
+        .min(fit(h, tl_y + bl_y))
+        .min(fit(h, tr_y + br_y));
+    BorderRadiuses {
+        top_left_x: tl_x * f,
+        top_left_y: tl_y * f,
+        top_right_x: tr_x * f,
+        top_right_y: tr_y * f,
+        bottom_right_x: br_x * f,
+        bottom_right_y: br_y * f,
+        bottom_left_x: bl_x * f,
+        bottom_left_y: bl_y * f,
+    }
+}
+
+/// Better Mail: the radii of an edge `inset` inside a rounded edge (top, right, bottom, left):
+/// each radius less the inset along its axis, as CSS derives the padding edge from the border
+/// edge. A corner whose inset is deeper than its radius is square.
+fn inset_radii(radii: &BorderRadiuses, [top, right, bottom, left]: [f32; 4]) -> BorderRadiuses {
+    BorderRadiuses {
+        top_left_x: (radii.top_left_x - left).max(0.0),
+        top_left_y: (radii.top_left_y - top).max(0.0),
+        top_right_x: (radii.top_right_x - right).max(0.0),
+        top_right_y: (radii.top_right_y - top).max(0.0),
+        bottom_right_x: (radii.bottom_right_x - right).max(0.0),
+        bottom_right_y: (radii.bottom_right_y - bottom).max(0.0),
+        bottom_left_x: (radii.bottom_left_x - left).max(0.0),
+        bottom_left_y: (radii.bottom_left_y - bottom).max(0.0),
+    }
+}
+
 /// Build a rounded rectangle path. Falls back to a plain rect if all radii
 /// are zero.
 fn build_rounded_rect_path(
@@ -603,47 +674,42 @@ fn build_rounded_rect_path(
     h: f32,
     radii: &BorderRadiuses,
 ) -> Option<tiny_skia::Path> {
+    let mut pb = PathBuilder::new();
+    push_rounded_rect(&mut pb, x, y, w, h, radii);
+    pb.finish()
+}
+
+/// Append a closed rounded rectangle to `pb`, fitting its radii to the box as CSS does.
+fn push_rounded_rect(pb: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32, radii: &BorderRadiuses) {
     if w <= 0.0 || h <= 0.0 {
-        return None;
+        return;
     }
-
-    let has_radii = radii.top_left_x > 0.0
-        || radii.top_left_y > 0.0
-        || radii.top_right_x > 0.0
-        || radii.top_right_y > 0.0
-        || radii.bottom_right_x > 0.0
-        || radii.bottom_right_y > 0.0
-        || radii.bottom_left_x > 0.0
-        || radii.bottom_left_y > 0.0;
-
-    if !has_radii {
-        return Rect::from_xywh(x, y, w, h).map(PathBuilder::from_rect);
+    if !is_rounded(radii) {
+        if let Some(rect) = Rect::from_xywh(x, y, w, h) {
+            pb.push_rect(rect);
+        }
+        return;
     }
-
-    // Clamp radii to half the dimension so corners don't overlap
-    let max_rx = w / 2.0;
-    let max_ry = h / 2.0;
-
-    let tl_x = radii.top_left_x.min(max_rx);
-    let tl_y = radii.top_left_y.min(max_ry);
-    let tr_x = radii.top_right_x.min(max_rx);
-    let tr_y = radii.top_right_y.min(max_ry);
-    let br_x = radii.bottom_right_x.min(max_rx);
-    let br_y = radii.bottom_right_y.min(max_ry);
-    let bl_x = radii.bottom_left_x.min(max_rx);
-    let bl_y = radii.bottom_left_y.min(max_ry);
+    let BorderRadiuses {
+        top_left_x: tl_x,
+        top_left_y: tl_y,
+        top_right_x: tr_x,
+        top_right_y: tr_y,
+        bottom_right_x: br_x,
+        bottom_right_y: br_y,
+        bottom_left_x: bl_x,
+        bottom_left_y: bl_y,
+    } = fit_radii(radii, w, h);
 
     // Magic number for approximating a quarter circle with a cubic bezier
     const K: f32 = 0.552_284_8;
-
-    let mut pb = PathBuilder::new();
 
     // Start at top-left, after the TL corner
     pb.move_to(x + tl_x, y);
 
     // Top edge -> top-right corner
     pb.line_to(x + w - tr_x, y);
-    if tr_x > 0.0 || tr_y > 0.0 {
+    if tr_x > 0.0 && tr_y > 0.0 {
         pb.cubic_to(
             x + w - tr_x * (1.0 - K),
             y,
@@ -656,7 +722,7 @@ fn build_rounded_rect_path(
 
     // Right edge -> bottom-right corner
     pb.line_to(x + w, y + h - br_y);
-    if br_x > 0.0 || br_y > 0.0 {
+    if br_x > 0.0 && br_y > 0.0 {
         pb.cubic_to(
             x + w,
             y + h - br_y * (1.0 - K),
@@ -669,7 +735,7 @@ fn build_rounded_rect_path(
 
     // Bottom edge -> bottom-left corner
     pb.line_to(x + bl_x, y + h);
-    if bl_x > 0.0 || bl_y > 0.0 {
+    if bl_x > 0.0 && bl_y > 0.0 {
         pb.cubic_to(
             x + bl_x * (1.0 - K),
             y + h,
@@ -682,7 +748,7 @@ fn build_rounded_rect_path(
 
     // Left edge -> top-left corner
     pb.line_to(x, y + tl_y);
-    if tl_x > 0.0 || tl_y > 0.0 {
+    if tl_x > 0.0 && tl_y > 0.0 {
         pb.cubic_to(
             x,
             y + tl_y * (1.0 - K),
@@ -694,7 +760,6 @@ fn build_rounded_rect_path(
     }
 
     pb.close();
-    pb.finish()
 }
 
 /// Convert a litehtml color + offset pair to tiny-skia gradient stops.
@@ -1141,15 +1206,7 @@ impl DocumentContainer for PixbufContainer {
         };
         let radii = layer.border_radius();
         let border = layer.border_box();
-        let rounded = [
-            radii.top_left_x,
-            radii.top_right_x,
-            radii.bottom_right_x,
-            radii.bottom_left_x,
-        ]
-        .iter()
-        .any(|r| *r > 0.0);
-        if !rounded {
+        if !is_rounded(&radii) {
             self.pixmap.fill_rect(
                 rect,
                 &paint,
@@ -1363,6 +1420,16 @@ impl DocumentContainer for PixbufContainer {
     ) {
         self.ensure_clip_mask();
         let transform = self.transform();
+        if is_rounded(&borders.radius) {
+            draw_rounded_borders(
+                &mut self.pixmap,
+                self.cached_clip_mask.as_ref(),
+                borders,
+                draw_pos,
+                transform,
+            );
+            return;
+        }
         let x = draw_pos.x;
         let y = draw_pos.y;
         let w = draw_pos.width;
@@ -1559,6 +1626,170 @@ fn blend_pixel(
     data[idx + 3] = (sa + (da * inv_sa + 127) / 255).min(255) as u8;
 }
 
+/// Better Mail: a rounded box draws its border as the ring between the rounded border edge
+/// and the padding edge, whose radii are the outer radii less the border widths. Drawing
+/// straight side rectangles instead leaves square corners around a rounded background.
+fn draw_rounded_borders(
+    pixmap: &mut tiny_skia::Pixmap,
+    clip: Option<&tiny_skia::Mask>,
+    borders: &Borders,
+    pos: Position,
+    transform: Transform,
+) {
+    let sides = [&borders.top, &borders.right, &borders.bottom, &borders.left];
+    // A side without a style takes no room, so the padding edge meets the outer edge there.
+    let width = |border: &crate::Border| match border.style {
+        BorderStyle::None | BorderStyle::Hidden => 0.0,
+        _ => border.width.max(0.0),
+    };
+    let visible = |border: &crate::Border| width(border) > 0.0 && border.color.a > 0;
+    let widths = sides.map(width);
+    let [top, right, bottom, left] = widths;
+    let (x, y, w, h) = (pos.x, pos.y, pos.width, pos.height);
+    let outer = fit_radii(&borders.radius, w, h);
+
+    let mut ring = PathBuilder::new();
+    push_rounded_rect(&mut ring, x, y, w, h, &outer);
+    push_rounded_rect(
+        &mut ring,
+        x + left,
+        y + top,
+        w - left - right,
+        h - top - bottom,
+        &inset_radii(&outer, widths),
+    );
+    let Some(ring) = ring.finish() else {
+        return;
+    };
+    // The line midway through each side, for dashed and dotted strokes.
+    let midline = {
+        let half = widths.map(|width| width / 2.0);
+        build_rounded_rect_path(
+            x + half[3],
+            y + half[0],
+            w - half[1] - half[3],
+            h - half[0] - half[2],
+            &inset_radii(&outer, half),
+        )
+    };
+
+    let paint_side =
+        |pixmap: &mut tiny_skia::Pixmap, border: &crate::Border, mask: Option<&tiny_skia::Mask>| {
+            let paint = Paint {
+                shader: Shader::SolidColor(tiny_skia::Color::from_rgba8(
+                    border.color.r,
+                    border.color.g,
+                    border.color.b,
+                    border.color.a,
+                )),
+                anti_alias: true,
+                ..Paint::default()
+            };
+            let dash = match border.style {
+                BorderStyle::Dashed => {
+                    StrokeDash::new(vec![border.width * 3.0, border.width * 3.0], 0.0)
+                }
+                BorderStyle::Dotted => StrokeDash::new(vec![0.001, border.width * 2.0], 0.0),
+                _ => None,
+            };
+            match (dash, &midline) {
+                (Some(dash), Some(midline)) => {
+                    let stroke = Stroke {
+                        width: border.width,
+                        line_cap: if border.style == BorderStyle::Dotted {
+                            tiny_skia::LineCap::Round
+                        } else {
+                            tiny_skia::LineCap::Butt
+                        },
+                        dash: Some(dash),
+                        ..Stroke::default()
+                    };
+                    pixmap.stroke_path(midline, &paint, &stroke, transform, mask);
+                }
+                _ => pixmap.fill_path(&ring, &paint, FillRule::EvenOdd, transform, mask),
+            }
+        };
+
+    let Some(first) = sides.iter().copied().find(|border| visible(border)) else {
+        return;
+    };
+    if sides.iter().all(|border| {
+        !visible(border) || (border.color == first.color && border.style == first.style)
+    }) {
+        paint_side(pixmap, first, clip);
+        return;
+    }
+    // Sides differ: each paints the part of the ring between the lines that join its outer
+    // corners to the matching padding-edge corners, up to the middle of the box.
+    let corners = [
+        (x, y, left, top),
+        (x + w, y, -right, top),
+        (x + w, y + h, -right, -bottom),
+        (x, y + h, left, -bottom),
+    ];
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let box_polygon = vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+    for (index, border) in sides.iter().enumerate() {
+        if !visible(border) {
+            continue;
+        }
+        // The side lies clockwise after corner `index` and before corner `index + 1`.
+        let (ax, ay, adx, ady) = corners[index];
+        let (bx, by, bdx, bdy) = corners[(index + 1) % 4];
+        // Clockwise of the ray from the side's first corner, counter-clockwise of the next.
+        let mut region = clip_polygon(box_polygon.clone(), |(px, py)| {
+            ady * (px - ax) - adx * (py - ay)
+        });
+        region = clip_polygon(region, |(px, py)| bdx * (py - by) - bdy * (px - bx));
+        region = clip_polygon(region, |(px, py)| match index {
+            0 => cy - py,
+            1 => px - cx,
+            2 => py - cy,
+            _ => cx - px,
+        });
+        let Some(mut mask) = tiny_skia::Mask::new(pixmap.width(), pixmap.height()) else {
+            continue;
+        };
+        let Some((&(x0, y0), rest)) = region.split_first() else {
+            continue;
+        };
+        let mut polygon = PathBuilder::new();
+        polygon.move_to(x0, y0);
+        for &(px, py) in rest {
+            polygon.line_to(px, py);
+        }
+        polygon.close();
+        let Some(polygon) = polygon.finish() else {
+            continue;
+        };
+        mask.fill_path(&polygon, FillRule::Winding, true, transform);
+        if let Some(clip) = clip {
+            intersect_masks(&mut mask, clip);
+        }
+        paint_side(pixmap, border, Some(&mask));
+    }
+}
+
+/// Keep the part of a convex polygon where `side` is zero or positive (Sutherland–Hodgman).
+fn clip_polygon(points: Vec<(f32, f32)>, side: impl Fn((f32, f32)) -> f32) -> Vec<(f32, f32)> {
+    let mut kept = Vec::with_capacity(points.len() + 1);
+    for (i, &current) in points.iter().enumerate() {
+        let previous = points[(i + points.len() - 1) % points.len()];
+        let (d_current, d_previous) = (side(current), side(previous));
+        if d_current * d_previous < 0.0 {
+            let t = d_previous / (d_previous - d_current);
+            kept.push((
+                previous.0 + (current.0 - previous.0) * t,
+                previous.1 + (current.1 - previous.1) * t,
+            ));
+        }
+        if d_current >= 0.0 {
+            kept.push(current);
+        }
+    }
+    kept
+}
+
 /// Draw a single border side (top, bottom, left, or right).
 #[allow(clippy::too_many_arguments)]
 fn draw_border_side(
@@ -1707,4 +1938,71 @@ pub fn render_to_rgba_scaled(html: &str, width: u32, height: u32, scale_factor: 
         );
     }
     container.pixels().to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn uniform(r: f32) -> BorderRadiuses {
+        BorderRadiuses {
+            top_left_x: r,
+            top_left_y: r,
+            top_right_x: r,
+            top_right_y: r,
+            bottom_right_x: r,
+            bottom_right_y: r,
+            bottom_left_x: r,
+            bottom_left_y: r,
+        }
+    }
+
+    #[test]
+    fn a_pill_radius_should_shrink_to_half_the_shorter_side_on_both_axes() {
+        assert_eq!(fit_radii(&uniform(999.0), 200.0, 40.0), uniform(20.0));
+    }
+
+    #[test]
+    fn overlapping_radii_should_all_shrink_by_the_same_factor() {
+        let radii = BorderRadiuses {
+            top_left_x: 30.0,
+            top_left_y: 30.0,
+            bottom_left_x: 10.0,
+            bottom_left_y: 10.0,
+            ..BorderRadiuses::default()
+        };
+        let fitted = fit_radii(&radii, 100.0, 32.0);
+        assert_eq!((fitted.top_left_x, fitted.top_left_y), (24.0, 24.0));
+        assert_eq!((fitted.bottom_left_x, fitted.bottom_left_y), (8.0, 8.0));
+    }
+
+    #[test]
+    fn radii_that_fit_should_stay_as_written() {
+        assert_eq!(fit_radii(&uniform(6.0), 120.0, 40.0), uniform(6.0));
+    }
+
+    #[test]
+    fn a_corner_with_one_zero_radius_should_be_square() {
+        let radii = BorderRadiuses {
+            top_left_x: 12.0,
+            ..uniform(0.0)
+        };
+        assert_eq!(fit_radii(&radii, 100.0, 40.0), uniform(0.0));
+    }
+
+    #[test]
+    fn the_padding_edge_radius_should_be_the_outer_radius_less_the_border_width() {
+        let inner = inset_radii(&uniform(8.0), [1.0, 2.0, 3.0, 10.0]);
+        assert_eq!((inner.top_left_x, inner.top_left_y), (0.0, 7.0));
+        assert_eq!((inner.top_right_x, inner.top_right_y), (6.0, 7.0));
+        assert_eq!((inner.bottom_right_x, inner.bottom_right_y), (6.0, 5.0));
+        assert_eq!((inner.bottom_left_x, inner.bottom_left_y), (0.0, 5.0));
+    }
+
+    #[test]
+    fn clipping_a_square_by_a_diagonal_should_keep_one_triangle() {
+        let square = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let kept = clip_polygon(square, |(x, y)| x - y);
+        assert_eq!(kept, vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+    }
 }

@@ -33,3 +33,7 @@ required-features = ["pixbuf"]
 [[test]]
 name = "tiles"
 required-features = ["pixbuf"]
+
+[[test]]
+name = "corners"
+required-features = ["pixbuf"]

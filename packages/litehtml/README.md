@@ -10,6 +10,7 @@ Better Mail builds the sources from litehtml 0.2.6 (MIT, https://github.com/fran
 - `Document::container_mut` and `DocumentContainer::as_any_mut` let a caller grow the surface of a laid-out document instead of parsing it again.
 - `OwnedDocument` owns its container, so a laid-out document can be kept and drawn again a tile at a time without parsing or laying it out again. `PixbufContainer::set_origin` shifts drawing by whole physical rows after scaling, and `set_viewport` gives layout a viewport independent of the surface.
 - Gradients are built in document coordinates; upstream applied the surface transform to them twice.
+- A rounded box draws its border as the ring between the rounded border edge and the padding edge (each radius less the adjoining border width), with dashed and dotted sides stroked along the curve and differently coloured sides split at the corners. Upstream drew straight side rectangles that left square corners around a rounded background. Radii are fitted to the box with one factor for all corners, as CSS does.
 
 # litehtml
 
