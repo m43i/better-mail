@@ -264,6 +264,9 @@ pub const ROUNDED_LETTER: &str = r##"<html><body bgcolor="#f1f3f4" style="margin
 <table cellpadding="0" cellspacing="0" border="0"><tr><td style="border:1px solid #1a73e8;border-radius:4px;background:#e8f0fe;padding:8px 16px"><a href="https://example.org/cell" style="color:#1a73e8;text-decoration:none">Cell with a border</a></td></tr></table>
 <p><a href="https://example.org/raised" style="display:inline-block;padding:10px 20px;background:#f9ab00;border:1px solid #f9ab00;border-bottom:4px solid #b06000;border-radius:10px;color:#202124;text-decoration:none">Raised</a>
 <span style="display:inline-block;padding:10px 20px;background:#fef7e0;border:2px dashed #e37400;border-radius:12px">SAVE20</span></p>
+<p><span style="display:inline-block;padding:10px 20px;border:2px solid #1a73e8;border-bottom-color:transparent;border-radius:12px">Open tab</span>
+<span style="display:inline-block;padding:10px 20px;border-top:3px dashed #d93025;border-radius:12px">Dashed top</span>
+<span style="display:inline-block;padding:10px 20px;border-style:dashed;border-color:#188038;border-width:2px 6px;border-radius:12px">Wide sides</span></p>
 </td></tr></table></body></html>"##;
 
 /// A designed letter made of rounded buttons, cards and images.

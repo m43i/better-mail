@@ -1661,20 +1661,22 @@ fn draw_rounded_borders(
     let Some(ring) = ring.finish() else {
         return;
     };
-    // The line midway through each side, for dashed and dotted strokes.
-    let midline = {
-        let half = widths.map(|width| width / 2.0);
-        build_rounded_rect_path(
-            x + half[3],
-            y + half[0],
-            w - half[1] - half[3],
-            h - half[0] - half[2],
-            &inset_radii(&outer, half),
-        )
-    };
+    // The line midway through each side, for dashed and dotted strokes, and the distance along
+    // it to the middle of each side's straight part, where that side centres its pattern.
+    let half = widths.map(|width| width / 2.0);
+    let (mx, my, mw, mh) = (
+        x + half[3],
+        y + half[0],
+        w - half[1] - half[3],
+        h - half[0] - half[2],
+    );
+    let middle_radii = fit_radii(&inset_radii(&outer, half), mw, mh);
+    let midline = build_rounded_rect_path(mx, my, mw, mh, &middle_radii);
+    let centres = side_centres(mw, mh, &middle_radii);
 
     let paint_side =
-        |pixmap: &mut tiny_skia::Pixmap, border: &crate::Border, mask: Option<&tiny_skia::Mask>| {
+        |pixmap: &mut tiny_skia::Pixmap, index: usize, mask: Option<&tiny_skia::Mask>| {
+            let border = sides[index];
             let paint = Paint {
                 shader: Shader::SolidColor(tiny_skia::Color::from_rgba8(
                     border.color.r,
@@ -1685,13 +1687,16 @@ fn draw_rounded_borders(
                 anti_alias: true,
                 ..Paint::default()
             };
-            let dash = match border.style {
-                BorderStyle::Dashed => {
-                    StrokeDash::new(vec![border.width * 3.0, border.width * 3.0], 0.0)
-                }
-                BorderStyle::Dotted => StrokeDash::new(vec![0.001, border.width * 2.0], 0.0),
-                _ => None,
+            let (on, off) = match border.style {
+                BorderStyle::Dashed => (border.width * 3.0, border.width * 3.0),
+                BorderStyle::Dotted => (0.001, border.width * 2.0),
+                _ => (0.0, 0.0),
             };
+            // A dash (or dot) sits on the middle of the side, so both ends of it match.
+            let dash = StrokeDash::new(
+                vec![on, off],
+                (on / 2.0 - centres[index]).rem_euclid(on + off),
+            );
             match (dash, &midline) {
                 (Some(dash), Some(midline)) => {
                     let stroke = Stroke {
@@ -1710,17 +1715,26 @@ fn draw_rounded_borders(
             }
         };
 
-    let Some(first) = sides.iter().copied().find(|border| visible(border)) else {
-        return;
-    };
-    if sides.iter().all(|border| {
-        !visible(border) || (border.color == first.color && border.style == first.style)
-    }) {
-        paint_side(pixmap, first, clip);
+    // Four identical visible sides paint the whole ring, or stroke the whole midline, at once.
+    if visible(sides[0]) && sides.iter().all(|border| **border == *sides[0]) {
+        paint_side(pixmap, 0, clip);
         return;
     }
-    // Sides differ: each paints the part of the ring between the lines that join its outer
-    // corners to the matching padding-edge corners, up to the middle of the box.
+    // Otherwise each visible side paints the part of the ring between the lines that join its
+    // outer corners to the matching padding-edge corners, up to the middle of the box. A dashed
+    // or dotted side is stroked at its own width and kept inside the ring, so its stroke stops
+    // where a missing or thinner neighbour begins.
+    let ring_mask = sides
+        .iter()
+        .any(|border| {
+            visible(border) && matches!(border.style, BorderStyle::Dashed | BorderStyle::Dotted)
+        })
+        .then(|| {
+            let mut mask = tiny_skia::Mask::new(pixmap.width(), pixmap.height())?;
+            mask.fill_path(&ring, FillRule::EvenOdd, true, transform);
+            Some(mask)
+        })
+        .flatten();
     let corners = [
         (x, y, left, top),
         (x + w, y, -right, top),
@@ -1766,8 +1780,44 @@ fn draw_rounded_borders(
         if let Some(clip) = clip {
             intersect_masks(&mut mask, clip);
         }
-        paint_side(pixmap, border, Some(&mask));
+        if let Some(ring_mask) = ring_mask
+            .as_ref()
+            .filter(|_| matches!(border.style, BorderStyle::Dashed | BorderStyle::Dotted))
+        {
+            intersect_masks(&mut mask, ring_mask);
+        }
+        paint_side(pixmap, index, Some(&mask));
     }
+}
+
+/// Distances along a rounded rectangle's outline, from the start of its top edge and going
+/// clockwise, to the middle of each straight side (top, right, bottom, left). The radii `r` must
+/// already fit the box. Corners count as quarter ellipses (Ramanujan's approximation).
+fn side_centres(w: f32, h: f32, r: &BorderRadiuses) -> [f32; 4] {
+    let arc = |a: f32, b: f32| {
+        std::f32::consts::FRAC_PI_4 * (3.0 * (a + b) - ((3.0 * a + b) * (a + 3.0 * b)).sqrt())
+    };
+    let sides = [
+        w - r.top_left_x - r.top_right_x,
+        h - r.top_right_y - r.bottom_right_y,
+        w - r.bottom_left_x - r.bottom_right_x,
+        h - r.top_left_y - r.bottom_left_y,
+    ];
+    // The corner after each side: top right, bottom right, bottom left, top left.
+    let corners = [
+        arc(r.top_right_x, r.top_right_y),
+        arc(r.bottom_right_x, r.bottom_right_y),
+        arc(r.bottom_left_x, r.bottom_left_y),
+    ];
+    let mut start = 0.0;
+    let mut centres = [0.0; 4];
+    for index in 0..4 {
+        centres[index] = start + sides[index] / 2.0;
+        if index < 3 {
+            start += sides[index] + corners[index];
+        }
+    }
+    centres
 }
 
 /// Keep the part of a convex polygon where `side` is zero or positive (Sutherland–Hodgman).
@@ -1997,6 +2047,21 @@ mod tests {
         assert_eq!((inner.top_right_x, inner.top_right_y), (6.0, 7.0));
         assert_eq!((inner.bottom_right_x, inner.bottom_right_y), (6.0, 5.0));
         assert_eq!((inner.bottom_left_x, inner.bottom_left_y), (0.0, 5.0));
+    }
+
+    #[test]
+    fn a_square_outline_should_put_each_side_centre_halfway_along_it() {
+        assert_eq!(
+            side_centres(100.0, 40.0, &uniform(0.0)),
+            [50.0, 120.0, 190.0, 260.0]
+        );
+    }
+
+    #[test]
+    fn a_rounded_outline_should_count_its_corners_as_quarter_circles() {
+        let quarter = std::f32::consts::FRAC_PI_2 * 10.0;
+        let centres = side_centres(100.0, 40.0, &uniform(10.0));
+        assert!((centres[1] - (80.0 + quarter + 10.0)).abs() < 0.01);
     }
 
     #[test]
