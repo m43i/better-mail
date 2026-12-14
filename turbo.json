@@ -5,10 +5,19 @@
   "globalEnv": ["BETTER_MAIL_GOOGLE_CLIENT_ID","BETTER_MAIL_GOOGLE_CLIENT_SECRET","BETTER_MAIL_MICROSOFT_CLIENT_ID"],
   "globalPassThroughEnv": ["DISPLAY","WAYLAND_DISPLAY","XDG_*","DBUS_SESSION_BUS_ADDRESS","LANG","LC_*","XAUTHORITY","BETTER_MAIL_*","CARGO_*"],
   "tasks": {
+    "better-mail-desktop#dev": {
+      "command": ["bun", "../../scripts/cargo.ts", "run", "--package=better-mail-desktop", "--locked"],
+      "cache": false,
+      "persistent": true
+    },
+    "better-mail-desktop#build": {
+      "command": ["bun", "../../scripts/cargo.ts", "build", "--package=better-mail-desktop", "--locked"]
+    },
     "better-mail-desktop#build:release": {
       "command": ["cargo", "build", "--release", "--locked", "-p", "better-mail-desktop"],
       "cache": false
     },
-    "better-mail-cargo#lint": {"command": ["cargo","clippy","--workspace","--all-targets","--locked","--","-D","warnings"]}
+    "better-mail-cargo#lint": {"command": ["bun","scripts/cargo.ts","clippy","--workspace","--all-targets","--locked","--","-D","warnings"]},
+    "better-mail-cargo#test": {"command": ["bun","scripts/cargo.ts","test","--workspace","--locked"]}
   }
 }
