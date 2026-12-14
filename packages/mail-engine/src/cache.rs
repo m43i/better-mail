@@ -501,7 +501,19 @@ impl Engine {
         let all_labels = matches!(change, Change::Permanent)
             && matches!(self.account(id)?.provider, mail_core::Provider::Gmail);
         mailbox.change(folder, message, change)?;
-        // Keep cached pages and search results for this folder consistent with the server change.
+        self.remember_change(id, folder, message, change, all_labels)
+    }
+
+    /// Keep cached pages, search results and the conversation index consistent with a change
+    /// the server accepted.
+    pub(crate) fn remember_change(
+        &mut self,
+        id: Uuid,
+        folder: &str,
+        message: &str,
+        change: Change<'_>,
+        all_labels: bool,
+    ) -> Result<()> {
         let account = id.to_string();
         let tx = self.db.transaction().map_err(service("Offline cache"))?;
         let mut stmt = tx
@@ -554,7 +566,20 @@ impl Engine {
                 } else {
                     "$.starred"
                 };
-                tx.execute("UPDATE thread_messages SET data=CAST(json_set(CAST(data AS TEXT),?,json(?)) AS BLOB) WHERE account=? AND folder=? AND remote=?",params![field,if v{"true"}else{"false"},account,folder,message]).map_err(service("Conversation message"))?;
+                // Every copy of the message (Gmail indexes one per label, all with its
+                // Message-ID) takes the flag, so the snapshot keeps the same flags whichever
+                // copy it shows.
+                tx.execute(
+                    "UPDATE thread_messages SET data=CAST(json_set(CAST(data AS TEXT),?1,json(?2)) AS BLOB)
+                     WHERE (account=?3 AND folder=?4 AND remote=?5) OR rowid IN (
+                        SELECT c.rowid FROM thread_messages o
+                        JOIN thread_messages c ON c.thread=o.thread AND c.account=o.account
+                        WHERE o.account=?3 AND o.folder=?4 AND o.remote=?5
+                        AND json_extract(CAST(o.data AS TEXT),'$.internet_id')!=''
+                        AND json_extract(CAST(c.data AS TEXT),'$.internet_id')=json_extract(CAST(o.data AS TEXT),'$.internet_id'))",
+                    params![field, if v { "true" } else { "false" }, account, folder, message],
+                )
+                .map_err(service("Conversation message"))?;
             }
             _ => {
                 tx.execute(

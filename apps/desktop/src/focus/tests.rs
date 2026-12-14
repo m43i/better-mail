@@ -232,3 +232,33 @@ fn focus_is_projected_once_until_what_it_lists_from_changes() {
     s.filters.applied.subject = "proofs".into();
     assert_eq!(s.focus().rows.len(), 1, "a search renews it");
 }
+
+#[test]
+fn a_search_during_power_through_ends_it_and_marks_nothing_read() {
+    let (mut s, a, _) = focus();
+    s.start_triage();
+    open(&mut s, &key(a, "Inbox", "1"));
+    s.submit_query(mail_core::MailSearch {
+        text: "proofs".into(),
+        ..Default::default()
+    });
+    assert!(s.triage.is_none());
+    s.triage(crate::triage::Step::Next);
+    assert_eq!(s.focus_unread(), 2, "nothing was marked read");
+}
+
+#[test]
+fn a_failed_read_during_power_through_marks_and_files_nothing() {
+    let (mut s, a, _) = focus();
+    s.start_triage();
+    // The reader asked for the message and the request failed: nothing is shown.
+    let current = key(a, "Inbox", "1");
+    s.selected_key = Some(current.clone());
+    s.selected = None;
+    s.triage(crate::triage::Step::Next);
+    s.triage(crate::triage::Step::File(Pile::SetAside));
+    assert_eq!(s.focus_unread(), 2, "nothing was marked read");
+    let thread = s.thread_for(&current).expect("in the book");
+    assert_eq!(s.shown_pile(thread), Pile::Inbox, "nothing was filed");
+    assert_eq!(s.triage.as_ref().map(|t| t.position), Some(0));
+}

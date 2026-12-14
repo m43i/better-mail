@@ -60,6 +60,9 @@ pub struct State {
     pub selection: crate::selection::Selection,
     pub drag: Option<crate::selection::DragSession>,
     pub book_loading: bool,
+    /// The latest conversation snapshot requested has arrived; false while one loads or after
+    /// it failed.
+    pub book_ready: bool,
     pub book_request: u64,
     pub pile: mail_engine::threads::Pile,
     pub organize: crate::organize::Organize,
@@ -392,6 +395,7 @@ impl State {
         self.query.clear();
         self.filters = Default::default();
         self.page = Page::default();
+        self.stop_triage();
         self.clear_reader();
         self.load_page(false);
     }

@@ -196,9 +196,9 @@ impl State {
     }
 
     /// Whether an empty Focus means inbox zero: every account's inbox and the conversations
-    /// behind it have loaded without a warning.
+    /// behind it have loaded without a warning or error.
     pub fn focus_loaded(&self) -> bool {
-        !self.book_loading
+        self.book_ready
             && self.accounts.iter().all(|a| {
                 self.sections.get(&a.id).is_some_and(|g| {
                     g.loading.is_none() && g.warning.is_empty() && !g.inbox.is_empty()

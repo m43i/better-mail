@@ -99,7 +99,23 @@ fn focus_does_not_claim_inbox_zero_before_its_conversations_load() {
     let mut s = focus();
     s.book = Default::default();
     s.book_loading = true;
+    s.book_ready = false;
     let rt = runtime(s, 1180.);
     assert!(rt.find("focus-empty").is_none());
     assert!(rt.find("no-messages").is_none());
+}
+
+#[test]
+fn focus_does_not_claim_inbox_zero_after_its_conversation_snapshot_failed() {
+    let mut s = focus();
+    s.book = Default::default();
+    let request = s.book_request;
+    s.book_arrived(
+        request,
+        Err(mail_core::MailError::Invalid(
+            "The mail store is locked.".into(),
+        )),
+    );
+    let rt = runtime(s, 1180.);
+    assert!(rt.find("focus-empty").is_none());
 }

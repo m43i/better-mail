@@ -136,6 +136,7 @@ impl State {
             return;
         };
         self.book_request = self.book_request.wrapping_add(1);
+        self.book_ready = false;
         if self.book_loading {
             return;
         }
@@ -145,25 +146,36 @@ impl State {
         std::thread::spawn(move || {
             let result = Engine::open()
                 .and_then(|e| Ok((e.conversation_snapshot(&scope)?, e.unread_inbox_count()?)));
-            handle.update(move |s, _| {
-                s.book_loading = false;
-                if s.book_request == request {
-                    match result {
-                        Ok((book, unread)) => {
-                            s.set_unread_count(unread);
-                            s.book = book;
-                            s.reload_tags();
-                            if s.screen == Screen::Contacts {
-                                s.refresh_contact_threads();
-                            }
-                        }
-                        Err(err) => s.notice = err.to_string(),
-                    }
-                } else {
-                    s.reload_book();
-                }
-            });
+            handle.update(move |s, _| s.book_arrived(request, result));
         });
+    }
+    /// A conversation snapshot finished. Only the latest request counts; an older one asks
+    /// again.
+    pub(crate) fn book_arrived(
+        &mut self,
+        request: u64,
+        result: mail_core::Result<(mail_engine::threads::ThreadBook, u32)>,
+    ) {
+        self.book_loading = false;
+        if self.book_request != request {
+            self.reload_book();
+            return;
+        }
+        match result {
+            Ok((book, unread)) => {
+                self.set_unread_count(unread);
+                self.book = book;
+                self.book_ready = true;
+                self.reload_tags();
+                if self.screen == Screen::Contacts {
+                    self.refresh_contact_threads();
+                }
+            }
+            Err(err) => {
+                self.book_ready = false;
+                self.notice = err.to_string();
+            }
+        }
     }
     pub fn thread_for(&self, key: &MessageKey) -> Option<&Conversation> {
         self.book.containing(key)
