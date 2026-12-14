@@ -68,6 +68,8 @@ pub struct State {
     pub accounts: Vec<Account>,
     pub active: Option<Uuid>,
     pub unified: bool,
+    /// What the unified inbox view lists; see [`crate::focus`].
+    pub inbox_view: crate::focus::InboxView,
     pub collection: crate::collections::Collection,
     pub sections: std::collections::HashMap<Uuid, crate::inbox::Section>,
     pub expanded_accounts: std::collections::HashSet<Uuid>,
@@ -149,6 +151,7 @@ impl State {
                     s.dirty = true;
                 }
                 done(s, result);
+                s.resume_triage();
                 s.drain_notification_clicks();
                 s.open_pending_mail_link();
             });
@@ -190,16 +193,21 @@ impl State {
                 s.sync_native_calendar(true);
                 s.reload_tags();
                 s.reload_contacts();
-                if !s.accounts.is_empty() {
-                    s.sync_address_books();
-                    if let Some(handle) = s.handle.clone() {
-                        s.downloads.catch_up(handle);
-                    }
-                    s.reload_screening();
-                    s.all_inboxes();
-                }
+                s.open_accounts();
             },
         );
+    }
+    /// Starts the per-account work once the saved accounts are known, and opens Focus.
+    pub(crate) fn open_accounts(&mut self) {
+        if self.accounts.is_empty() {
+            return;
+        }
+        self.sync_address_books();
+        if let Some(handle) = self.handle.clone() {
+            self.downloads.catch_up(handle);
+        }
+        self.reload_screening();
+        self.show_focus();
     }
     pub fn load_page(&mut self, more: bool) {
         if self.collection.role.is_some() {
@@ -569,7 +577,7 @@ impl State {
         }
         self.login = LoginForm::default();
         self.active = Some(id);
-        self.all_inboxes();
+        self.show_focus();
         self.finish_account_setup();
     }
     pub fn remove_account(&mut self, id: Uuid) {
@@ -605,7 +613,7 @@ impl State {
                 s.expanded_accounts.remove(&id);
                 if let Some(a) = s.accounts.first() {
                     s.active = Some(a.id);
-                    s.all_inboxes();
+                    s.show_focus();
                     s.restore_settings_context();
                 } else {
                     let handle = s.handle.clone();

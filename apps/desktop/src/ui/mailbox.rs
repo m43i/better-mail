@@ -11,6 +11,10 @@ use mail_core::{Draft, ReplyMode, SpecialFolder};
 use mail_engine::threads::{MessageKey, Pile, ThreadEdit};
 use rune::{Color, El, TextStyle, col, el, icon, row};
 glyph!(BOLT, "M13 3 5 14h6l-1 7 8-11h-6z");
+glyph!(
+    FOCUS,
+    "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M12 7.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9 M12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2"
+);
 
 pub(super) const COMPACT_WIDTH: f32 = 870.;
 
@@ -287,27 +291,8 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
         ));
         accounts = accounts.child(folders);
     }
-    // Unread inbox mail across accounts; screened and routed conversations are not counted.
-    let unread: usize = s
-        .sections
-        .iter()
-        .map(|(&account, g)| {
-            g.page
-                .messages
-                .iter()
-                .filter(|m| {
-                    let key = MessageKey {
-                        account,
-                        folder: g.inbox.clone(),
-                        id: m.id.clone(),
-                    };
-                    s.edits.visible(&key, m).is_some_and(|m| !m.read)
-                        && s.thread_for(&key)
-                            .is_none_or(|t| s.shown_pile(t) == Pile::Inbox)
-                })
-                .count()
-        })
-        .sum();
+    // What Focus lists that is unread: inbox mail, Set aside and starred mail.
+    let unread = s.focus_unread();
     let header = row().h(HEADER_H).px(10.).center_y().child(
         press(
             row()
@@ -327,7 +312,8 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
         )
         .press_on_return(),
     );
-    let all_active = s.unified && s.pile == Pile::Inbox && s.tags.mail.is_none();
+    let focus_active = s.in_focus();
+    let inboxes_active = s.inbox_view_open() && !focus_active;
     let sidebar = col()
         .key("sidebar")
         .w(232.)
@@ -344,30 +330,24 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
                             .px(8.)
                             .pt(4.)
                             .gap(1.)
+                            .child(press(
+                                nav_row(p, &FOCUS, L::Focus.get(), focus_active, unread),
+                                "focus",
+                                L::Focus.get(),
+                                State::show_focus,
+                            ))
                             .child({
                                 let target = DropTarget::Pile(Pile::Inbox);
-                                let drop = look(s, &target);
-                                let count = if matches!(drop, Look::Over { .. }) {
-                                    0
-                                } else {
-                                    unread
-                                };
                                 drop_target(
                                     decorate(
                                         press(
-                                            nav_row(
-                                                p,
-                                                &INBOX,
-                                                L::AllInbox.get(),
-                                                all_active,
-                                                count,
-                                            ),
+                                            nav_row(p, &INBOX, L::Inboxes.get(), inboxes_active, 0),
                                             "all-inboxes",
-                                            L::AllInbox.get(),
+                                            L::Inboxes.get(),
                                             State::all_inboxes,
                                         ),
                                         p,
-                                        drop,
+                                        look(s, &target),
                                     ),
                                     target,
                                 )
@@ -552,6 +532,121 @@ fn pile_link(s: &State, p: Palette, pile: Pile, key: &str) -> El {
         None => link,
     }
 }
+/// Inbox zero: what an empty Focus says instead of "No messages".
+fn focus_empty(p: Palette) -> El {
+    col()
+        .key("focus-empty")
+        .w_full()
+        .py(48.)
+        .px(16.)
+        .gap(8.)
+        .center()
+        .child(icon(&THREAD_CHECK, 26.).color(p.accent))
+        .child(label(L::FocusEmpty.get(), STRONG, p.ink))
+        .child(
+            label(L::FocusEmptyHint.get(), META, p.muted)
+                .wrap()
+                .max_w(240.)
+                .align(rune::Align::Center),
+        )
+}
+/// Power through new as a labelled bar under the list header, with the number of unread
+/// messages it steps through. It shows only when there is something to power through.
+fn power_through_bar(s: &State, p: Palette) -> Option<El> {
+    if s.triage.is_some() || s.selecting() {
+        return None;
+    }
+    let count = s.power_through_queue().len();
+    if count == 0 {
+        return None;
+    }
+    let name = format!("{} ({count})", L::PowerThrough.get());
+    Some(
+        row().w_full().px(8.).pb(8.).child(
+            row()
+                .key("power-through")
+                .w_full()
+                .h(40.)
+                .pl(12.)
+                .pr(10.)
+                .gap(10.)
+                .center_y()
+                .radius(9.)
+                .fill(p.accent.alpha(0.12))
+                .border(1., p.accent.alpha(0.3))
+                .hover(p.accent.alpha(0.2))
+                .press(p.accent.alpha(0.28))
+                .label(name.clone())
+                .help(name)
+                .role("button")
+                .focusable(true)
+                .cursor(rune::Cursor::Pointer)
+                // Not held back while other work runs: the first message opens once it ends.
+                .on_press(State::start_triage)
+                .child(icon(&BOLT, 16.).color(p.accent))
+                .child(
+                    label(L::PowerThrough.get(), NAV_ON, p.ink)
+                        .grow(1.)
+                        .min_w(0.)
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .key("power-through-count")
+                        .min_w(22.)
+                        .h(20.)
+                        .px(6.)
+                        .center()
+                        .radius(10.)
+                        .fill(p.accent)
+                        .child(label(count.to_string(), FIGURE, p.on_accent)),
+                )
+                .child(icon(&ARROW, 13.).color(p.accent)),
+        ),
+    )
+}
+/// Accounts whose inbox could not be refreshed, each with a way to retry.
+fn account_warnings(s: &State, p: Palette, mut list: El) -> El {
+    for account in &s.accounts {
+        let id = account.id;
+        if let Some(group) = s.sections.get(&id)
+            && !group.warning.is_empty()
+        {
+            list = list.child(
+                row()
+                    .w_full()
+                    .mt(6.)
+                    .pl(12.)
+                    .pr(4.)
+                    .py(4.)
+                    .gap(8.)
+                    .center_y()
+                    .radius(8.)
+                    .border(1., p.rule)
+                    .child(dot(account_tint(id), 6.))
+                    .child(
+                        label(
+                            format!("{} · {}", account.email, group.warning),
+                            META,
+                            p.muted,
+                        )
+                        .wrap()
+                        .grow(1.)
+                        .shrink(),
+                    )
+                    .child(glyph_button(
+                        p,
+                        &format!("retry-{id}"),
+                        L::Refresh,
+                        &REFRESH,
+                        28.,
+                        move |s| s.load_inbox(id, false),
+                    )),
+            );
+        }
+    }
+    list
+}
 /// A quiet centred placeholder for empty lists.
 fn empty(p: Palette) -> El {
     col()
@@ -571,6 +666,8 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
             SpecialFolder::Sent => L::SentMail.get(),
             SpecialFolder::Drafts => L::Drafts.get(),
         }
+    } else if s.in_focus() {
+        L::Focus.get()
     } else if s.unified {
         pile_name(s.pile).get()
     } else {
@@ -589,18 +686,6 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
             }));
     }
     title = title.child(label(name, HEADING, p.ink).grow(1.).truncate());
-    if s.unified && s.pile == Pile::Inbox && s.triage.is_none() && tag_view.is_none() {
-        title = title.child(
-            icon_button(
-                p,
-                "power-through",
-                L::PowerThrough,
-                &BOLT,
-                State::start_triage,
-            )
-            .disabled(!s.has_unread_inbox()),
-        );
-    }
     if s.unified && matches!(s.pile, Pile::Screener | Pile::ScreenedOut) {
         let out = s.pile == Pile::ScreenedOut;
         title = title.child(
@@ -614,9 +699,6 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
             .checked(out)
             .fill(if out { p.selected } else { Color::TRANSPARENT }),
         );
-    }
-    if s.rows_selectable() {
-        title = title.child(super::selection::select_button(p));
     }
     title = title.child(icon_button(p, "refresh", L::Refresh, &REFRESH, |s| {
         s.load_page(false)
@@ -655,6 +737,28 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
         for row in results {
             list = list.child(entry(s, p, row.key, row.mail, row.date, row.address));
         }
+    } else if s.in_focus() {
+        let rows = s.list_rows();
+        let loading = s.sections.values().any(|g| g.loading.is_some());
+        if rows.is_empty() && !loading && s.sections.values().all(|g| g.warning.is_empty()) {
+            list = list.child(focus_empty(p));
+        }
+        let shown = rows.len();
+        for row in rows {
+            list = list.child(entry(s, p, row.key, row.mail, row.date, row.address));
+        }
+        list = account_warnings(s, p, list);
+        if shown >= s.timeline_limit && s.focus_rows().len() > s.timeline_limit {
+            list = list.child(more(button(
+                p,
+                "load-more",
+                L::More,
+                false,
+                |s: &mut State| {
+                    s.timeline_limit = s.timeline_limit.saturating_add(mail_core::PAGE_SIZE);
+                },
+            )));
+        }
     } else if s.unified {
         let has_more = s
             .inbox_messages(s.preferences.group_by_conversation)
@@ -669,51 +773,9 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
         for row in rows {
             list = list.child(entry(s, p, row.key, row.mail, row.date, row.address));
         }
-        for account in &s.accounts {
-            let id = account.id;
-            if let Some(group) = s.sections.get(&id)
-                && !group.warning.is_empty()
-            {
-                list = list.child(
-                    row()
-                        .w_full()
-                        .mt(6.)
-                        .pl(12.)
-                        .pr(4.)
-                        .py(4.)
-                        .gap(8.)
-                        .center_y()
-                        .radius(8.)
-                        .border(1., p.rule)
-                        .child(dot(account_tint(id), 6.))
-                        .child(
-                            label(
-                                format!("{} · {}", account.email, group.warning),
-                                META,
-                                p.muted,
-                            )
-                            .wrap()
-                            .grow(1.)
-                            .shrink(),
-                        )
-                        .child(glyph_button(
-                            p,
-                            &format!("retry-{id}"),
-                            L::Refresh,
-                            &REFRESH,
-                            28.,
-                            move |s| s.load_inbox(id, false),
-                        )),
-                );
-            }
-        }
-        if loading {
-            list = list.child(row().w_full().py(12.).center().child(label(
-                L::Working.get(),
-                META,
-                p.muted,
-            )));
-        } else if has_more {
+        list = account_warnings(s, p, list);
+        // The sync footer says the inboxes are being checked; the list only offers more.
+        if !loading && has_more {
             list = list.child(more(button(
                 p,
                 "load-more",
@@ -744,6 +806,7 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
         .border_sides([0., 1., 0., 0.], p.rule)
         .child(title)
         .children(selecting.then(|| super::selection::actions(s, p)))
+        .children(power_through_bar(s, p))
         .children(super::mail_search::chips(s, p).map(|chips| col().px(12.).pb(10.).child(chips)))
         .child(scroll(list).grow(1.))
         .children((!compact).then(|| super::sync_status::bar(s, p)));
@@ -832,8 +895,9 @@ fn collection_rows(s: &State, p: Palette, role: SpecialFolder, mut list: El) -> 
 fn more(control: El) -> El {
     row().w_full().pt(8.).center().child(control)
 }
-/// A list row: a fixed unread gutter keeps sender, subject and account on one left edge
-/// whether or not the dot shows; figures and badges sit on the right edge.
+/// A list row is a full-width card: sender, subject and account share its left edge, and the
+/// star, the Set aside mark in Focus, the unread dot and the date sit on its right edge. Chosen
+/// rows take an accent tint and outline; the open message takes the quieter selected fill.
 fn entry(
     s: &State,
     p: Palette,
@@ -847,10 +911,10 @@ fn entry(
         .thread_for(&key)
         .filter(|_| s.preferences.group_by_conversation);
     let selecting = s.selecting() && s.rows_selectable();
-    let chosen = s.selection.contains(&key);
+    let chosen = selecting && s.selection.contains(&key);
     // In selection mode only the chosen rows are highlighted.
-    let selected = chosen
-        || (!selecting
+    let open = !chosen
+        && (!selecting
             && (s.reader.pending.is_some() || s.selected.is_some())
             && (s.selected_key.as_ref() == Some(&key)
                 || thread
@@ -883,6 +947,17 @@ fn entry(
     if item.starred {
         top = top.child(icon(&STAR, 12.).color(p.accent));
     }
+    // In Focus a Set aside row says why it is listed.
+    if s.in_focus()
+        && s.thread_for(&key)
+            .is_some_and(|t| s.shown_pile(t) == Pile::SetAside)
+    {
+        top = top.child(icon(&BOOKMARK, 12.).color(p.muted).help(L::SetAside.get()));
+    }
+    if unread {
+        top =
+            top.child(dot(p.accent, 7.).key(format!("unread-{account}-{}-{}", key.folder, key.id)));
+    }
     if let Some(timestamp) = date.and_then(chrono::DateTime::from_timestamp_millis) {
         top = top.child(label(
             s.calendar.message_date(timestamp),
@@ -910,7 +985,7 @@ fn entry(
                 .gap(3.)
                 .center_y()
                 .radius(9.)
-                .fill(if selected { p.bg } else { p.hover })
+                .fill(if chosen || open { p.bg } else { p.hover })
                 .child(icon(&THREAD, 11.).color(p.muted))
                 .child(label(t.members.len().to_string(), FIGURE, p.muted)),
         );
@@ -945,7 +1020,6 @@ fn entry(
                 .child(label(address, META, p.faint).truncate().shrink()),
         );
     }
-    let unread_dot = dot(if unread { p.accent } else { Color::TRANSPARENT }, 7.);
     let trigger_key = if s.unified
         && s.sections
             .get(&account)
@@ -960,42 +1034,29 @@ fn entry(
     } else {
         format!("message-{account}-{}", item.id)
     };
-    // The check box takes the unread dot's place in selection mode, and fades in over it when
-    // the row is hovered otherwise; unread rows keep their bold text either way.
-    let check = || super::selection::row_check(s, p, &key, format!("select-{trigger_key}"));
-    let marker = if !s.rows_selectable() || s.edits.is_arrival(&key) {
-        unread_dot
-    } else if selecting {
-        check()
+    let fill = if chosen {
+        p.accent.alpha(0.14)
+    } else if open {
+        p.selected
     } else {
-        el().size(18., 18.)
-            .child(
-                row()
-                    .absolute(0., 0.)
-                    .size(18., 18.)
-                    .center()
-                    .group_opacity(1., 0.)
-                    .child(unread_dot),
-            )
-            .child(check().absolute(0., 0.))
+        Color::TRANSPARENT
     };
-    let gutter = col()
-        .w(if s.rows_selectable() { 18. } else { 8. })
-        .child(row().h(NAV.line_px()).center().child(marker));
     let entry = row()
         .w_full()
-        .pl(6.)
-        .pr(12.)
+        .px(12.)
         .py(if s.preferences.compact_list { 4. } else { 10. })
-        .gap(8.)
         .radius(8.)
-        .fill(if selected {
-            p.selected
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(if selected { p.selected } else { p.hover })
-        .child(gutter)
+        .fill(fill)
+        .border(
+            1.,
+            if chosen {
+                p.accent.alpha(0.55)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover(if chosen || open { fill } else { p.hover })
+        .a11y_selected(chosen)
         .child(text);
     if s.edits.is_arrival(&key) {
         return entry.key(trigger_key).label(subject);

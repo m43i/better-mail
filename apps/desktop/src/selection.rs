@@ -25,8 +25,6 @@ pub struct Selection {
     anchor: Option<MessageKey>,
     /// Where Shift+arrow keys extend the range to.
     lead: Option<MessageKey>,
-    /// Shows a check box on every row, so clicks choose rows without modifier keys.
-    pub picking: bool,
     /// Rows waiting for confirmation before they are deleted permanently.
     pub confirm_permanent: Option<Vec<MessageKey>>,
     pub menu: Option<BulkMenu>,
@@ -277,6 +275,11 @@ impl State {
         if self.unified && self.pile != Pile::Inbox {
             return self.member_rows(self.pile_rows());
         }
+        if self.in_focus() {
+            let mut rows = self.focus_rows();
+            rows.truncate(self.timeline_limit);
+            return self.member_rows(rows);
+        }
         if self.unified {
             return self
                 .inbox_rows()
@@ -355,14 +358,14 @@ impl State {
             .collect()
     }
 
-    /// Selection mode shows check boxes and the bulk toolbar.
+    /// Selection mode tints the chosen rows and shows the bulk toolbar.
     pub fn selecting(&self) -> bool {
-        self.selection.picking || !self.selection.is_empty()
+        !self.selection.is_empty()
     }
 
     /// A click on a row. Returns `true` when the click changed the selection instead of
-    /// opening the message: Ctrl/Cmd toggles the row, Shift selects the range from the anchor,
-    /// and in picking mode a plain click toggles.
+    /// opening the message: Ctrl/Cmd toggles the row and Shift selects the range from the
+    /// anchor.
     pub fn click_row(&mut self, key: &MessageKey, mods: rune::Mods) -> bool {
         self.selection.revision = self.selection.revision.wrapping_add(1);
         if !self.rows_selectable() {
@@ -380,7 +383,7 @@ impl State {
             self.selection.lead = Some(key.clone());
             return true;
         }
-        if mods.primary() || self.selection.picking {
+        if mods.primary() {
             self.toggle_row(key);
             return true;
         }
@@ -396,7 +399,6 @@ impl State {
     pub fn toggle_row(&mut self, key: &MessageKey) {
         self.selection.revision = self.selection.revision.wrapping_add(1);
         if self.selection.is_empty()
-            && !self.selection.picking
             && let Some(open) = self.open_row().filter(|open| open != key)
         {
             self.selection.keys.push(open);
@@ -747,9 +749,6 @@ impl State {
             })
             .collect();
         self.prune_selection();
-        if self.selection.is_empty() {
-            self.selection.picking = false;
-        }
         StagedFiling {
             selection_revision: self.selection.revision,
             messages,
@@ -815,9 +814,6 @@ impl State {
             }
         }
         self.prune_selection();
-        if self.selection.is_empty() && failed_rows.is_empty() {
-            self.selection.picking = false;
-        }
     }
 
     fn filing_notice(

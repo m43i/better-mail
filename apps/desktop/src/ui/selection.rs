@@ -1,5 +1,5 @@
-//! Choosing several rows: check boxes, the bulk toolbar and its menus, sidebar drop targets
-//! and the pile of cards that follows the pointer while rows are dragged.
+//! Choosing several rows: the bulk toolbar and its menus, sidebar drop targets and the pile of
+//! cards that follows the pointer while rows are dragged. Chosen rows show it on their card.
 use super::components::*;
 use crate::ui::select::LightDismiss;
 use crate::{
@@ -14,10 +14,6 @@ use mail_engine::{
 use rune::{Align, Color, Cursor, DragPayload, El, Side, Spring, col, el, icon, row};
 
 glyph!(CHECK, "m6 12.5 4 4 8-9");
-glyph!(
-    CHECKLIST,
-    "M4 6.5l1.6 1.6L8.5 5 M4 13.5l1.6 1.6 2.9-3.1 M11 7h9 M11 14h9 M4 19h4 M11 19h9"
-);
 glyph!(STACK, "M5 9h14v11H5z M7 6h10 M9 3h6");
 
 /// Width of the dragged cards and where the pointer holds them.
@@ -25,36 +21,6 @@ const CARD: [f32; 2] = [252., 62.];
 const GRAB: [f32; 2] = [30., 24.];
 /// Cards shrink to this while over the sidebar, so the rows under them stay readable.
 const SIDEBAR_SCALE: f32 = 0.58;
-
-/// The round check box at the start of a row. Hidden until the row is hovered unless the list
-/// is in selection mode.
-pub(super) fn row_check(s: &State, p: Palette, key: &MessageKey, element: String) -> El {
-    let on = s.selection.contains(key);
-    let target = key.clone();
-    let mut check = row()
-        .key(element)
-        .size(18., 18.)
-        .radius(9.)
-        .center()
-        .border(1.5, if on { p.accent } else { p.muted })
-        .fill(if on { p.accent } else { p.card })
-        .hover_border(p.accent)
-        .cursor(Cursor::Pointer)
-        .role("checkbox")
-        .checked(on)
-        .label(L::SelectMessage.get())
-        .focusable(true)
-        .children(on.then(|| icon(&CHECK, 13.).color(p.on_accent)))
-        .on_press(move |s: &mut State| {
-            if s.busy.is_none() {
-                s.toggle_row(&target);
-            }
-        });
-    if !s.selecting() {
-        check = check.group_opacity(0., 1.);
-    }
-    check
-}
 
 /// Makes a list row choose, open and drag: Ctrl/Cmd and Shift clicks change the selection,
 /// a plain click opens the message, and dragging carries the row or the whole selection.
@@ -67,7 +33,6 @@ pub(super) fn row_behaviour(
     let dragged = s.drag.as_ref().is_some_and(|d| d.rows.contains(&key));
     let source = key.clone();
     entry
-        .hover_group()
         .opacity(if dragged { 0.38 } else { 1. })
         .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             if s.busy.is_none() && !s.click_row(&key, tx.mods()) {
@@ -189,13 +154,6 @@ fn count_pill(p: Palette, eligible: usize, total: usize) -> El {
         .radius(9.)
         .fill(p.accent)
         .child(label(text, FIGURE, p.on_accent))
-}
-
-/// The header button that turns check boxes on for every row.
-pub(super) fn select_button(p: Palette) -> El {
-    icon_button(p, "select-messages", L::SelectMessages, &CHECKLIST, |s| {
-        s.selection.picking = true
-    })
 }
 
 /// The list header in selection mode: the count, Select all and a way out.

@@ -19,7 +19,7 @@ impl State {
                         && self.tags.mail.is_none()
                         && self
                             .current_thread()
-                            .is_some_and(|t| t.id == id && self.shown_pile(t) != self.pile)
+                            .is_some_and(|t| t.id == id && !self.keeps_in_view(t))
                     {
                         self.clear_reader();
                     }

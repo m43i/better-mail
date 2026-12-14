@@ -124,7 +124,8 @@ impl FromIterator<Conversation> for ThreadBook {
         book
     }
 }
-/// A mailbox snapshot includes complete conversations for loaded rows and filed or tagged mail.
+/// A mailbox snapshot includes complete conversations for loaded rows, filed or tagged mail, and
+/// the mail Focus lists: unread inbox messages and starred messages in any folder.
 pub enum ConversationScope {
     All,
     Mailbox(Vec<MessageKey>),
@@ -136,6 +137,16 @@ pub enum ThreadEdit {
     MoveMessage(MessageKey, Uuid),
     Split(MessageKey),
 }
+/// Starred messages in every folder, for Focus.
+pub(crate) const STARRED_INDEX: &str = "CREATE INDEX IF NOT EXISTS starred_messages
+    ON thread_messages(thread) WHERE json_extract(CAST(data AS TEXT),'$.starred')=1;";
+/// Indexed unread messages in each account's inbox folders, with their conversation's pile.
+const UNREAD_INBOX: &str = "FROM accounts a
+    CROSS JOIN cache c ON c.account=a.id AND c.kind='folders' AND c.folder='' AND c.resource=''
+    CROSS JOIN json_each(CAST(c.data AS TEXT)) f
+    CROSS JOIN thread_messages m INDEXED BY unread_by_mailbox ON m.account=c.account AND m.folder=json_extract(f.value,'$.id')
+    JOIN threads t ON t.id=m.thread
+    WHERE json_extract(f.value,'$.inbox')=1 AND json_extract(CAST(m.data AS TEXT),'$.read')=0";
 fn new_thread(tx: &Transaction<'_>) -> rusqlite::Result<String> {
     let id = Uuid::new_v4().to_string();
     tx.execute("INSERT INTO threads(id) VALUES(?)", [&id])?;
@@ -279,16 +290,14 @@ impl Engine {
     }
     /// Count all indexed unread inbox messages, respecting the local filing and screening rules.
     pub fn unread_inbox_count(&self) -> Result<u32> {
-        self.db.query_row(
-            "SELECT count(*) FROM accounts a
-             CROSS JOIN cache c ON c.account=a.id AND c.kind='folders' AND c.folder='' AND c.resource=''
-             CROSS JOIN json_each(CAST(c.data AS TEXT)) f
-             CROSS JOIN thread_messages m INDEXED BY unread_by_mailbox ON m.account=c.account AND m.folder=json_extract(f.value,'$.id')
-             JOIN threads t ON t.id=m.thread
-             WHERE json_extract(f.value,'$.inbox')=1
-               AND json_extract(CAST(m.data AS TEXT),'$.read')=0 AND t.pile='inbox'",
-            [], |r| r.get::<_,i64>(0),
-        ).map(|n| u32::try_from(n).unwrap_or(u32::MAX)).map_err(service("Unread inbox count"))
+        self.db
+            .query_row(
+                &format!("SELECT count(*) {UNREAD_INBOX} AND t.pile='inbox'"),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+            .map_err(service("Unread inbox count"))
     }
     /// Resolve native notification actions against the current local message index.
     pub fn indexed_summary(&self, key: &MessageKey) -> Result<Option<Summary>> {
@@ -362,6 +371,8 @@ impl Engine {
                     SELECT v.thread FROM json_each(?1) j JOIN thread_messages v ON v.account=json_extract(j.value,'$[0]') AND v.folder=json_extract(j.value,'$[1]') AND v.remote=json_extract(j.value,'$[2]')
                     UNION SELECT id FROM threads WHERE pile!='inbox'
                     UNION SELECT thread FROM conversation_tags
+                    UNION SELECT thread FROM thread_messages INDEXED BY starred_messages WHERE json_extract(CAST(data AS TEXT),'$.starred')=1
+                    UNION SELECT m.thread {UNREAD_INBOX}
                 ) ORDER BY m.rowid DESC")).map_err(db)?;
                 stmt.query([ids]).map_err(db)?
             }
