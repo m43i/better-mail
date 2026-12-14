@@ -120,3 +120,27 @@ fn each_dashed_side_should_be_stroked_at_its_own_width() {
     assert!(is_blue(&canvas, 1, 22));
     assert!(is_blue(&canvas, 114, 22));
 }
+
+#[test]
+fn a_single_thick_side_should_paint_its_whole_width() {
+    // A 20px top border on a 10px tall box: the outer box is 30px tall, so the border runs
+    // well past the middle of the box.
+    let canvas = render(
+        "<div style='width:100px;height:10px;border-top:20px solid #0000ff;border-radius:8px'></div>",
+    );
+    assert!(is_blue(&canvas, 50, 1));
+    assert!(is_blue(&canvas, 50, 18));
+    assert_eq!(pixel(&canvas, 50, 24), WHITE);
+}
+
+#[test]
+fn a_thick_top_with_thin_sides_should_paint_the_top_to_its_inner_edge() {
+    let canvas = render(
+        "<div style='width:100px;height:10px;border:2px solid #0000ff;border-top:20px solid #ff0000;border-bottom:none;border-radius:12px'></div>",
+    );
+    assert_eq!(pixel(&canvas, 52, 18), [255, 0, 0]);
+    assert_eq!(pixel(&canvas, 52, 24), WHITE);
+    // The thin sides continue below the top border, down into the bottom corners.
+    assert!(is_blue(&canvas, 0, 20));
+    assert!(is_blue(&canvas, 102, 20));
+}
