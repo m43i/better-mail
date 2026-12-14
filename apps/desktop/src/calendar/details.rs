@@ -25,8 +25,8 @@ const SUMMARY_VALUE: TextStyle = TextStyle::new(14.5, 600.);
 const FIELD: TextStyle = TextStyle::new(13.5, 450.);
 
 /// The meeting link card: the address in a read-only field with a copy control, and the join
-/// button beside the card's title.
-fn meeting(p: Palette, link: &MeetingLink) -> El {
+/// button beside the card's title, or under the address when the card is narrow.
+fn meeting(p: Palette, link: &MeetingLink, narrow: bool) -> El {
     let name = L::JoinMeeting
         .get()
         .replace("{service}", super::views::service_name(link.service));
@@ -34,7 +34,7 @@ fn meeting(p: Palette, link: &MeetingLink) -> El {
     let copy = link.url.clone();
     let join = row()
         .key("join-meeting")
-        .h(32.)
+        .h(if narrow { 38. } else { 32. })
         .px(12.)
         .gap(7.)
         .center()
@@ -87,8 +87,14 @@ fn meeting(p: Palette, link: &MeetingLink) -> El {
         .focusable(true)
         .cursor(rune::Cursor::Pointer)
         .on_press(move |_: &mut State, tx: &mut Tx| tx.copy(copy.clone()));
-    section_card(p, "event-meeting", L::MeetingLink.get(), Some(join))
-        .child(row().w_full().gap(8.).center_y().child(field).child(copy))
+    let address = row().w_full().gap(8.).center_y().child(field).child(copy);
+    if narrow {
+        section_card(p, "event-meeting", L::MeetingLink.get(), None)
+            .child(address)
+            .child(join.w_full())
+    } else {
+        section_card(p, "event-meeting", L::MeetingLink.get(), Some(join)).child(address)
+    }
 }
 
 /// How many people an appointment invites and how they replied.
@@ -169,30 +175,66 @@ fn summary_column(
         .child(value)
         .children((!detail.is_empty()).then(|| {
             label(&detail, META, p.muted)
-                .wrap()
-                .max_lines(2)
+                .wrap_anywhere()
                 .selectable(true)
                 .help(detail)
         }))
 }
 
-/// Date and time, organizer and guests side by side, divided by hairlines.
-fn summary(p: Palette, event: &Appointment) -> El {
+/// The day the summary names and the line beneath it: the clock times, or for an appointment
+/// spanning days where it ends, with the end's year when it falls in another year.
+fn when_lines(event: &Appointment) -> (chrono::NaiveDate, String) {
+    use chrono::{Datelike, Local};
     let locale = crate::i18n::calendar_locale();
     let (first, end) = event.when.days();
     let last = end.pred_opt().unwrap_or(first);
-    let (date, time) = if first == last {
-        (first, clock(event))
-    } else {
-        let short = |d: chrono::NaiveDate| d.format_localized("%-d %b", locale).to_string();
-        (
-            first,
-            L::DateSpan
-                .get()
-                .replace("{start}", &short(first))
-                .replace("{end}", &short(last)),
-        )
-    };
+    if first == last {
+        return (first, clock(event));
+    }
+    match event.when {
+        When::Timed { start, end } => {
+            let (start, end) = (start.with_timezone(&Local), end.with_timezone(&Local));
+            let until = if end.year() == start.year() {
+                "%a %-d %b, %H:%M"
+            } else {
+                "%a %-d %b %Y, %H:%M"
+            };
+            (
+                first,
+                format!(
+                    "{} – {}",
+                    start.format("%H:%M"),
+                    end.format_localized(until, locale)
+                ),
+            )
+        }
+        When::AllDay { .. } => {
+            let day = |d: chrono::NaiveDate, year: bool| {
+                d.format_localized(if year { "%-d %b %Y" } else { "%-d %b" }, locale)
+                    .to_string()
+            };
+            let year = first.year() != last.year();
+            (
+                first,
+                L::DateSpan
+                    .get()
+                    .replace("{start}", &day(first, false))
+                    .replace("{end}", &day(last, year)),
+            )
+        }
+    }
+}
+
+/// Below this card width the summary's columns stack and the meeting and guest cards put
+/// their controls under the text, so nothing essential is cut short.
+pub(super) const NARROW_BELOW: f32 = 460.;
+
+/// Date and time, organizer and guests side by side, divided by hairlines; stacked one under
+/// another when the card is narrower than [`NARROW_BELOW`].
+fn summary(p: Palette, event: &Appointment, width: f32) -> El {
+    let locale = crate::i18n::calendar_locale();
+    let stacked = width < NARROW_BELOW;
+    let (date, time) = when_lines(event);
     let date_value = row()
         .gap(5.)
         .min_w(0.)
@@ -229,8 +271,9 @@ fn summary(p: Palette, event: &Appointment) -> El {
             .child(person_avatar(p, &shown, host, 20., p.card))
             .child(
                 label(&shown, SUMMARY_VALUE, p.ink)
-                    .shrink()
-                    .truncate()
+                    .grow(1.)
+                    .min_w(0.)
+                    .wrap_anywhere()
                     .selectable(true)
                     .help(host),
             );
@@ -253,16 +296,30 @@ fn summary(p: Palette, event: &Appointment) -> El {
             p,
             "event-summary-guests",
             L::Guests,
-            (label(&people, SUMMARY_VALUE, p.ink).truncate(), &people),
+            (label(&people, SUMMARY_VALUE, p.ink).wrap(), &people),
             replies,
         ));
     }
-    let mut line = row().key("event-summary").w_full().gap(16.);
+    let mut line = if stacked {
+        col().gap(12.)
+    } else {
+        row().gap(16.)
+    }
+    .key("event-summary")
+    .w_full();
     for (i, column) in columns.into_iter().enumerate() {
         if i > 0 {
-            line = line.child(el().w(1.).h(46.).self_center().fill(p.rule));
+            line = line.child(if stacked {
+                el().w_full().h(1.).fill(p.rule)
+            } else {
+                el().w(1.).h(46.).self_center().fill(p.rule)
+            });
         }
-        line = line.child(column);
+        line = line.child(if stacked {
+            column.w_full().grow(0.)
+        } else {
+            column
+        });
     }
     line
 }
@@ -283,10 +340,18 @@ fn fact(p: Palette, glyph: &'static rune::Icon, text: impl Into<String>) -> El {
         )
 }
 
-pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointment) -> El {
+/// `width` is the width of the card's content.
+pub(super) fn view(
+    s: &State,
+    p: Palette,
+    source: Option<Uuid>,
+    event: &Appointment,
+    width: f32,
+) -> El {
     let source_name = super::views::calendar_name(s, source, event);
     let color = super::views::event_color(s, source, event, p);
     let title = super::views::title_of(event);
+    let narrow = width < NARROW_BELOW;
     let close = |s: &mut State| {
         s.calendar.detail = None;
         s.calendar.delete_prompt = None;
@@ -345,7 +410,7 @@ pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointm
                         .child(label(super::views::service_name(link.service), META, p.ink))
                 })),
         )
-        .child(summary(p, event));
+        .child(summary(p, event, width));
     let master = LocalAppointment::master_id(&event.id);
     let record = source
         .is_none()
@@ -386,10 +451,10 @@ pub(super) fn view(s: &State, p: Palette, source: Option<Uuid>, event: &Appointm
         .meeting_link()
         .or_else(|| record.and_then(|r| find_meeting_link(&r.notes)));
     if let Some(link) = link {
-        card = card.child(meeting(p, &link));
+        card = card.child(meeting(p, &link, narrow));
     }
     if !event.scheduling.guests.is_empty() {
-        card = card.child(guests(s, p, event));
+        card = card.child(guests(s, p, event, narrow));
     }
     if let Some(record) = record
         && !record.notes.trim().is_empty()
@@ -529,7 +594,8 @@ fn reply_chip(p: Palette, reply: Option<mail_core::invitations::Rsvp>) -> El {
     status_chip(p, name.get(), color)
 }
 
-fn guests(s: &State, p: Palette, event: &Appointment) -> El {
+/// The guest list; a narrow card puts each reply under the guest so addresses keep their room.
+fn guests(s: &State, p: Palette, event: &Appointment, narrow: bool) -> El {
     let refresh = icon_button(
         p,
         "refresh-guests",
@@ -563,24 +629,60 @@ fn guests(s: &State, p: Palette, event: &Appointment) -> El {
                     .help(&guest.email),
             );
         }
-        list = list.child(
-            row()
-                .key(format!("guest-{}", guest.email))
-                .w_full()
-                .gap(10.)
-                .center_y()
-                .child(person_avatar(p, &guest.name, &guest.email, 34., p.card))
-                .child(person)
-                .child(reply_chip(p, guest.reply)),
-        );
+        let chip = reply_chip(p, guest.reply);
+        let row = row()
+            .key(format!("guest-{}", guest.email))
+            .w_full()
+            .gap(10.)
+            .child(person_avatar(p, &guest.name, &guest.email, 34., p.card));
+        list = list.child(if narrow {
+            row.child(person.gap(4.).child(chip.self_start()))
+        } else {
+            row.center_y().child(person).child(chip)
+        });
     }
     list
 }
 
 #[cfg(test)]
 mod tests {
-    use super::GuestSummary;
-    use mail_core::calendar::Guest;
+    use super::{GuestSummary, when_lines};
+    use chrono::{Local, NaiveDate, TimeZone};
+    use mail_core::calendar::{Appointment, Guest, When};
+
+    fn timed(from: (i32, u32, u32, u32), to: (i32, u32, u32, u32)) -> Appointment {
+        let at = |(y, m, d, h)| Local.with_ymd_and_hms(y, m, d, h, 0, 0).unwrap().to_utc();
+        Appointment {
+            calendar_id: None,
+            id: "late".into(),
+            title: "Late shift".into(),
+            location: String::new(),
+            scheduling: Default::default(),
+            meeting: None,
+            when: When::Timed {
+                start: at(from),
+                end: at(to),
+            },
+        }
+    }
+
+    #[test]
+    fn an_appointment_past_midnight_should_show_when_it_starts_and_ends() {
+        let event = timed((2026, 12, 15, 22), (2026, 12, 16, 2));
+        assert_eq!(
+            when_lines(&event),
+            (
+                NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(),
+                "22:00 – Wed 16 Dec, 02:00".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn an_appointment_into_the_new_year_should_name_the_year_it_ends() {
+        let event = timed((2026, 12, 31, 22), (2027, 1, 1, 2));
+        assert_eq!(when_lines(&event).1, "22:00 – Fri 1 Jan 2027, 02:00");
+    }
 
     #[test]
     fn the_guest_summary_should_count_people_and_their_replies() {

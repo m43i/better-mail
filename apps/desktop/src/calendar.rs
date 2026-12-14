@@ -42,6 +42,9 @@ pub struct Calendar {
     pub preferences: CalendarPreferences,
     options: Option<CalendarPreferences>,
     pub events: Vec<(Option<Uuid>, Appointment)>,
+    /// Today's appointments while the period in view leaves today out, loaded on their own so
+    /// the sidebar can still list them.
+    today: Vec<(Option<Uuid>, Appointment)>,
     pub(crate) collections: std::collections::BTreeMap<Uuid, Vec<CalendarCollection>>,
     pub local_records: std::collections::HashMap<String, mail_engine::LocalAppointment>,
     pub delete_prompt: Option<(Option<Uuid>, String)>,
@@ -77,6 +80,7 @@ impl Default for Calendar {
             preferences: CalendarPreferences::default(),
             options: None,
             events: vec![],
+            today: vec![],
             collections: Default::default(),
             local_records: Default::default(),
             delete_prompt: None,
@@ -98,6 +102,80 @@ impl Default for Calendar {
     }
 }
 impl Calendar {
+    /// Removes one appointment from both the period's and today's appointments.
+    pub(crate) fn forget(&mut self, account: Option<Uuid>, id: &str) {
+        for list in [&mut self.events, &mut self.today] {
+            list.retain(|(source, e)| *source != account || e.id != id);
+        }
+    }
+
+    /// Drops every appointment of a removed account.
+    pub(crate) fn forget_source(&mut self, account: Option<Uuid>) {
+        for list in [&mut self.events, &mut self.today] {
+            list.retain(|(source, _)| *source != account);
+        }
+    }
+
+    fn replace_today(&mut self, account: Option<Uuid>, rows: Vec<Appointment>) {
+        let today = today_range();
+        self.today.retain(|(source, _)| *source != account);
+        self.today.extend(
+            rows.into_iter()
+                .filter(|e| today.is_some_and(|day| day.contains(e)))
+                .map(|e| (account, e)),
+        );
+    }
+
+    /// Starts loading the period in view: appointments outside it go, except today's, which
+    /// move apart while the period leaves today out. Returns the period's range and, in that
+    /// case, today's range to load as well.
+    fn begin_load(&mut self) -> Option<(DateRange, Option<DateRange>)> {
+        let range = self.range()?;
+        let day = today_range()?;
+        let same = |a: &(Option<Uuid>, Appointment), b: &(Option<Uuid>, Appointment)| {
+            a.0 == b.0 && a.1.id == b.1.id
+        };
+        // What the period showed of today is current; today's own load covers the rest.
+        let mut today: Vec<_> = self
+            .events
+            .iter()
+            .filter(|(_, e)| day.contains(e))
+            .cloned()
+            .collect();
+        for kept in std::mem::take(&mut self.today) {
+            if !today.iter().any(|shown| same(shown, &kept)) {
+                today.push(kept);
+            }
+        }
+        self.events.retain(|(_, e)| range.contains(e));
+        let separate = !covers(range, day.start);
+        if separate {
+            self.today = today;
+        } else {
+            for kept in today {
+                if !self.events.iter().any(|shown| same(shown, &kept)) {
+                    self.events.push(kept);
+                }
+            }
+        }
+        Some((range, separate.then_some(day)))
+    }
+
+    /// Today's visible appointments, whichever period is in view.
+    pub(crate) fn todays<'a>(
+        &'a self,
+        tags: &'a TagBook,
+    ) -> impl Iterator<Item = &'a (Option<Uuid>, Appointment)> {
+        let today = Local::now().date_naive();
+        let list = if self.range().is_some_and(|range| covers(range, today)) {
+            &self.events
+        } else {
+            &self.today
+        };
+        list.iter()
+            .filter(move |(source, e)| on_day(e, today) && self.visible(tags, *source, e))
+    }
+
     fn replace_events(&mut self, account: Option<Uuid>, rows: Vec<Appointment>) {
         if self.editor.is_none()
             && let Some((source, detail)) = &mut self.detail
@@ -218,11 +296,24 @@ impl Calendar {
         day: NaiveDate,
         tags: &'a TagBook,
     ) -> impl Iterator<Item = &'a (Option<Uuid>, Appointment)> {
-        self.events.iter().filter(move |(source, e)| {
-            let (a, b) = e.when.days();
-            day >= a && day < b && self.visible(tags, *source, e)
-        })
+        self.events
+            .iter()
+            .filter(move |(source, e)| on_day(e, day) && self.visible(tags, *source, e))
     }
+}
+fn on_day(e: &Appointment, day: NaiveDate) -> bool {
+    let (a, b) = e.when.days();
+    day >= a && day < b
+}
+fn covers(range: DateRange, day: NaiveDate) -> bool {
+    range.start <= day && day < range.end
+}
+fn today_range() -> Option<DateRange> {
+    let start = Local::now().date_naive();
+    Some(DateRange {
+        start,
+        end: start.succ_opt()?,
+    })
 }
 impl State {
     pub fn visit_calendar(&mut self, day: NaiveDate, period: Period) {
@@ -266,7 +357,10 @@ impl State {
         }
     }
     pub fn reload_calendar(&mut self) {
-        let (Some(handle), Some(range)) = (self.handle.clone(), self.calendar.range()) else {
+        let Some((range, today)) = self.calendar.begin_load() else {
+            return;
+        };
+        let Some(handle) = self.handle.clone() else {
             return;
         };
         self.calendar.request = self.calendar.request.wrapping_add(1);
@@ -277,41 +371,27 @@ impl State {
             .collect::<Vec<_>>();
         self.calendar.pending = sources.len();
         self.calendar.warnings.clear();
-        self.calendar
-            .events
-            .retain(|(_, event)| range.contains(event));
         for (account, name) in sources {
             let handle = handle.clone();
             std::thread::spawn(move || {
-                let result = Engine::open().and_then(|mut e| match account {
-                    Some(id) => e
-                        .calendar_agenda_with_saved(id, range, |agenda| {
-                            let agenda = agenda.clone();
-                            handle.update_if(move |s, _| {
-                                if s.calendar.request != request {
-                                    return false;
-                                }
-                                s.calendar.replace_agenda(Some(id), agenda);
+                let current = move |s: &State| s.calendar.request == request;
+                let mut engine = Engine::open();
+                let result = match &mut engine {
+                    Ok(e) => load_agenda(e, account, range, |agenda| {
+                        handle.update_if(move |s, _| {
+                            current(s) && {
+                                s.calendar.replace_agenda(account, agenda);
                                 true
-                            });
-                        })
-                        .map(|s| (s.value, s.warning, None)),
-                    None => e.local_agenda(range).map(|v| {
-                        (
-                            CalendarAgenda {
-                                events: v.events,
-                                ..Default::default()
-                            },
-                            None,
-                            Some(v.records),
-                        )
+                            }
+                        });
                     }),
-                });
+                    Err(err) => Err(err.to_string()),
+                };
                 handle.update(move |s, _| {
-                    let c = &mut s.calendar;
-                    if c.request != request {
+                    if !current(s) {
                         return;
                     }
+                    let c = &mut s.calendar;
                     c.pending = c.pending.saturating_sub(1);
                     match result {
                         Ok((agenda, warning, local)) => {
@@ -326,9 +406,60 @@ impl State {
                         Err(err) => c.warnings.push(format!("{name} · {err}")),
                     }
                 });
+                // Today's appointments, for the sidebar, when the period leaves today out.
+                let (Some(day), Ok(e)) = (today, &mut engine) else {
+                    return;
+                };
+                let publish = |agenda: CalendarAgenda| {
+                    handle.update_if(move |s, _| {
+                        current(s) && {
+                            s.calendar.replace_today(account, agenda.events);
+                            true
+                        }
+                    });
+                };
+                if let Ok((agenda, _, local)) = load_agenda(e, account, day, publish) {
+                    handle.update(move |s, _| {
+                        if current(s) {
+                            s.calendar.local_records.extend(local.into_iter().flatten());
+                            s.calendar.replace_today(account, agenda.events);
+                        }
+                    });
+                }
             });
         }
     }
+}
+
+type Loaded = (
+    CalendarAgenda,
+    Option<String>,
+    Option<std::collections::HashMap<String, mail_engine::LocalAppointment>>,
+);
+
+/// Loads one source's appointments in `range`, publishing the saved copy first for accounts.
+fn load_agenda(
+    engine: &mut Engine,
+    account: Option<Uuid>,
+    range: DateRange,
+    publish: impl FnOnce(CalendarAgenda),
+) -> Result<Loaded, String> {
+    match account {
+        Some(id) => engine
+            .calendar_agenda_with_saved(id, range, |agenda| publish(agenda.clone()))
+            .map(|s| (s.value, s.warning, None)),
+        None => engine.local_agenda(range).map(|v| {
+            (
+                CalendarAgenda {
+                    events: v.events,
+                    ..Default::default()
+                },
+                None,
+                Some(v.records),
+            )
+        }),
+    }
+    .map_err(|err| err.to_string())
 }
 impl State {
     /// Saves a visibility change made outside the options dialog.

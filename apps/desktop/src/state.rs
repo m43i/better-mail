@@ -589,7 +589,7 @@ impl State {
                 s.contacts.sync_errors.remove(&id);
                 s.reload_contacts();
                 s.calendar.collections.remove(&id);
-                s.calendar.events.retain(|(source, _)| *source != Some(id));
+                s.calendar.forget_source(Some(id));
                 if s.calendar.preferences.publish_to_desktop {
                     s.sync_native_calendar(true);
                 }
