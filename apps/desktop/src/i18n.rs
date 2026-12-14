@@ -364,6 +364,8 @@ catalog! {
     WaitingHistory: "Import paused · retrying soon","Import pausiert · neuer Versuch in Kürze","Import en pause · nouvel essai bientôt";
     CheckingMail: "Checking for new mail…","Neue Nachrichten werden abgerufen …","Recherche de nouveaux messages…";
     UpToDate: "Up to date · {time}","Aktuell · {time}","À jour · {time}";
+    AccountNotChecked: "One account couldn’t be checked","Ein Konto konnte nicht abgerufen werden","Un compte n’a pas pu être vérifié";
+    AccountsNotChecked: "{count} accounts couldn’t be checked","{count} Konten konnten nicht abgerufen werden","{count} comptes n’ont pas pu être vérifiés";
     SyncStatus: "Sync status","Synchronisierungsstatus","État de la synchronisation";
     Browser: "Complete sign-in in your browser…","Anmeldung im Browser abschließen …","Terminez la connexion dans votre navigateur…";
     Mail: "Mail","E-Mail","Courrier";

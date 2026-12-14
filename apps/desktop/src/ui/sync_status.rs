@@ -8,6 +8,8 @@ use rune::{El, LoopSpec, col, el, icon, row};
 pub(super) struct Status {
     pub text: String,
     pub progress: Option<Option<f32>>,
+    /// Every account answered the last check; only then does the footer show a check mark.
+    pub up_to_date: bool,
 }
 
 fn count(n: i64) -> String {
@@ -24,7 +26,7 @@ fn count(n: i64) -> String {
 }
 
 /// One short sentence per state, most specific first: the offline history import, then accounts
-/// being checked, then when mail was last up to date. Counts appear only when they say
+/// being checked, then accounts that could not be checked, then when mail was last up to date. Counts appear only when they say
 /// something, so no state reads "0 of" anything.
 pub(super) fn status(s: &State) -> Option<Status> {
     use crate::mail_reader::HistoryStatus;
@@ -42,6 +44,7 @@ pub(super) fn status(s: &State) -> Option<Status> {
                 progress: Some(
                     (p.folders > 0).then(|| p.folders_checked as f32 / p.folders as f32),
                 ),
+                up_to_date: false,
             });
         }
         HistoryStatus::Importing(p) => {
@@ -59,6 +62,7 @@ pub(super) fn status(s: &State) -> Option<Status> {
             return Some(Status {
                 text,
                 progress: Some((total > 0).then(|| p.saved as f32 / total as f32)),
+                up_to_date: false,
             });
         }
         HistoryStatus::Waiting(p) => {
@@ -72,6 +76,7 @@ pub(super) fn status(s: &State) -> Option<Status> {
                     },
                 ),
                 progress: None,
+                up_to_date: false,
             });
         }
         HistoryStatus::Idle => {}
@@ -90,12 +95,33 @@ pub(super) fn status(s: &State) -> Option<Status> {
                 L::CheckingMail.get().into()
             },
             progress: Some((total > 1).then(|| done as f32 / total as f32)),
+            up_to_date: false,
         });
     }
     if s.refreshing || s.page_loading.is_some() || s.notifications.checking() {
         return Some(Status {
             text: L::CheckingMail.get().into(),
             progress: Some(None),
+            up_to_date: false,
+        });
+    }
+    // Up to date only when every account answered; the list says what went wrong.
+    let failed = s
+        .accounts
+        .iter()
+        .filter(|a| s.sections.get(&a.id).is_some_and(|g| !g.warning.is_empty()))
+        .count();
+    if failed > 0 {
+        return Some(Status {
+            text: if failed == 1 {
+                L::AccountNotChecked.get().into()
+            } else {
+                L::AccountsNotChecked
+                    .get()
+                    .replace("{count}", &failed.to_string())
+            },
+            progress: None,
+            up_to_date: false,
         });
     }
     let time = s.last_synced?;
@@ -104,6 +130,7 @@ pub(super) fn status(s: &State) -> Option<Status> {
             .get()
             .replace("{time}", &time.format("%H:%M").to_string()),
         progress: None,
+        up_to_date: true,
     })
 }
 
@@ -116,10 +143,10 @@ pub(super) fn bar(s: &State, p: Palette) -> El {
         icon(&REFRESH, 13.)
             .color(p.accent)
             .looping(LoopSpec::rotation(1.2))
-    } else if s.history_status != crate::mail_reader::HistoryStatus::Idle {
-        icon(&REFRESH, 13.).color(p.muted)
-    } else {
+    } else if status.up_to_date {
         icon(&CHECK_DONE, 13.).color(p.muted)
+    } else {
+        icon(&REFRESH, 13.).color(p.muted)
     };
     let mut footer = col()
         .key("sync-status")

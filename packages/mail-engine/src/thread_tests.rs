@@ -96,6 +96,65 @@ fn a_mailbox_snapshot_includes_the_focus_mail_of_unloaded_pages() {
     assert!(book.containing(&key("INBOX", "2")).is_none());
     assert!(book.containing(&key("Archive", "4")).is_none());
 }
+/// Indexes one message filed in the inbox and under a label (the same Message-ID twice), in the
+/// given order, and returns the copy a mailbox snapshot keeps.
+fn kept_copy(inbox_first: bool, inbox: Summary, label: Summary) -> Member {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = account(&e, "labels@example.org").id;
+    let folders = serde_json::json!([{"id":"INBOX","name":"Inbox","inbox":true},{"id":"Work","name":"Work","inbox":false}]);
+    e.db.execute(
+        "INSERT INTO cache(account,kind,folder,resource,data) VALUES(?,'folders','','',?)",
+        params![account.to_string(), serde_json::to_vec(&folders).unwrap()],
+    )
+    .unwrap();
+    let mut copies = [("INBOX", inbox), ("Work", label)];
+    if !inbox_first {
+        copies.reverse();
+    }
+    for (folder, mail) in copies {
+        e.index_messages(account, folder, &[mail], false).unwrap();
+    }
+    let book = e
+        .conversation_snapshot(&ConversationScope::Mailbox(vec![]))
+        .unwrap();
+    let members: Vec<_> = book
+        .conversations()
+        .flat_map(|t| t.members.clone())
+        .collect();
+    assert_eq!(members.len(), 1, "one copy per Message-ID");
+    members.into_iter().next().unwrap()
+}
+#[test]
+fn a_message_under_another_label_keeps_its_unread_inbox_copy_in_either_order() {
+    for inbox_first in [true, false] {
+        let inbox = item("10", "labelled", None);
+        let label = Summary {
+            read: true,
+            ..item("20", "labelled", None)
+        };
+        let kept = kept_copy(inbox_first, inbox, label);
+        assert_eq!(kept.key.folder, "INBOX", "inbox first: {inbox_first}");
+        assert!(!kept.mail.read, "inbox first: {inbox_first}");
+    }
+}
+#[test]
+fn a_starred_copy_wins_over_a_read_inbox_copy_in_either_order() {
+    for inbox_first in [true, false] {
+        let inbox = Summary {
+            read: true,
+            ..item("10", "labelled", None)
+        };
+        let label = Summary {
+            read: true,
+            starred: true,
+            ..item("20", "labelled", None)
+        };
+        let kept = kept_copy(inbox_first, inbox, label);
+        assert_eq!(kept.key.folder, "Work", "inbox first: {inbox_first}");
+        assert!(kept.mail.starred, "inbox first: {inbox_first}");
+    }
+}
 #[test]
 fn unrelated_mail_can_join_a_private_conversation_and_split_again_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();

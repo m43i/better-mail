@@ -319,3 +319,38 @@ fn a_bulk_failure_should_leave_a_newer_selection_alone() {
     assert_eq!(s.selected_rows(), vec![chosen]);
     assert!(s.notice.contains("Offline"));
 }
+
+/// The mailbox scene with Alex's older reply "5" listed in the first inbox beside "0", its
+/// conversation, and "5" open.
+fn older_reply_open(grouped: bool) -> (State, Uuid, Uuid) {
+    let (mut s, a, b) = inbox();
+    s.preferences.group_by_conversation = grouped;
+    let reply = s
+        .thread_for(&key(a, "0"))
+        .and_then(|t| t.members.iter().find(|m| m.key.id == "5"))
+        .map(|m| m.mail.clone())
+        .expect("the scene's reply");
+    s.sections
+        .get_mut(&a)
+        .expect("section")
+        .page
+        .messages
+        .push(reply.clone());
+    s.selected = crate::scenes::letter(&reply.from, &reply.subject, "Hi").map(|l| (reply, l));
+    s.selected_key = Some(key(a, "5"));
+    (s, a, b)
+}
+
+#[test]
+fn a_primary_click_adds_the_exact_open_message_when_conversations_are_not_grouped() {
+    let (mut s, a, _) = older_reply_open(false);
+    s.click_row(&key(a, "1"), CMD);
+    assert_eq!(s.selected_rows(), vec![key(a, "1"), key(a, "5")]);
+}
+
+#[test]
+fn a_primary_click_adds_the_open_conversations_row_when_conversations_are_grouped() {
+    let (mut s, a, _) = older_reply_open(true);
+    s.click_row(&key(a, "1"), CMD);
+    assert_eq!(s.selected_rows(), vec![key(a, "0"), key(a, "1")]);
+}

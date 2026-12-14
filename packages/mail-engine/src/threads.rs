@@ -68,23 +68,44 @@ impl Conversation {
         }
     }
 }
-#[derive(Default)]
 pub struct ThreadBook {
     threads: HashMap<Uuid, Conversation>,
     lookup: HashMap<MessageKey, Uuid>,
+    revision: u64,
+}
+/// A number no other book, or earlier state of a book, has had.
+fn next_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+impl Default for ThreadBook {
+    fn default() -> Self {
+        Self {
+            threads: HashMap::new(),
+            lookup: HashMap::new(),
+            revision: next_revision(),
+        }
+    }
 }
 impl ThreadBook {
+    /// Changes whenever the book does, and differs between books, so views derived from it
+    /// can be cached.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
     pub fn conversations(&self) -> impl Iterator<Item = &Conversation> {
         self.threads.values()
     }
     pub fn set_name(&mut self, id: Uuid, name: String) {
         if let Some(thread) = self.threads.get_mut(&id) {
             thread.name = name;
+            self.revision = next_revision();
         }
     }
     pub fn set_pile(&mut self, id: Uuid, pile: Pile) {
         if let Some(thread) = self.threads.get_mut(&id) {
             thread.pile = pile;
+            self.revision = next_revision();
         }
     }
 
@@ -94,6 +115,7 @@ impl ThreadBook {
             return;
         };
         if let Some(t) = self.threads.get_mut(&id) {
+            self.revision = next_revision();
             let count = t.members.len();
             t.members.retain_mut(|m| m.key != *key || keep(&mut m.mail));
             if count != t.members.len() {
@@ -377,7 +399,15 @@ impl Engine {
                 stmt.query([ids]).map_err(db)?
             }
         };
-        let mut copies = HashSet::new();
+        // One message filed in several folders (Gmail labels) is indexed once per folder with the
+        // same Message-ID. The snapshot keeps one copy: the one Focus would list (unread in an
+        // inbox, then starred, then in an inbox), and among equals the newest indexed.
+        let inboxes = self.inbox_folders()?;
+        let rank = |key: &MessageKey, mail: &Summary| {
+            let inbox = inboxes.contains(&(key.account, key.folder.clone()));
+            (inbox && !mail.read, mail.starred, inbox)
+        };
+        let mut copies = HashMap::new();
         while let Some(row) = rows.next().map_err(db)? {
             let uuid = |n| -> Result<Uuid> {
                 Uuid::parse_str(&row.get::<_, String>(n).map_err(db)?)
@@ -392,14 +422,10 @@ impl Engine {
             book.lookup.insert(key.clone(), id);
             let item: Summary = serde_json::from_slice(&row.get::<_, Vec<u8>>(6).map_err(db)?)
                 .map_err(service("Conversation message"))?;
-            if let Some(mid) = &item.internet_id
-                && !copies.insert((key.account, id, mid.clone()))
-            {
-                continue;
-            }
             let name = row.get(1).map_err(db)?;
             let pile = Pile::from_key(&row.get::<_, String>(2).map_err(db)?);
-            book.threads
+            let members = &mut book
+                .threads
                 .entry(id)
                 .or_insert_with(|| Conversation {
                     id,
@@ -407,14 +433,52 @@ impl Engine {
                     pile,
                     members: vec![],
                 })
-                .members
-                .push(Member { key, mail: item });
+                .members;
+            let Some(mid) = item.internet_id.clone() else {
+                members.push(Member { key, mail: item });
+                continue;
+            };
+            match copies.entry((key.account, id, mid)) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(members.len());
+                    members.push(Member { key, mail: item });
+                }
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    let kept = &mut members[*slot.get()];
+                    if rank(&key, &item) > rank(&kept.key, &kept.mail) {
+                        *kept = Member { key, mail: item };
+                    }
+                }
+            }
         }
         for t in book.threads.values_mut() {
             t.members
                 .sort_by_cached_key(|m| std::cmp::Reverse(m.mail.timestamp_ms()));
         }
         Ok(book)
+    }
+    /// Each account's inbox folders, from the cached folder lists.
+    fn inbox_folders(&self) -> Result<HashSet<(Uuid, String)>> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT c.account,json_extract(f.value,'$.id') FROM cache c
+                 CROSS JOIN json_each(CAST(c.data AS TEXT)) f
+                 WHERE c.kind='folders' AND c.folder='' AND c.resource=''
+                 AND json_extract(f.value,'$.inbox')=1",
+            )
+            .map_err(db)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(db)?;
+        let mut inboxes = HashSet::new();
+        for row in rows {
+            let (account, folder) = row.map_err(db)?;
+            if let Ok(account) = Uuid::parse_str(&account) {
+                inboxes.insert((account, folder));
+            }
+        }
+        Ok(inboxes)
     }
     pub fn edit_conversation(&mut self, thread: Uuid, edit: ThreadEdit) -> Result<()> {
         let tx = self

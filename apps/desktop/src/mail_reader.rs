@@ -203,7 +203,7 @@ impl State {
         if self
             .triage
             .as_ref()
-            .is_some_and(|t| t.current().is_none_or(|(current, _)| current != &key))
+            .is_some_and(|t| t.current() != Some(&key))
         {
             self.stop_triage();
         }

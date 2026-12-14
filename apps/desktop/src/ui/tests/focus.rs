@@ -84,3 +84,22 @@ fn power_through_hides_when_nothing_is_unread() {
     assert!(rt.state.power_through_queue().is_empty());
     assert!(rt.find("power-through").is_none());
 }
+
+#[test]
+fn a_search_that_finds_nothing_in_focus_says_no_messages_rather_than_caught_up() {
+    let mut s = focus();
+    s.filters.applied.subject = "no such subject".into();
+    let rt = runtime(s, 1180.);
+    assert!(rt.find("focus-empty").is_none());
+    assert!(rt.find("no-messages").is_some());
+}
+
+#[test]
+fn focus_does_not_claim_inbox_zero_before_its_conversations_load() {
+    let mut s = focus();
+    s.book = Default::default();
+    s.book_loading = true;
+    let rt = runtime(s, 1180.);
+    assert!(rt.find("focus-empty").is_none());
+    assert!(rt.find("no-messages").is_none());
+}

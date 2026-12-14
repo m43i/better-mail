@@ -77,7 +77,9 @@ fn a_finished_check_should_say_up_to_date_with_the_time() {
         texts(&s),
         ["Up to date · 09:41", "Aktuell · 09:41", "À jour · 09:41"]
     );
-    assert!(status(&s).unwrap().progress.is_none());
+    let status = status(&s).unwrap();
+    assert!(status.progress.is_none());
+    assert!(status.up_to_date);
 }
 
 #[test]
@@ -180,4 +182,40 @@ fn a_paused_import_should_say_it_retries_and_what_is_left() {
 #[test]
 fn no_status_should_show_before_the_first_check() {
     assert!(status(&State::default()).is_none());
+}
+
+#[test]
+fn a_check_where_one_account_failed_should_not_claim_up_to_date() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    let second = s.accounts[1].id;
+    s.sections.get_mut(&second).unwrap().warning = "The server did not answer.".into();
+    assert_eq!(
+        texts(&s),
+        [
+            "One account couldn’t be checked",
+            "Ein Konto konnte nicht abgerufen werden",
+            "Un compte n’a pas pu être vérifié",
+        ]
+    );
+    let status = status(&s).unwrap();
+    assert!(status.progress.is_none());
+    assert!(!status.up_to_date, "no check mark");
+}
+
+#[test]
+fn a_check_where_several_accounts_failed_should_count_them() {
+    let mut s = State::default();
+    crate::scenes::mailbox(&mut s);
+    for account in s.accounts.iter().map(|a| a.id).collect::<Vec<_>>() {
+        s.sections.get_mut(&account).unwrap().warning = "Signed out.".into();
+    }
+    assert_eq!(
+        texts(&s),
+        [
+            "2 accounts couldn’t be checked",
+            "2 Konten konnten nicht abgerufen werden",
+            "2 comptes n’ont pas pu être vérifiés",
+        ]
+    );
 }
