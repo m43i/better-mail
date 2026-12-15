@@ -530,6 +530,7 @@ const DIALOG_W: f32 = 440.;
 /// beside the time it proposes on the grid, so the proposal stays in sight; otherwise it's
 /// centred.
 fn editor_modal(s: &State, p: Palette, form: &EventForm, left: Option<f32>) -> El {
+    crate::ui::select::mark_dialog();
     let scrim = crate::ui::appears_at_once(
         row()
             .key("event-dialog-scrim")

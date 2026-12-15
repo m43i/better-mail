@@ -64,12 +64,17 @@ impl State {
         }
     }
 
-    /// Ctrl/Cmd+1 to 4 switch between the context tabs while they show.
+    /// Ctrl/Cmd+1 to 4 switch between the context tabs while they show and no dialog covers
+    /// them.
     pub(crate) fn context_key(&mut self, event: &rune::KeyEvent) -> bool {
         let rune::Key::Command(digit) = event.key else {
             return false;
         };
-        if event.mods.shift || event.mods.alt || self.context().is_none() {
+        if event.mods.shift
+            || event.mods.alt
+            || self.context().is_none()
+            || super::select::dialog_open()
+        {
             return false;
         }
         let Some(&screen) = digit

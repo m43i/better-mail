@@ -828,3 +828,30 @@ fn a_changed_reply_on_today_s_appointment_should_reach_its_open_details_from_ano
     let open = &rt.state.calendar.detail.as_ref().unwrap().1;
     assert_eq!(open.scheduling.guests, fresh.scheduling.guests);
 }
+
+#[test]
+fn a_context_shortcut_should_wait_while_an_appointment_is_being_edited() {
+    let mut rt = runtime(1280., Period::Week);
+    rt.on_key = Some(crate::shortcut);
+    open_event(&mut rt, "Coastal archive visit");
+    let detail = rt.state.calendar.detail.clone();
+    assert!(matches!(detail, Some((Some(_), _))), "a cloud appointment");
+    click(&mut rt, "edit-event");
+    assert!(rt.find("event-dialog").is_some());
+    for digit in ['1', '2'] {
+        press_key(
+            &mut rt,
+            Key::Command(digit),
+            Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        );
+        assert!(
+            rt.state.screen == crate::state::Screen::Calendar,
+            "Ctrl+{digit}"
+        );
+        assert!(rt.state.calendar.editor.is_some(), "Ctrl+{digit}");
+        assert!(rt.state.calendar.detail == detail, "Ctrl+{digit}");
+    }
+}
