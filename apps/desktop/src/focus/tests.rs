@@ -474,3 +474,44 @@ fn an_exchange_copy_in_another_folder_keeps_its_own_star() {
     s.apply_message_change(&copies[0], &Action::Star(false));
     assert!(listed_keys(&s).contains(&copies[1]));
 }
+
+#[test]
+fn a_search_lists_the_copy_it_accepts_and_leaves_the_count_alone() {
+    let (mut s, _, b) = focus();
+    // Unread and unstarred in the inbox, read and starred in Archive.
+    add_copies(
+        &mut s,
+        Pile::Inbox,
+        &[
+            (key(b, "Inbox", "9"), false, false),
+            (key(b, "Archive", "19"), true, true),
+        ],
+    );
+    let count = s.focus_unread();
+    s.filters.applied = mail_core::MailSearch::parse("is:starred").expect("a search");
+    assert!(listed_keys(&s).contains(&key(b, "Archive", "19")));
+    assert_eq!(s.focus_unread(), count);
+}
+
+#[test]
+fn archiving_a_starred_gmail_message_keeps_it_in_focus_under_its_other_label() {
+    let (mut s, a, _) = focus();
+    let (inbox, label) = (key(a, "Inbox", "g1"), key(a, "Starred", "g1"));
+    add_copies(
+        &mut s,
+        Pile::Inbox,
+        &[(inbox.clone(), true, true), (label.clone(), true, true)],
+    );
+    let ticket = s.stage_message(&inbox, &Action::Archive);
+    assert_eq!(
+        s.focus().rows.iter().find(|k| k.id == "g1"),
+        Some(&label),
+        "while pending"
+    );
+    s.finish_message(ticket, &inbox, &Action::Archive, true);
+    assert_eq!(
+        s.focus().rows.iter().find(|k| k.id == "g1"),
+        Some(&label),
+        "once archived"
+    );
+}

@@ -6,7 +6,7 @@
 //! starred and unread inbox mail of pages that are not loaded.
 use crate::{selection::ListRow, state::State};
 use mail_core::{FolderRole, MailSearch, Summary, Uuid};
-use mail_engine::threads::{Conversation, Member, MessageKey, Pile};
+use mail_engine::threads::{Conversation, MessageKey, Pile};
 use std::{cell::RefCell, rc::Rc};
 
 /// Which messages the cross-account inbox view (`unified` with [`Pile::Inbox`]) lists.
@@ -135,31 +135,38 @@ impl State {
         let mut listed = Vec::new();
         for t in self.book.conversations() {
             let title = self.shown_title(t);
+            let searched = |key: &MessageKey, mail: &Summary| {
+                inputs
+                    .accounts
+                    .iter()
+                    .find(|a| a.0 == key.account)
+                    .is_some_and(|(_, email, ..)| q.accepts_account(email))
+                    && q.matches_saved(mail, title, "")
+            };
             for m in &t.members {
+                // The copies that qualify for Focus, and the open copy, which stays listed
+                // until another opens even once it no longer qualifies.
                 let copies: Vec<_> = m
                     .copies()
-                    .filter_map(|(key, mail)| Some((key, self.edited(m, key, mail)?)))
+                    .filter_map(|(key, mail)| {
+                        let mail = self.edits.in_book(key, mail)?;
+                        let open = inputs.reading.as_ref() == Some(key);
+                        let belongs = self.belongs_in_focus(t, key, mail);
+                        (open || belongs).then_some((key, mail, open, belongs))
+                    })
                     .collect();
-                // A message is in Focus when any of its copies qualifies; an unread one counts.
-                let qualifying = copies
+                // A message counts when an unread copy qualifies, whatever the search.
+                badge += usize::from(
+                    copies
+                        .iter()
+                        .any(|(_, mail, _, belongs)| *belongs && !mail.read),
+                );
+                // The row shows the open copy, else a copy the search accepts, unread first.
+                let shown = copies
                     .iter()
-                    .filter(|(key, mail)| self.belongs_in_focus(t, key, mail))
-                    .min_by_key(|(_, mail)| mail.read);
-                badge += usize::from(qualifying.is_some_and(|(_, mail)| !mail.read));
-                // The open copy stays listed until another opens, even once it no longer
-                // qualifies; otherwise the row shows the copy that made the message qualify.
-                let Some(&(key, mail)) = copies
-                    .iter()
-                    .find(|(key, _)| inputs.reading.as_ref() == Some(*key))
-                    .or(qualifying)
-                else {
-                    continue;
-                };
-                let Some((_, email, ..)) = inputs.accounts.iter().find(|a| a.0 == key.account)
-                else {
-                    continue;
-                };
-                if q.accepts_account(email) && q.matches_saved(mail, title, "") {
+                    .filter(|(key, mail, ..)| searched(key, mail))
+                    .min_by_key(|(_, mail, open, _)| (!open, mail.read));
+                if let Some(&(key, mail, ..)) = shown {
                     listed.push((t.id, key, mail));
                 }
             }
@@ -211,40 +218,28 @@ impl State {
             .collect()
     }
 
-    /// A copy of a message as pending edits leave it. Gmail gives a message one ID and one
-    /// set of flags whatever labels it carries, so an edit made through one label stands for
-    /// every label of that message.
-    fn edited<'a>(
-        &'a self,
-        member: &'a Member,
-        key: &MessageKey,
-        mail: &'a Summary,
-    ) -> Option<&'a Summary> {
-        if !self.edits.pending(key)
-            && let Some((label, label_mail)) = member
-                .copies()
-                .find(|(other, _)| self.same_gmail_message(other, key) && self.edits.pending(other))
-        {
-            return self.edits.visible(label, label_mail);
-        }
-        self.edits.visible(key, mail)
-    }
-
-    /// The copy of a message filed under `key`, as pending edits leave it.
+    /// The copy of a message filed under `key`, as pending edits leave it in the book.
     pub(crate) fn edited_copy(&self, key: &MessageKey) -> Option<&Summary> {
-        let (member, mail) = self.book.copy(key)?;
-        self.edited(member, key, mail)
+        let (_, mail) = self.book.copy(key)?;
+        self.edits.in_book(key, mail)
     }
 
-    /// Whether two indexed copies are one Gmail message under two labels.
-    pub(crate) fn same_gmail_message(&self, a: &MessageKey, b: &MessageKey) -> bool {
-        a != b
-            && a.account == b.account
-            && a.id == b.id
-            && self
-                .accounts
-                .iter()
-                .any(|x| x.id == a.account && x.provider == mail_core::Provider::Gmail)
+    /// The other labels' copies of a Gmail message in the book: one message with one ID and
+    /// one set of flags. Other providers' copies in other folders are separate messages.
+    pub(crate) fn other_labels(&self, key: &MessageKey) -> Vec<MessageKey> {
+        let gmail = self
+            .accounts
+            .iter()
+            .any(|a| a.id == key.account && a.provider == mail_core::Provider::Gmail);
+        let Some((member, _)) = self.book.copy(key).filter(|_| gmail) else {
+            return Vec::new();
+        };
+        member
+            .copies()
+            .map(|(other, _)| other)
+            .filter(|other| *other != key && other.id == key.id)
+            .cloned()
+            .collect()
     }
 
     /// Unread Focus mail regardless of search filters, for the sidebar count.
@@ -270,7 +265,8 @@ impl State {
         }
         thread.members.iter().any(|m| {
             m.copies().any(|(key, mail)| {
-                self.edited(m, key, mail)
+                self.edits
+                    .in_book(key, mail)
                     .is_some_and(|mail| self.belongs_in_focus(thread, key, mail))
             })
         })

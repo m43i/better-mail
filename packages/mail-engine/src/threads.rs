@@ -209,9 +209,11 @@ pub enum ThreadEdit {
     MoveMessage(MessageKey, Uuid),
     Split(MessageKey),
 }
-/// Starred messages in every folder, for Focus.
-pub(crate) const STARRED_INDEX: &str = "CREATE INDEX IF NOT EXISTS starred_messages
-    ON thread_messages(thread) WHERE json_extract(CAST(data AS TEXT),'$.starred')=1;";
+/// Schema version 9: starred messages in every folder, for Focus, and a message's copies by
+/// its provider ID, so a change reaches every label of a Gmail message without a scan.
+pub(crate) const FOCUS_INDEXES: &str = "CREATE INDEX IF NOT EXISTS starred_messages
+    ON thread_messages(thread) WHERE json_extract(CAST(data AS TEXT),'$.starred')=1;
+    CREATE INDEX IF NOT EXISTS thread_messages_by_remote ON thread_messages(account,remote);";
 /// Indexed unread messages in each account's inbox folders, with their conversation's pile.
 const UNREAD_INBOX: &str = "FROM accounts a
     CROSS JOIN cache c ON c.account=a.id AND c.kind='folders' AND c.folder='' AND c.resource=''
