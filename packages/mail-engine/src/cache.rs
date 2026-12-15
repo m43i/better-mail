@@ -502,18 +502,28 @@ impl Engine {
         self.remember_change(id, folder, message, change)
     }
 
-    /// Where the account's provider archives mail: its Archive folder, else All Mail.
-    fn archive_folder(&self, account: &str) -> Result<Option<String>> {
+    /// The saved folder an accepted change files a message in, or `None` when it stays or goes
+    /// to the Trash. The provider archives to its Archive folder, else All Mail.
+    fn destination(&self, account: &str, change: Change<'_>) -> Result<Option<Folder>> {
+        if !matches!(change, Change::Move(_) | Change::Archive) {
+            return Ok(None);
+        }
         let key = Key {
             kind: "folders",
             folder: "",
             resource: "",
         };
         let folders: Vec<Folder> = self.cached(account, &key)?.unwrap_or_default();
+        if let Change::Move(to) = change {
+            let known = folders.into_iter().find(|f| f.id == to);
+            return Ok(Some(
+                known.unwrap_or_else(|| Folder::custom(to.to_owned(), to.to_owned())),
+            ));
+        }
         Ok([FolderRole::Archive, FolderRole::AllMail]
             .into_iter()
             .find_map(|role| folders.iter().find(|f| f.effective_role() == role))
-            .map(|f| f.id.clone()))
+            .cloned())
     }
 
     /// Keep cached pages, search results and the conversation index consistent with a change
@@ -531,13 +541,9 @@ impl Engine {
         let labels = matches!(self.account(id)?.provider, mail_core::Provider::Gmail);
         let all_labels = labels && matches!(change, Change::Permanent | Change::Trash);
         let account = id.to_string();
-        let destination = match change {
-            Change::Move(to) => Some(to.to_owned()),
-            Change::Archive => self.archive_folder(&account)?,
-            _ => None,
-        };
+        let destination = self.destination(&account, change)?;
         let tx = self.db.transaction().map_err(service("Offline cache"))?;
-        if let Some(to) = destination.filter(|to| to != folder) {
+        if let Some(to) = destination.filter(|to| to.id != folder) {
             follow_move(&tx, &account, folder, message, &to, labels)?;
         }
         let mut stmt = tx
@@ -613,8 +619,8 @@ impl Engine {
     }
 }
 
-/// Keeps a message Focus shows outside the inbox (starred, or in a Set aside conversation)
-/// findable after the server moved it. A Gmail message keeps its ID under the new label, so its
+/// Keeps a message Focus shows in its destination (starred, in a Set aside conversation, or
+/// unread in an inbox) findable after the server moved it. A Gmail message keeps its ID under the new label, so its
 /// entry is copied there. Elsewhere the moved copy has a new ID only the destination knows, so
 /// that folder is scanned again, and until then its account doesn't count as indexed.
 fn follow_move(
@@ -622,12 +628,13 @@ fn follow_move(
     account: &str,
     folder: &str,
     message: &str,
-    to: &str,
+    to: &Folder,
     labels: bool,
 ) -> Result<()> {
     let kept = "FROM thread_messages m JOIN threads t ON t.id=m.thread
         WHERE m.account=?1 AND m.folder=?2 AND m.remote=?3
-        AND (json_extract(CAST(m.data AS TEXT),'$.starred')=1 OR t.pile='aside')";
+        AND (json_extract(CAST(m.data AS TEXT),'$.starred')=1 OR t.pile='aside'
+            OR ?5 AND json_extract(CAST(m.data AS TEXT),'$.read')=0)";
     let sql = if labels {
         format!(
             "INSERT OR IGNORE INTO thread_messages(account,folder,remote,thread,data)
@@ -641,7 +648,7 @@ fn follow_move(
             ON CONFLICT(account,folder) DO UPDATE SET recheck=(done=0),touched=0,done=0,scanned=0"
         )
     };
-    tx.execute(&sql, params![account, folder, message, to])
+    tx.execute(&sql, params![account, folder, message, to.id, to.inbox])
         .map(|_| ())
         .map_err(service("Moved message"))
 }

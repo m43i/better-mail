@@ -941,3 +941,33 @@ fn moving_a_message_focus_keeps_into_a_folder_just_created_should_scan_that_fold
     finish_scans(&e);
     assert!(e.indexed_accounts().unwrap().contains(&account));
 }
+#[test]
+fn moving_unread_mail_into_an_inbox_should_keep_it_findable_however_old_it_is() {
+    for (provider, read) in [
+        (imap_provider(), false),
+        (imap_provider(), true),
+        (Provider::Gmail, false),
+    ] {
+        let gmail = matches!(provider, Provider::Gmail);
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = Engine::open_at(dir.path()).unwrap();
+        let account = two_folder_account(&e, provider, "Archive");
+        scanned_folders(&mut e, account, "Archive");
+        let mail = Summary {
+            read,
+            ..item("7", "old", None)
+        };
+        e.index_messages(account, "Archive", &[mail], false)
+            .unwrap();
+        e.remember_change(account, "Archive", "7", mail_core::Change::Move("INBOX"))
+            .unwrap();
+        if gmail {
+            assert_eq!(e.unread_inbox_count().unwrap(), 1);
+            assert!(e.next_history_job().unwrap().is_none());
+        } else {
+            assert_eq!(e.indexed_accounts().unwrap().contains(&account), read);
+            let job = e.next_history_job().unwrap();
+            assert_eq!(job.map(|j| j.folder), (!read).then(|| "INBOX".into()));
+        }
+    }
+}
