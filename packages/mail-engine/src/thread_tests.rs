@@ -922,3 +922,22 @@ fn archiving_a_starred_gmail_message_should_keep_it_indexed_under_all_mail_at_on
     assert_eq!(keys, ["All mail"]);
     assert!(e.indexed_accounts().unwrap().contains(&account));
 }
+#[test]
+fn moving_a_message_focus_keeps_into_a_folder_just_created_should_scan_that_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = two_folder_account(&e, imap_provider(), "Archive");
+    scanned_folders(&mut e, account, "Archive");
+    let mail = Summary {
+        starred: true,
+        ..item("7", "kept", None)
+    };
+    e.index_messages(account, "INBOX", &[mail], false).unwrap();
+    e.remember_change(account, "INBOX", "7", mail_core::Change::Move("Projects"))
+        .unwrap();
+    assert!(!e.indexed_accounts().unwrap().contains(&account));
+    let job = e.next_history_job().unwrap().unwrap();
+    assert_eq!(job.folder, "Projects");
+    finish_scans(&e);
+    assert!(e.indexed_accounts().unwrap().contains(&account));
+}

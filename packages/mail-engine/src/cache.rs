@@ -634,10 +634,11 @@ fn follow_move(
             SELECT m.account,?4,m.remote,m.thread,m.data {kept}"
         )
     } else {
-        // A scan already underway may have passed the message, so it starts over once done.
+        // A folder just created has no scan yet. A scan already underway may have passed the
+        // message, so it starts over once done.
         format!(
-            "UPDATE history_folders SET recheck=(done=0),touched=0,done=0,scanned=0
-            WHERE account=?1 AND folder=?4 AND EXISTS(SELECT 1 {kept})"
+            "INSERT INTO history_folders(account,folder) SELECT ?1,?4 WHERE EXISTS(SELECT 1 {kept})
+            ON CONFLICT(account,folder) DO UPDATE SET recheck=(done=0),touched=0,done=0,scanned=0"
         )
     };
     tx.execute(&sql, params![account, folder, message, to])
