@@ -46,7 +46,12 @@ pub struct Calendar {
     /// the sidebar can still list them.
     today: Vec<(Option<Uuid>, Appointment)>,
     pub(crate) collections: std::collections::BTreeMap<Uuid, Vec<CalendarCollection>>,
-    pub local_records: std::collections::HashMap<String, mail_engine::LocalAppointment>,
+    /// The on-device records behind the period's appointments, keyed by series. Read them
+    /// through [`Calendar::local_record`].
+    pub local_records: LocalRecords,
+    /// The on-device records behind `today`, replaced by today's own load, so the period's load
+    /// leaves them be until it returns.
+    today_records: LocalRecords,
     pub delete_prompt: Option<(Option<Uuid>, String)>,
     pub editor: Option<EventForm>,
     pub detail: Option<(Option<Uuid>, Appointment)>,
@@ -83,6 +88,7 @@ impl Default for Calendar {
             today: vec![],
             collections: Default::default(),
             local_records: Default::default(),
+            today_records: Default::default(),
             delete_prompt: None,
             editor: None,
             detail: None,
@@ -116,22 +122,22 @@ impl Calendar {
         }
     }
 
-    /// Takes the period's on-device records, keeping those behind today's appointments and the
-    /// open details, which today's own load replaces, so an edit begun meanwhile keeps its notes.
-    fn replace_local_records(
-        &mut self,
-        mut records: std::collections::HashMap<String, mail_engine::LocalAppointment>,
-    ) {
-        let shown = self.today.iter().chain(&self.detail);
-        for (_, e) in shown.filter(|(source, _)| source.is_none()) {
-            let id = mail_engine::LocalAppointment::master_id(&e.id);
-            if let Some(record) = self.local_records.get(id) {
-                records
-                    .entry(id.to_owned())
-                    .or_insert_with(|| record.clone());
-            }
-        }
+    /// The on-device record behind the appointment `id`, an occurrence's by its series.
+    pub(crate) fn local_record(&self, id: &str) -> Option<&mail_engine::LocalAppointment> {
+        let master = mail_engine::LocalAppointment::master_id(id);
+        self.local_records
+            .get(master)
+            .or_else(|| self.today_records.get(master))
+    }
+
+    /// Takes the on-device records the period's load found. While today loads apart
+    /// (`separate`), today's records stay until that load replaces them; otherwise the period's
+    /// cover today, and a series either load left out is gone.
+    fn period_records_loaded(&mut self, records: LocalRecords, separate: bool) {
         self.local_records = records;
+        if !separate {
+            self.today_records.clear();
+        }
     }
 
     fn replace_today(&mut self, account: Option<Uuid>, rows: Vec<Appointment>) {
@@ -395,6 +401,7 @@ impl State {
             .collect::<Vec<_>>();
         self.calendar.pending = sources.len();
         self.calendar.warnings.clear();
+        let separate = today.is_some();
         for (account, name) in sources {
             let handle = handle.clone();
             std::thread::spawn(move || {
@@ -420,7 +427,7 @@ impl State {
                     match result {
                         Ok((agenda, warning, local)) => {
                             if let Some(records) = local {
-                                c.replace_local_records(records);
+                                c.period_records_loaded(records, separate);
                             }
                             c.replace_agenda(account, agenda);
                             if let Some(w) = warning {
@@ -445,7 +452,9 @@ impl State {
                 if let Ok((agenda, _, local)) = load_agenda(e, account, day, publish) {
                     handle.update(move |s, _| {
                         if current(s) {
-                            s.calendar.local_records.extend(local.into_iter().flatten());
+                            if let Some(records) = local {
+                                s.calendar.today_records = records;
+                            }
                             s.calendar.replace_today(account, agenda.events);
                         }
                     });
@@ -455,11 +464,9 @@ impl State {
     }
 }
 
-type Loaded = (
-    CalendarAgenda,
-    Option<String>,
-    Option<std::collections::HashMap<String, mail_engine::LocalAppointment>>,
-);
+type LocalRecords = std::collections::HashMap<String, mail_engine::LocalAppointment>;
+
+type Loaded = (CalendarAgenda, Option<String>, Option<LocalRecords>);
 
 /// Loads one source's appointments in `range`, publishing the saved copy first for accounts.
 fn load_agenda(

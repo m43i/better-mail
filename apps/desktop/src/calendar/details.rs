@@ -411,10 +411,9 @@ pub(super) fn view(
                 })),
         )
         .child(summary(p, event, width));
-    let master = LocalAppointment::master_id(&event.id);
     let record = source
         .is_none()
-        .then(|| s.calendar.local_records.get(master))
+        .then(|| s.calendar.local_record(&event.id))
         .flatten();
     let series = record.and_then(|r| r.recurrence.as_ref());
     let mut facts = col().key("event-facts").w_full().gap(8.);
@@ -527,16 +526,12 @@ pub(super) fn view(
             let Some((source, event)) = &s.calendar.detail else {
                 return;
             };
-            let mut form = if let (None, Some(master)) = (
-                source,
-                s.calendar
-                    .local_records
-                    .get(LocalAppointment::master_id(&event.id)),
-            ) {
-                EventForm::edit_local(master)
-            } else {
-                EventForm::edit(event)
-            };
+            let mut form =
+                if let (None, Some(master)) = (source, s.calendar.local_record(&event.id)) {
+                    EventForm::edit_local(master)
+                } else {
+                    EventForm::edit(event)
+                };
             form.source = *source;
             s.calendar.editor = Some(form);
             s.notice.clear();
