@@ -586,3 +586,78 @@ fn a_pending_gmail_unstar_reaches_a_label_copy_that_arrives_with_a_new_book() {
         );
     }
 }
+
+/// An unread, starred Gmail message filed in the inbox.
+fn unread_gmail_message(s: &mut State, a: Uuid) -> MessageKey {
+    let inbox = key(a, "Inbox", "g1");
+    add_copies(s, Pile::Inbox, &[(inbox.clone(), false, true)]);
+    inbox
+}
+/// The snapshot after a background import indexed that message under a newer label, which
+/// now leads its copies.
+fn newer_label(s: &mut State, a: Uuid) {
+    add_copies(
+        s,
+        Pile::Inbox,
+        &[
+            (key(a, "Starred", "g1"), false, true),
+            (key(a, "Inbox", "g1"), false, true),
+        ],
+    );
+}
+
+#[test]
+fn power_through_still_opens_a_message_whose_newer_gmail_label_arrived_mid_session() {
+    let (mut s, a, _) = focus();
+    s.change_at(key(a, "Inbox", "1"), Action::Read(true));
+    let queued = unread_gmail_message(&mut s, a);
+    s.start_triage();
+    assert_eq!(
+        s.triage.as_ref().map(|t| t.queue.clone()),
+        Some(vec![key(a, "Inbox", "2"), queued])
+    );
+    newer_label(&mut s, a);
+    s.triage(crate::triage::Step::Skip);
+    let current = s.triage.as_ref().and_then(|t| t.current()).cloned();
+    assert_eq!(current.map(|k| k.id), Some("g1".to_owned()));
+}
+
+#[test]
+fn a_one_message_session_started_while_busy_opens_it_after_a_newer_gmail_label_arrives() {
+    let (mut s, a, _) = focus();
+    for id in ["1", "2"] {
+        s.change_at(key(a, "Inbox", id), Action::Read(true));
+    }
+    unread_gmail_message(&mut s, a);
+    s.busy = Some(crate::i18n::Label::Working);
+    s.start_triage();
+    newer_label(&mut s, a);
+    s.busy = None;
+    s.resume_triage();
+    let triage = s.triage.as_ref().expect("the session goes on");
+    assert!(!triage.finished(), "it opens rather than completing");
+    assert_eq!(triage.current().map(|k| k.id.as_str()), Some("g1"));
+    assert_eq!(s.focus_unread(), 1);
+}
+
+#[test]
+fn power_through_opens_another_gmail_label_when_the_queued_one_left_the_book() {
+    let (mut s, a, _) = focus();
+    for id in ["1", "2"] {
+        s.change_at(key(a, "Inbox", id), Action::Read(true));
+    }
+    unread_gmail_message(&mut s, a);
+    s.busy = Some(crate::i18n::Label::Working);
+    s.start_triage();
+    // The message left the inbox elsewhere; it is still unread and starred under a label.
+    let label = key(a, "Starred", "g1");
+    add_copies(&mut s, Pile::Inbox, &[(label.clone(), false, true)]);
+    s.busy = None;
+    s.resume_triage();
+    let triage = s.triage.as_ref().expect("the session goes on");
+    assert_eq!(
+        triage.current(),
+        Some(&label),
+        "the queue now names the label it opens"
+    );
+}

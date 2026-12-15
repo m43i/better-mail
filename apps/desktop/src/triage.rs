@@ -69,19 +69,19 @@ impl State {
         }
     }
 
-    /// A queued message as the open list shows it now, if it is still unread there.
-    fn still_unread(&self, key: &MessageKey) -> Option<Summary> {
+    /// A queued message as the open list shows it now, if it is still unread there, with the
+    /// key to open it under: in Focus another label of a Gmail message can stand in for the
+    /// queued one.
+    fn still_unread(&self, key: &MessageKey) -> Option<(MessageKey, Summary)> {
         if !self.inbox_view_open() {
             None
         } else if self.in_focus() {
-            if !self.focus().unread.contains(key) {
-                return None;
-            }
-            self.edited_copy(key).cloned()
+            self.focus_unread_message(key)
+                .map(|(key, mail)| (key, mail.clone()))
         } else {
             self.inbox_messages(false)
                 .find(|(.., k)| k == key)
-                .and_then(|(_, m, ..)| (!m.read).then(|| m.clone()))
+                .and_then(|(_, m, ..)| (!m.read).then(|| (key.clone(), m.clone())))
         }
     }
 
@@ -127,7 +127,10 @@ impl State {
                 self.clear_reader();
                 return;
             };
-            if let Some(mail) = self.still_unread(&key) {
+            if let Some((key, mail)) = self.still_unread(&key) {
+                if let Some(triage) = &mut self.triage {
+                    triage.queue[triage.position] = key.clone();
+                }
                 self.open_mail_at(key, mail);
                 return;
             }
