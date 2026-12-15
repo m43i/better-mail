@@ -308,3 +308,36 @@ fn ctrl_or_cmd_a_during_power_through_ends_it_and_chooses_every_row() {
     assert!(s.triage.is_none());
     assert_eq!(s.selected_rows().len(), s.list_rows().len());
 }
+
+#[test]
+fn a_message_still_opening_when_rows_are_chosen_is_neither_shown_nor_marked_read() {
+    let (mut s, a, _) = focus();
+    s.preferences.mark_read_on_open = true;
+    s.start_triage();
+    // The reader asked for the first queued message; its body has not arrived yet.
+    let opening = key(a, "Inbox", "1");
+    let mail = s
+        .thread_for(&opening)
+        .and_then(|t| t.members.iter().find(|m| m.key == opening))
+        .map(|m| m.mail.clone())
+        .expect("in the book");
+    let token = std::sync::Arc::new(());
+    let request = std::sync::Arc::downgrade(&token);
+    s.selected_key = Some(opening.clone());
+    s.reader.pending = Some(token);
+    s.reader.opening = Some(mail.clone());
+    s.select_all();
+    let letter = crate::scenes::letter(&mail.from, &mail.subject, "Proofs").expect("letter");
+    let snapshot = mail_engine::Snapshot {
+        value: letter,
+        warning: None,
+    };
+    s.letter_opened(
+        &request,
+        opening,
+        mail,
+        Ok(Some((snapshot, Default::default(), None, None))),
+    );
+    assert!(s.selected.is_none(), "the letter is not shown");
+    assert_eq!(s.focus_unread(), 2, "nothing was marked read");
+}

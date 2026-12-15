@@ -239,6 +239,45 @@ fn imap_copies_of_a_message_in_two_folders_keep_their_own_flags() {
     assert!(archive.read);
 }
 #[test]
+fn a_starred_message_in_archive_and_trash_keeps_its_archive_copy_in_either_order() {
+    for trash_last in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = Engine::open_at(dir.path()).unwrap();
+        let account = two_folder_account(&e, Provider::Gmail, "Archive");
+        let folders = serde_json::json!([
+            {"id":"INBOX","name":"Inbox","inbox":true},
+            {"id":"Archive","name":"Archive","inbox":false},
+            {"id":"Bin","name":"Bin","inbox":false,"role":"Trash"}
+        ]);
+        e.db.execute(
+            "UPDATE cache SET data=? WHERE account=? AND kind='folders'",
+            params![serde_json::to_vec(&folders).unwrap(), account.to_string()],
+        )
+        .unwrap();
+        let starred = |id: &str| Summary {
+            read: true,
+            starred: true,
+            ..item(id, "kept", None)
+        };
+        let mut copies = [("Archive", starred("a1")), ("Bin", starred("t1"))];
+        if !trash_last {
+            copies.reverse();
+        }
+        for (folder, mail) in copies {
+            e.index_messages(account, folder, &[mail], false).unwrap();
+        }
+        let book = e
+            .conversation_snapshot(&ConversationScope::Mailbox(vec![]))
+            .unwrap();
+        let members: Vec<_> = book
+            .conversations()
+            .flat_map(|t| t.members.clone())
+            .collect();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].key.folder, "Archive", "trash last: {trash_last}");
+    }
+}
+#[test]
 fn unrelated_mail_can_join_a_private_conversation_and_split_again_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::open_at(dir.path()).unwrap();

@@ -1,8 +1,8 @@
 //! Private organization of indexed messages. None of these operations modifies a server message.
 use crate::Engine;
-use mail_core::{MailError, Result, Summary, Uuid, service};
+use mail_core::{FolderRole, MailError, Result, Summary, Uuid, service};
 use rusqlite::{OptionalExtension, Transaction, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Pile {
     #[default]
@@ -400,12 +400,19 @@ impl Engine {
             }
         };
         // One message filed in several folders (Gmail labels) is indexed once per folder with the
-        // same Message-ID. The snapshot keeps one copy: the one Focus would list (unread in an
-        // inbox, then starred, then in an inbox), and among equals the newest indexed.
-        let inboxes = self.inbox_folders()?;
+        // same Message-ID. The snapshot keeps one copy: the one Focus would list (outside Trash
+        // and Spam, then unread in an inbox, then starred, then in an inbox), and among equals
+        // the newest indexed.
+        let roles = self.folder_roles()?;
         let rank = |key: &MessageKey, mail: &Summary| {
-            let inbox = inboxes.contains(&(key.account, key.folder.clone()));
-            (inbox && !mail.read, mail.starred, inbox)
+            let role = roles
+                .get(&key.account)
+                .and_then(|folders| folders.get(&key.folder))
+                .copied()
+                .unwrap_or_default();
+            let inbox = role == FolderRole::Inbox;
+            let discarded = matches!(role, FolderRole::Trash | FolderRole::Spam);
+            (!discarded, inbox && !mail.read, mail.starred, inbox)
         };
         let mut copies = HashMap::new();
         while let Some(row) = rows.next().map_err(db)? {
@@ -457,28 +464,40 @@ impl Engine {
         }
         Ok(book)
     }
-    /// Each account's inbox folders, from the cached folder lists.
-    fn inbox_folders(&self) -> Result<HashSet<(Uuid, String)>> {
+    /// Each account's folders by ID with their roles, from the cached folder lists.
+    fn folder_roles(&self) -> Result<HashMap<Uuid, HashMap<String, FolderRole>>> {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT c.account,json_extract(f.value,'$.id') FROM cache c
-                 CROSS JOIN json_each(CAST(c.data AS TEXT)) f
-                 WHERE c.kind='folders' AND c.folder='' AND c.resource=''
-                 AND json_extract(f.value,'$.inbox')=1",
+                "SELECT account,data FROM cache WHERE kind='folders' AND folder='' AND resource=''",
             )
             .map_err(db)?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })
             .map_err(db)?;
-        let mut inboxes = HashSet::new();
+        let mut roles = HashMap::new();
         for row in rows {
-            let (account, folder) = row.map_err(db)?;
-            if let Ok(account) = Uuid::parse_str(&account) {
-                inboxes.insert((account, folder));
-            }
+            let (account, data) = row.map_err(db)?;
+            let (Ok(account), Ok(folders)) = (
+                Uuid::parse_str(&account),
+                serde_json::from_slice::<Vec<mail_core::Folder>>(&data),
+            ) else {
+                continue;
+            };
+            roles.insert(
+                account,
+                folders
+                    .into_iter()
+                    .map(|f| {
+                        let role = f.effective_role();
+                        (f.id, role)
+                    })
+                    .collect(),
+            );
         }
-        Ok(inboxes)
+        Ok(roles)
     }
     pub fn edit_conversation(&mut self, thread: Uuid, edit: ThreadEdit) -> Result<()> {
         let tx = self

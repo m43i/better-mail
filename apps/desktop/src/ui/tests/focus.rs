@@ -119,3 +119,96 @@ fn focus_does_not_claim_inbox_zero_after_its_conversation_snapshot_failed() {
     let rt = runtime(s, 1180.);
     assert!(rt.find("focus-empty").is_none());
 }
+
+fn message(account: mail_core::Uuid, folder: &str, id: &str) -> mail_engine::threads::MessageKey {
+    mail_engine::threads::MessageKey {
+        account,
+        folder: folder.into(),
+        id: id.into(),
+    }
+}
+
+/// Shows a message in the reader as a finished open does, without the network.
+fn show(s: &mut State, key: &mail_engine::threads::MessageKey) {
+    let mail = s
+        .thread_for(key)
+        .and_then(|t| t.members.iter().find(|m| m.key == *key))
+        .map(|m| m.mail.clone())
+        .expect("in the book");
+    s.selected = crate::scenes::letter(&mail.from, &mail.subject, "Hello").map(|l| (mail, l));
+    s.selected_key = Some(key.clone());
+}
+
+/// Sends a key through the app's own shortcut handler, as the window delivers it.
+fn shortcut(rt: &mut Runtime<State>, key: rune::Key, mods: rune::Mods) {
+    let event = rune::KeyEvent { key, mods };
+    rt.update(|s, tx| {
+        crate::shortcut(s, &event, tx);
+    });
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+}
+
+const PRIMARY: rune::Mods = rune::Mods {
+    cmd: true,
+    ctrl: true,
+    shift: false,
+    alt: false,
+    logo: false,
+};
+
+#[test]
+fn ctrl_or_cmd_a_during_power_through_in_a_narrow_window_shows_the_list_with_its_selection() {
+    let mut s = focus();
+    let first = s.accounts[0].id;
+    s.start_triage();
+    show(&mut s, &message(first, "Inbox", "1"));
+    let mut rt = runtime(s, 650.);
+    assert!(rt.find("reader").is_some() && rt.find("messages").is_none());
+    shortcut(&mut rt, rune::Key::Command('a'), PRIMARY);
+    assert!(rt.state.triage.is_none());
+    assert!(
+        rt.find("selection-header").is_some(),
+        "the selection is in view"
+    );
+    assert!(rt.find("reader").is_none());
+    assert_eq!(rt.state.selected_rows().len(), rt.state.list_rows().len());
+}
+
+#[test]
+fn delete_leaves_chosen_rows_alone_while_a_narrow_window_shows_the_reader() {
+    let mut s = focus();
+    let (first, second) = (s.accounts[0].id, s.accounts[1].id);
+    let chosen = [message(first, "Inbox", "1"), message(first, "Inbox", "2")];
+    for key in &chosen {
+        s.toggle_row(key);
+    }
+    // Something put a letter in the reader while rows were chosen, hiding the list.
+    show(&mut s, &message(second, "Archive", "8"));
+    let mut rt = runtime(s, 650.);
+    assert!(rt.find("messages").is_none());
+    shortcut(&mut rt, rune::Key::Delete, rune::Mods::default());
+    assert!(rt.state.selection.confirm_permanent.is_none());
+    let listed = rt.state.focus().rows.clone();
+    for key in &chosen {
+        assert!(listed.contains(key), "{} was not trashed", key.id);
+    }
+}
+
+#[test]
+fn opening_a_message_from_elsewhere_lets_go_of_the_chosen_rows() {
+    let mut s = focus();
+    let (first, second) = (s.accounts[0].id, s.accounts[1].id);
+    s.toggle_row(&message(first, "Inbox", "1"));
+    s.toggle_row(&message(first, "Inbox", "2"));
+    let open = message(second, "Archive", "8");
+    let mail = s
+        .thread_for(&open)
+        .and_then(|t| t.members.iter().find(|m| m.key == open))
+        .map(|m| m.mail.clone())
+        .expect("in the book");
+    // A notification or a mail link opens a message while rows are chosen.
+    s.open_mail_at(open, mail);
+    assert!(!s.selecting());
+}

@@ -173,6 +173,15 @@ impl NetworkReads {
     }
 }
 
+/// A letter read for the reader: its snapshot, inline images, the authored layout of a
+/// designed letter and the saved attachment sizes.
+pub(crate) type Opened = (
+    Snapshot<mail_core::Letter>,
+    ReaderImages,
+    Option<crate::ui::html_mail::Document>,
+    Option<Vec<usize>>,
+);
+
 #[derive(Default)]
 pub(crate) struct Reader {
     pub viewport_width: f32,
@@ -196,7 +205,58 @@ impl State {
         self.reader_images = Default::default();
     }
 
-    pub fn open_mail_at(&mut self, key: MessageKey, mut item: Summary) {
+    /// The letter the reader asked for arrived, or could not be read. A request the reader
+    /// dropped meanwhile (another message opened, rows were chosen, the reader closed) shows
+    /// and marks nothing.
+    pub(crate) fn letter_opened(
+        &mut self,
+        request: &std::sync::Weak<()>,
+        key: MessageKey,
+        mut item: Summary,
+        result: Result<Option<Opened>>,
+    ) {
+        if request.strong_count() == 0 {
+            return;
+        }
+        self.reader.pending = None;
+        if let Some(opening) = self.reader.opening.take() {
+            item.read = opening.read;
+            item.starred = opening.starred;
+        }
+        if self.screen != Screen::Mail || self.selected_key.as_ref() != Some(&key) {
+            return;
+        }
+        match result {
+            Ok(Some((snapshot, images, document, disk_sizes))) => {
+                self.reader.disk_sizes = disk_sizes;
+                self.reader.document = document;
+                let preview = mail_core::message_snippet(&snapshot.value.body);
+                if !preview.is_empty() {
+                    item.snippet = preview;
+                }
+                self.reader_images = images;
+                let mark = !item.read
+                    && self.edits.visible(&key, &item).is_some_and(|m| !m.read)
+                    && !self.reader_leaving()
+                    && self.preferences.mark_read_on_open
+                    && self.triage.is_none()
+                    // Chosen rows take the reader's place, so the letter is not in view.
+                    && !self.selecting();
+                self.selected = Some((item, snapshot.value));
+                self.notice = snapshot.warning.unwrap_or_default();
+                if self.sender_images_allowed() {
+                    self.load_mail_images();
+                }
+                if mark {
+                    self.change_at(key, Action::Read(true));
+                }
+            }
+            Err(e) => self.notice = e.to_string(),
+            Ok(None) => {}
+        }
+    }
+
+    pub fn open_mail_at(&mut self, key: MessageKey, item: Summary) {
         if self.busy.is_some() || self.edits.is_arrival(&key) || self.edits.removing(&key) {
             return;
         }
@@ -206,6 +266,11 @@ impl State {
             .is_some_and(|t| t.current() != Some(&key))
         {
             self.stop_triage();
+        }
+        // The reader takes over from chosen rows, which would otherwise hide it. A plain click
+        // has already let go of them and keeps its Shift anchor.
+        if self.selecting() {
+            self.selection.clear();
         }
         if self.unified || self.collection.role.is_some() {
             self.focus_account(key.account);
@@ -304,45 +369,7 @@ impl State {
                         || request.strong_count() != 0,
                     );
                 }
-                handle.update(move |s, _| {
-                    if request.strong_count() == 0 {
-                        return;
-                    }
-                    s.reader.pending = None;
-                    if let Some(opening) = s.reader.opening.take() {
-                        item.read = opening.read;
-                        item.starred = opening.starred;
-                    }
-                    if s.screen != Screen::Mail || s.selected_key.as_ref() != Some(&key) {
-                        return;
-                    }
-                    match result {
-                        Ok(Some((snapshot, images, document, disk_sizes))) => {
-                            s.reader.disk_sizes = disk_sizes;
-                            s.reader.document = document;
-                            let preview = mail_core::message_snippet(&snapshot.value.body);
-                            if !preview.is_empty() {
-                                item.snippet = preview;
-                            }
-                            s.reader_images = images;
-                            let mark = !item.read
-                                && s.edits.visible(&key, &item).is_some_and(|m| !m.read)
-                                && !s.reader_leaving()
-                                && s.preferences.mark_read_on_open
-                                && s.triage.is_none();
-                            s.selected = Some((item, snapshot.value));
-                            s.notice = snapshot.warning.unwrap_or_default();
-                            if s.sender_images_allowed() {
-                                s.load_mail_images();
-                            }
-                            if mark {
-                                s.change_at(key, Action::Read(true));
-                            }
-                        }
-                        Err(e) => s.notice = e.to_string(),
-                        Ok(None) => {}
-                    }
-                });
+                handle.update(move |s, _| s.letter_opened(&request, key, item, result));
             };
             if prepare_html {
                 crate::ui::html_mail::queue_layout(Box::new(publish));
