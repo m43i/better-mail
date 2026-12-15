@@ -49,8 +49,7 @@ pub struct Calendar {
     /// The on-device records behind the period's appointments, keyed by series. Read them
     /// through [`Calendar::local_record`].
     pub local_records: LocalRecords,
-    /// The on-device records behind `today`, replaced by today's own load, so the period's load
-    /// leaves them be until it returns.
+    /// The on-device records behind `today`, replaced by today's own load.
     today_records: LocalRecords,
     pub delete_prompt: Option<(Option<Uuid>, String)>,
     pub editor: Option<EventForm>,
@@ -130,16 +129,6 @@ impl Calendar {
             .or_else(|| self.today_records.get(master))
     }
 
-    /// Takes the on-device records the period's load found. While today loads apart
-    /// (`separate`), today's records stay until that load replaces them; otherwise the period's
-    /// cover today, and a series either load left out is gone.
-    fn period_records_loaded(&mut self, records: LocalRecords, separate: bool) {
-        self.local_records = records;
-        if !separate {
-            self.today_records.clear();
-        }
-    }
-
     fn replace_today(&mut self, account: Option<Uuid>, rows: Vec<Appointment>) {
         self.refresh_detail(account, &rows);
         let today = today_range();
@@ -183,6 +172,18 @@ impl Calendar {
                 }
             }
         }
+        // The on-device records move with their appointments, so each load replaces exactly
+        // the records behind what it shows.
+        let records = |rows: &[(Option<Uuid>, Appointment)]| -> LocalRecords {
+            rows.iter()
+                .filter(|(source, _)| source.is_none())
+                .filter_map(|(_, e)| {
+                    let id = mail_engine::LocalAppointment::master_id(&e.id);
+                    Some((id.to_owned(), self.local_record(id)?.clone()))
+                })
+                .collect()
+        };
+        (self.local_records, self.today_records) = (records(&self.events), records(&self.today));
         Some((range, separate.then_some(day)))
     }
 
@@ -401,7 +402,6 @@ impl State {
             .collect::<Vec<_>>();
         self.calendar.pending = sources.len();
         self.calendar.warnings.clear();
-        let separate = today.is_some();
         for (account, name) in sources {
             let handle = handle.clone();
             std::thread::spawn(move || {
@@ -427,7 +427,7 @@ impl State {
                     match result {
                         Ok((agenda, warning, local)) => {
                             if let Some(records) = local {
-                                c.period_records_loaded(records, separate);
+                                c.local_records = records;
                             }
                             c.replace_agenda(account, agenda);
                             if let Some(w) = warning {

@@ -123,3 +123,17 @@ fn editing_a_meeting_should_keep_its_guests_and_alert() {
     let edited = EventForm::edit(&event).appointment().unwrap();
     assert_eq!(edited.scheduling, event.scheduling);
 }
+
+#[test]
+fn todays_appointments_should_still_conflict_while_another_period_is_in_view() {
+    let mut state = State::default();
+    crate::scenes::calendar(&mut state);
+    let today = state.calendar.date;
+    let mut f = EventForm::new(today);
+    f.title = TextEdit::new("Team call");
+    f.source = Some(state.accounts[1].id);
+    let conflict = f.conflict(&state).map(|e| e.id.clone());
+    assert!(conflict.is_some(), "the scene overlaps the new hour");
+    state.visit_calendar(today + chrono::Days::new(1), crate::calendar::Period::Day);
+    assert_eq!(f.conflict(&state).map(|e| e.id.clone()), conflict);
+}

@@ -856,66 +856,71 @@ fn a_context_shortcut_should_wait_while_an_appointment_is_being_edited() {
     }
 }
 
-fn on_device_record(rt: &Runtime<State>, title: &str) -> mail_engine::LocalAppointment {
-    let (_, event) = rt
-        .state
-        .calendar
-        .events
-        .iter()
-        .find(|(source, e)| source.is_none() && e.title == title)
-        .cloned()
-        .unwrap();
-    mail_engine::LocalAppointment {
-        event,
-        notes: "Important notes".into(),
-        recurrence: None,
-    }
+/// A state showing today's day with one on-device appointment today, an occurrence of the
+/// series `series`, and its record with notes.
+fn today_with_on_device_series() -> (State, String) {
+    let mut state = State::default();
+    state.screen = crate::state::Screen::Calendar;
+    let today = Local::now().date_naive();
+    state.calendar.date = today;
+    state.calendar.period = Period::Day;
+    let series = Uuid::new_v4().to_string();
+    let master = Appointment {
+        calendar_id: None,
+        id: series.clone(),
+        title: "Caption pass".into(),
+        location: String::new(),
+        scheduling: Default::default(),
+        meeting: None,
+        when: mail_core::calendar::When::AllDay {
+            start: today,
+            end: today.succ_opt().unwrap(),
+        },
+    };
+    let mut occurrence = master.clone();
+    occurrence.id = format!("{series}/{today}");
+    state.calendar.events.push((None, occurrence));
+    state.calendar.local_records.insert(
+        series.clone(),
+        mail_engine::LocalAppointment {
+            event: master,
+            notes: "Important notes".into(),
+            recurrence: None,
+        },
+    );
+    (state, format!("{series}/{today}"))
 }
 
 #[test]
-fn editing_todays_on_device_appointment_before_todays_load_returns_should_keep_its_notes() {
-    let mut rt = runtime(1280., Period::Week);
-    let record = on_device_record(&rt, "Caption pass with Morgan");
-    let id = record.event.id.clone();
-    rt.state.calendar.today_records.insert(id, record);
-    open_event(&mut rt, "Caption pass with Morgan");
-    // The period's load returns first, without the records behind today's appointments.
-    rt.state
+fn leaving_today_should_keep_the_record_behind_todays_appointment_until_todays_load_returns() {
+    let (mut state, occurrence) = today_with_on_device_series();
+    let tomorrow = state.calendar.date.succ_opt().unwrap();
+    state.visit_calendar(tomorrow, Period::Day);
+    // Tomorrow's load returns first, without today's appointment.
+    state.calendar.local_records = Default::default();
+    let record = state
         .calendar
-        .period_records_loaded(Default::default(), true);
-    frame(&mut rt);
-    click(&mut rt, "edit-event");
-    let form = rt.state.calendar.editor.as_ref().expect("the editor");
-    assert_eq!(form.notes.text, "Important notes");
+        .local_record(&occurrence)
+        .expect("its record");
+    assert_eq!(record.notes, "Important notes");
 }
 
 #[test]
-fn a_series_a_finished_load_left_out_should_not_back_its_open_occurrence() {
-    let rt = runtime(1280., Period::Week);
-    let record = on_device_record(&rt, "Caption pass with Morgan");
-    let series = record.event.id.clone();
-    let occurrence = format!("{series}/2026-03-04");
-    let mut calendar = rt.state.calendar;
-    calendar
-        .local_records
-        .insert(series.clone(), record.clone());
-    calendar
-        .today_records
-        .insert(series.clone(), record.clone());
-    calendar.period_records_loaded(Default::default(), true);
-    assert!(
-        calendar.local_record(&occurrence).is_some(),
-        "today's load is still out"
-    );
-    calendar.today_records = Default::default();
-    assert!(
-        calendar.local_record(&occurrence).is_none(),
-        "today's load left it out"
-    );
-    calendar.today_records.insert(series, record);
-    calendar.period_records_loaded(Default::default(), false);
-    assert!(
-        calendar.local_record(&occurrence).is_none(),
-        "a period that covers today speaks for today too"
-    );
+fn a_series_todays_load_left_out_should_not_back_its_occurrence_when_the_period_load_failed() {
+    let (mut state, occurrence) = today_with_on_device_series();
+    let tomorrow = state.calendar.date.succ_opt().unwrap();
+    state.visit_calendar(tomorrow, Period::Day);
+    // Tomorrow's load fails; today's returns without the deleted series.
+    state.calendar.today_records = Default::default();
+    assert!(state.calendar.local_record(&occurrence).is_none());
+}
+
+#[test]
+fn returning_to_today_should_bring_the_record_back_to_the_period() {
+    let (mut state, occurrence) = today_with_on_device_series();
+    let today = state.calendar.date;
+    state.visit_calendar(today.succ_opt().unwrap(), Period::Day);
+    state.visit_calendar(today, Period::Day);
+    assert!(state.calendar.today_records.is_empty());
+    assert!(state.calendar.local_record(&occurrence).is_some());
 }
