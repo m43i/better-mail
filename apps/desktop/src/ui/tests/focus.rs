@@ -120,6 +120,32 @@ fn focus_does_not_claim_inbox_zero_after_its_conversation_snapshot_failed() {
     assert!(rt.find("focus-empty").is_none());
 }
 
+#[test]
+fn focus_does_not_claim_inbox_zero_while_an_accounts_older_mail_is_still_being_found() {
+    let mut s = focus();
+    let snapshot = |indexed| {
+        Ok(crate::organize::BookSnapshot {
+            indexed,
+            book: Default::default(),
+            unread: 0,
+        })
+    };
+    let accounts: std::collections::HashSet<_> = s.accounts.iter().map(|a| a.id).collect();
+    for section in s.sections.values_mut() {
+        section.page.messages.iter_mut().for_each(|m| m.read = true);
+    }
+    let mut first = accounts.clone();
+    first.remove(&s.accounts[1].id);
+    s.book_arrived(s.book_request, snapshot(first));
+    let rt = runtime(s, 1180.);
+    assert!(rt.state.focus().rows.is_empty());
+    assert!(rt.find("focus-empty").is_none());
+    let mut s = rt.state;
+    s.book_arrived(s.book_request, snapshot(accounts));
+    let rt = runtime(s, 1180.);
+    assert!(rt.find("focus-empty").is_some());
+}
+
 fn message(account: mail_core::Uuid, folder: &str, id: &str) -> mail_engine::threads::MessageKey {
     mail_engine::threads::MessageKey {
         account,

@@ -190,6 +190,7 @@ pub fn mailbox(s: &mut State) {
         })
         .collect();
     s.book_ready = true;
+    s.indexed_accounts = s.accounts.iter().map(|a| a.id).collect();
     if let Some(item) = s.page.messages.first() {
         s.selected_key = Some(MessageKey {
             account: id,

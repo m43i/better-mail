@@ -2,6 +2,7 @@
 use crate::Engine;
 use mail_core::{Folder, MailError, Result, Uuid, service};
 use rusqlite::{OptionalExtension, params};
+use std::collections::HashSet;
 
 pub(super) const PROGRESS_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS history_progress(
@@ -14,6 +15,24 @@ pub(super) const PROGRESS_SCHEMA: &str = "
         UPDATE history_progress SET pending=pending-1 WHERE id=1;
     END;
     CREATE INDEX IF NOT EXISTS folder_body_batch ON history_bodies(account,folder,touched);";
+
+/// Remembers that a folder was once scanned to its oldest message. `done` resets on every
+/// recheck, and an empty folder never gets an anchor.
+pub(super) fn migrate_scanned(db: &rusqlite::Connection) -> Result<()> {
+    let exists =
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('history_folders') WHERE name='scanned')";
+    if db
+        .query_row(exists, [], |row| row.get(0))
+        .map_err(service("Mail history"))?
+    {
+        return Ok(());
+    }
+    db.execute_batch(
+        "ALTER TABLE history_folders ADD COLUMN scanned INTEGER NOT NULL DEFAULT 0;
+        UPDATE history_folders SET scanned=1 WHERE done=1 OR anchor IS NOT NULL;",
+    )
+    .map_err(service("Mail history"))
+}
 
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
 pub struct HistoryProgress {
@@ -87,6 +106,25 @@ impl Engine {
                 |row| row.get(0),
             )
             .map_err(service("Mail history"))
+    }
+
+    /// The accounts whose every known folder has been scanned to its oldest message at least
+    /// once, so the local index knows all their mail. Rechecking a folder for newer mail or
+    /// downloading bodies doesn't take an account off the list. Read it before the snapshot it
+    /// vouches for.
+    pub fn indexed_accounts(&self) -> Result<HashSet<Uuid>> {
+        self.db
+            .prepare_cached(
+                "SELECT account FROM history_folders GROUP BY account HAVING min(scanned)=1",
+            )
+            .map_err(service("Mail history"))?
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(service("Mail history"))?
+            .map(|owner| {
+                Uuid::parse_str(&owner.map_err(service("Mail history"))?)
+                    .map_err(service("Mail history"))
+            })
+            .collect()
     }
 
     pub fn finish_history_if_idle(&self) -> Result<()> {
@@ -256,6 +294,17 @@ impl Engine {
         let head = page.messages.first().map(|m| m.id.clone());
         let ids = page.messages.into_iter().map(|m| m.id).collect::<Vec<_>>();
         self.queue_bodies(job.account, &job.folder, &ids)?;
+        self.finish_scan_page(job, page.next.as_deref(), head.as_deref())
+    }
+
+    /// Records one scanned page of a folder, its newest message `head` and where the scan goes
+    /// on, or that it reached the oldest message when `next` is `None`.
+    pub(crate) fn finish_scan_page(
+        &self,
+        job: &HistoryJob,
+        next: Option<&str>,
+        head: Option<&str>,
+    ) -> Result<()> {
         // Publish the new anchor only after the whole scan is committed. A relaunch
         // midway through a scan can therefore never skip an older, unfinished page.
         self.db
@@ -263,10 +312,10 @@ impl Engine {
                 "UPDATE history_folders SET cursor=?1,
             anchor=CASE WHEN ?1 IS NULL THEN coalesce(scan_head,?2,anchor) ELSE anchor END,
             scan_head=CASE WHEN ?1 IS NULL THEN NULL ELSE coalesce(scan_head,?2) END,
-            done=(?1 IS NULL AND recheck=0), recheck=(?1 IS NOT NULL AND recheck!=0),touched=?3
+            scanned=(scanned OR ?1 IS NULL),done=(?1 IS NULL AND recheck=0), recheck=(?1 IS NOT NULL AND recheck!=0),touched=?3
             WHERE account=?4 AND folder=?5 AND done=0 AND cursor IS ?6",
                 params![
-                    page.next,
+                    next,
                     head,
                     chrono::Utc::now().timestamp_millis(),
                     job.account.to_string(),

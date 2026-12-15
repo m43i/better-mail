@@ -63,6 +63,8 @@ pub struct State {
     /// The latest conversation snapshot requested has arrived; false while one loads or after
     /// it failed.
     pub book_ready: bool,
+    /// The accounts whose mail was fully indexed when the latest conversation snapshot was read.
+    pub indexed_accounts: std::collections::HashSet<Uuid>,
     pub book_request: u64,
     pub pile: mail_engine::threads::Pile,
     pub organize: crate::organize::Organize,

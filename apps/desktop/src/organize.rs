@@ -31,6 +31,13 @@ pub struct Organize {
     pub selected_target: Option<mail_core::Uuid>,
     pub target_limit: usize,
 }
+/// What a reload of the conversation book read from the store, in the order it was read.
+pub(crate) struct BookSnapshot {
+    pub indexed: std::collections::HashSet<mail_core::Uuid>,
+    pub book: mail_engine::threads::ThreadBook,
+    pub unread: u32,
+}
+
 impl State {
     /// Rows of the open pile view, newest first, after search filters and conversation grouping.
     pub fn pile_rows(&self) -> Vec<&Member> {
@@ -144,27 +151,29 @@ impl State {
         let request = self.book_request;
         let scope = self.conversation_scope();
         std::thread::spawn(move || {
-            let result = Engine::open()
-                .and_then(|e| Ok((e.conversation_snapshot(&scope)?, e.unread_inbox_count()?)));
+            let result = Engine::open().and_then(|e| {
+                Ok(BookSnapshot {
+                    indexed: e.indexed_accounts()?,
+                    book: e.conversation_snapshot(&scope)?,
+                    unread: e.unread_inbox_count()?,
+                })
+            });
             handle.update(move |s, _| s.book_arrived(request, result));
         });
     }
     /// A conversation snapshot finished. Only the latest request counts; an older one asks
     /// again.
-    pub(crate) fn book_arrived(
-        &mut self,
-        request: u64,
-        result: mail_core::Result<(mail_engine::threads::ThreadBook, u32)>,
-    ) {
+    pub(crate) fn book_arrived(&mut self, request: u64, result: mail_core::Result<BookSnapshot>) {
         self.book_loading = false;
         if self.book_request != request {
             self.reload_book();
             return;
         }
         match result {
-            Ok((book, unread)) => {
-                self.set_unread_count(unread);
-                self.book = book;
+            Ok(snapshot) => {
+                self.set_unread_count(snapshot.unread);
+                self.book = snapshot.book;
+                self.indexed_accounts = snapshot.indexed;
                 self.book_ready = true;
                 self.reload_tags();
                 if self.screen == Screen::Contacts {

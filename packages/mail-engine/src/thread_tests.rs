@@ -689,6 +689,56 @@ fn imported_inbox(e: &mut Engine, account: Uuid, done: bool) {
     e.index_messages(account, "INBOX", &items, false).unwrap();
 }
 #[test]
+fn an_account_counts_as_indexed_once_every_folder_was_scanned_and_stays_so_while_rechecked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let owner = account(&e, "demo@example.org").id;
+    assert!(e.indexed_accounts().unwrap().is_empty());
+    let folder = |id: &str| mail_core::Folder {
+        id: id.into(),
+        name: id.into(),
+        inbox: id == "INBOX",
+        role: Default::default(),
+    };
+    e.discover_history(owner, &[folder("INBOX"), folder("Empty")])
+        .unwrap();
+    let scan = |e: &Engine, next: Option<&str>, head: Option<&str>| {
+        let job = e.next_history_job().unwrap().unwrap();
+        e.finish_scan_page(&job, next, head).unwrap();
+        e.indexed_accounts().unwrap().contains(&owner)
+    };
+    // The inbox takes two pages; the other folder is empty.
+    assert!(!scan(&e, Some("page-2"), Some("head")));
+    while !scan(&e, None, None) {
+        assert!(e.next_history_job().unwrap().is_some());
+    }
+    assert!(e.next_history_job().unwrap().is_none());
+    e.catch_up_on_open().unwrap();
+    assert!(e.next_history_job().unwrap().is_some());
+    assert!(e.indexed_accounts().unwrap().contains(&owner));
+    e.discover_history(owner, &[folder("INBOX"), folder("Empty"), folder("New")])
+        .unwrap();
+    assert!(e.indexed_accounts().unwrap().is_empty());
+}
+#[test]
+fn upgrading_should_keep_already_imported_accounts_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let imported = account(&e, "demo@example.org").id;
+    imported_inbox(&mut e, imported, false);
+    e.db.execute_batch("ALTER TABLE history_folders DROP COLUMN scanned; PRAGMA user_version=8;")
+        .unwrap();
+    let unfinished = account(&e, "new@example.org").id;
+    e.db.execute(
+        "INSERT INTO history_folders(account,folder,cursor) VALUES(?,'INBOX','page-2')",
+        [unfinished.to_string()],
+    )
+    .unwrap();
+    drop(e);
+    let e = Engine::open_at(dir.path()).unwrap();
+    assert_eq!(e.indexed_accounts().unwrap(), [imported].into());
+}
+#[test]
 fn an_imported_folder_should_page_older_mail_from_its_local_index() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::open_at(dir.path()).unwrap();

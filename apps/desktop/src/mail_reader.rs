@@ -24,19 +24,31 @@ pub enum HistoryStatus {
     Waiting(Option<HistoryProgress>),
 }
 
+impl HistoryStatus {
+    /// Whether moving on from `previous` may have left newly found mail in the local index:
+    /// a folder scan ended, or all work did.
+    fn found_mail_since(self, previous: Self) -> bool {
+        let scanning = |status| matches!(status, Self::Discovering(_));
+        self == Self::Idle || scanning(previous) && !scanning(self)
+    }
+}
+
 fn run_history(rx: mpsc::Receiver<()>, handle: rune::AppHandle<State>, requested: Arc<AtomicBool>) {
     use std::time::Duration;
     let mut previous = HistoryStatus::Idle;
     let mut report = |status| {
         if previous != status {
+            let found_mail = status.found_mail_since(previous);
             previous = status;
             handle.update(move |s, _| {
                 s.history_status = status;
-                if status == HistoryStatus::Idle {
+                if found_mail {
                     s.reload_book();
-                    if s.screen == Screen::Contacts || s.draft_window.is_some() {
-                        s.reload_contacts();
-                    }
+                }
+                if status == HistoryStatus::Idle
+                    && (s.screen == Screen::Contacts || s.draft_window.is_some())
+                {
+                    s.reload_contacts();
                 }
             });
         }
@@ -377,5 +389,24 @@ impl State {
                 publish();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversations_should_reload_when_a_folder_scan_ends_not_while_bodies_download() {
+        let (scan, bodies) = (
+            HistoryStatus::Discovering(HistoryProgress::default()),
+            HistoryStatus::Importing(HistoryProgress::default()),
+        );
+        assert!(bodies.found_mail_since(scan));
+        assert!(HistoryStatus::Waiting(None).found_mail_since(scan));
+        assert!(HistoryStatus::Idle.found_mail_since(bodies));
+        assert!(!scan.found_mail_since(scan));
+        assert!(!scan.found_mail_since(HistoryStatus::Idle));
+        assert!(!bodies.found_mail_since(bodies));
     }
 }

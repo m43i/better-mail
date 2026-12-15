@@ -113,6 +113,7 @@ impl Engine {
                 // label's copy; the indexes keep both lookups small.
                 tx.execute_batch(crate::threads::FOCUS_INDEXES)
                     .map_err(service("Focus indexes"))?;
+                crate::history::migrate_scanned(&tx)?;
                 tx.pragma_update(None, "user_version", 9)
                     .map_err(service("Account store"))?;
             }
