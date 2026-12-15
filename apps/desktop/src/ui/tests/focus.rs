@@ -146,6 +146,34 @@ fn focus_does_not_claim_inbox_zero_while_an_accounts_older_mail_is_still_being_f
     assert!(rt.find("focus-empty").is_some());
 }
 
+#[test]
+fn focus_does_not_claim_inbox_zero_while_its_last_starred_message_is_being_archived() {
+    let mut s = focus();
+    let starred = message(s.accounts[0].id, &s.folder.clone(), "starred");
+    let mail = mail_core::Summary {
+        id: "starred".into(),
+        read: true,
+        starred: true,
+        ..Default::default()
+    };
+    s.book = [mail_engine::threads::Conversation {
+        id: mail_core::Uuid::from_u128(1),
+        name: String::new(),
+        pile: mail_engine::threads::Pile::Inbox,
+        members: vec![mail_engine::threads::Member::new(starred.clone(), mail)],
+    }]
+    .into_iter()
+    .collect();
+    let action = crate::state::Action::Move("Projects".into());
+    let ticket = s.stage_message(&starred, &action);
+    let rt = runtime(s, 1180.);
+    assert!(rt.state.focus().rows.is_empty());
+    assert!(rt.find("focus-empty").is_none());
+    let mut s = rt.state;
+    s.finish_message(ticket, &starred, &action, true);
+    assert!(runtime(s, 1180.).find("focus-empty").is_some());
+}
+
 fn message(account: mail_core::Uuid, folder: &str, id: &str) -> mail_engine::threads::MessageKey {
     mail_engine::threads::MessageKey {
         account,

@@ -136,6 +136,12 @@ impl Downloads {
         // Wakeups coalesce. All jobs, including newly discovered folders, live in SQLite.
         let _ = tx.try_send(());
     }
+    /// Tells a running importer that the store may hold new work.
+    pub fn wake(&self) {
+        if let Some(worker) = self.history.get() {
+            let _ = worker.try_send(());
+        }
+    }
     pub fn page(
         &self,
         engine: &mut Engine,
@@ -147,9 +153,8 @@ impl Downloads {
         let page = engine.messages(account, folder, query, cursor)?;
         if page.warning.is_none()
             && engine.catch_up_folder(account, folder, &page.value.messages)?
-            && let Some(worker) = self.history.get()
         {
-            let _ = worker.try_send(());
+            self.wake();
         }
         Ok(page)
     }

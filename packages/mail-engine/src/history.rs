@@ -16,8 +16,8 @@ pub(super) const PROGRESS_SCHEMA: &str = "
     END;
     CREATE INDEX IF NOT EXISTS folder_body_batch ON history_bodies(account,folder,touched);";
 
-/// Remembers that a folder was once scanned to its oldest message. `done` resets on every
-/// recheck, and an empty folder never gets an anchor.
+/// Remembers that a folder was once scanned to its oldest message, until a message Focus keeps
+/// moves into it. `done` resets on every recheck, and an empty folder never gets an anchor.
 pub(super) fn migrate_scanned(db: &rusqlite::Connection) -> Result<()> {
     let exists =
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('history_folders') WHERE name='scanned')";
@@ -312,7 +312,7 @@ impl Engine {
                 "UPDATE history_folders SET cursor=?1,
             anchor=CASE WHEN ?1 IS NULL THEN coalesce(scan_head,?2,anchor) ELSE anchor END,
             scan_head=CASE WHEN ?1 IS NULL THEN NULL ELSE coalesce(scan_head,?2) END,
-            scanned=(scanned OR ?1 IS NULL),done=(?1 IS NULL AND recheck=0), recheck=(?1 IS NOT NULL AND recheck!=0),touched=?3
+            scanned=(scanned OR (?1 IS NULL AND recheck=0)),done=(?1 IS NULL AND recheck=0), recheck=(?1 IS NOT NULL AND recheck!=0),touched=?3
             WHERE account=?4 AND folder=?5 AND done=0 AND cursor IS ?6",
                 params![
                     next,

@@ -125,6 +125,10 @@ impl MailEdits {
     pub fn is_arrival(&self, key: &MessageKey) -> bool {
         key.id.starts_with("pending-") && self.arrivals.iter().any(|a| a.key == *key)
     }
+    /// Whether the provider has yet to accept a move, so where its message shows is open.
+    pub(crate) fn moving(&self) -> bool {
+        self.arrivals.iter().any(|a| !a.confirmed)
+    }
     pub fn refreshed(&mut self, account: Uuid, folder: &str) {
         self.arrivals
             .retain(|a| !(a.confirmed && a.key.account == account && a.key.folder == folder));
@@ -309,6 +313,10 @@ impl State {
     }
 
     pub(crate) fn refresh_after_edits(&mut self) {
+        // A moved message Focus keeps may need its destination scanned for its new ID.
+        if !self.edits.refresh.is_empty() {
+            self.downloads.wake();
+        }
         self.reload_book();
         // Ask the destination for its real message IDs; never send a source UID there.
         let mut folder = false;

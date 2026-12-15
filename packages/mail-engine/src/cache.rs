@@ -1,5 +1,5 @@
 use crate::{Engine, threads::MessageKey};
-use mail_core::{Change, Folder, Letter, MailError, Page, Result, Uuid, service};
+use mail_core::{Change, Folder, FolderRole, Letter, MailError, Page, Result, Uuid, service};
 use rusqlite::{OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -502,6 +502,20 @@ impl Engine {
         self.remember_change(id, folder, message, change)
     }
 
+    /// Where the account's provider archives mail: its Archive folder, else All Mail.
+    fn archive_folder(&self, account: &str) -> Result<Option<String>> {
+        let key = Key {
+            kind: "folders",
+            folder: "",
+            resource: "",
+        };
+        let folders: Vec<Folder> = self.cached(account, &key)?.unwrap_or_default();
+        Ok([FolderRole::Archive, FolderRole::AllMail]
+            .into_iter()
+            .find_map(|role| folders.iter().find(|f| f.effective_role() == role))
+            .map(|f| f.id.clone()))
+    }
+
     /// Keep cached pages, search results and the conversation index consistent with a change
     /// the server accepted.
     pub(crate) fn remember_change(
@@ -517,7 +531,15 @@ impl Engine {
         let labels = matches!(self.account(id)?.provider, mail_core::Provider::Gmail);
         let all_labels = labels && matches!(change, Change::Permanent | Change::Trash);
         let account = id.to_string();
+        let destination = match change {
+            Change::Move(to) => Some(to.to_owned()),
+            Change::Archive => self.archive_folder(&account)?,
+            _ => None,
+        };
         let tx = self.db.transaction().map_err(service("Offline cache"))?;
+        if let Some(to) = destination.filter(|to| to != folder) {
+            follow_move(&tx, &account, folder, message, &to, labels)?;
+        }
         let mut stmt = tx
             .prepare(
                 "SELECT rowid,data FROM cache WHERE account=? AND kind='list' AND (folder=? OR ?)",
@@ -589,6 +611,38 @@ impl Engine {
         }
         tx.commit().map_err(service("Offline cache"))
     }
+}
+
+/// Keeps a message Focus shows outside the inbox (starred, or in a Set aside conversation)
+/// findable after the server moved it. A Gmail message keeps its ID under the new label, so its
+/// entry is copied there. Elsewhere the moved copy has a new ID only the destination knows, so
+/// that folder is scanned again, and until then its account doesn't count as indexed.
+fn follow_move(
+    tx: &rusqlite::Transaction<'_>,
+    account: &str,
+    folder: &str,
+    message: &str,
+    to: &str,
+    labels: bool,
+) -> Result<()> {
+    let kept = "FROM thread_messages m JOIN threads t ON t.id=m.thread
+        WHERE m.account=?1 AND m.folder=?2 AND m.remote=?3
+        AND (json_extract(CAST(m.data AS TEXT),'$.starred')=1 OR t.pile='aside')";
+    let sql = if labels {
+        format!(
+            "INSERT OR IGNORE INTO thread_messages(account,folder,remote,thread,data)
+            SELECT m.account,?4,m.remote,m.thread,m.data {kept}"
+        )
+    } else {
+        // A scan already underway may have passed the message, so it starts over once done.
+        format!(
+            "UPDATE history_folders SET recheck=(done=0),touched=0,done=0,scanned=0
+            WHERE account=?1 AND folder=?4 AND EXISTS(SELECT 1 {kept})"
+        )
+    };
+    tx.execute(&sql, params![account, folder, message, to])
+        .map(|_| ())
+        .map_err(service("Moved message"))
 }
 
 /// The statement writing a change to indexed copies of a message: a flag update (taking the

@@ -291,9 +291,11 @@ impl State {
 
     /// Whether an empty Focus means inbox zero: every account's inbox and the conversations
     /// behind it have loaded without a warning or error, and the conversations were read after
-    /// each account's older mail was found.
+    /// each account's older mail was found. A move still on its way may bring a starred or
+    /// set-aside message back under its destination, so it waits for that too.
     pub fn focus_loaded(&self) -> bool {
         self.book_ready
+            && !self.edits.moving()
             && self.accounts.iter().all(|a| {
                 self.indexed_accounts.contains(&a.id)
                     && self.sections.get(&a.id).is_some_and(|g| {

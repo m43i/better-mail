@@ -220,19 +220,7 @@ fn unstarring_a_gmail_message_under_one_label_unstars_it_under_every_label() {
 fn imap_copies_of_a_message_in_two_folders_keep_their_own_flags() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::open_at(dir.path()).unwrap();
-    let endpoint = mail_core::Endpoint {
-        host: "imap.example.org".into(),
-        port: 993,
-        starttls: false,
-        bridge_certificate: None,
-    };
-    let imap = Provider::Imap {
-        incoming: endpoint.clone(),
-        outgoing: endpoint,
-        username: "copies".into(),
-        smtp_username: "copies".into(),
-    };
-    let account = two_folder_account(&e, imap, "Archive");
+    let account = two_folder_account(&e, imap_provider(), "Archive");
     // Each folder holds its own copy under its own UID, with the same Message-ID.
     e.index_messages(account, "INBOX", &[item("7", "copied", None)], false)
         .unwrap();
@@ -321,19 +309,7 @@ fn trashing_a_starred_gmail_message_removes_it_under_every_label() {
 fn trashing_an_imap_copy_leaves_the_copy_in_another_folder() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::open_at(dir.path()).unwrap();
-    let endpoint = mail_core::Endpoint {
-        host: "imap.example.org".into(),
-        port: 993,
-        starttls: false,
-        bridge_certificate: None,
-    };
-    let imap = Provider::Imap {
-        incoming: endpoint.clone(),
-        outgoing: endpoint,
-        username: "copies".into(),
-        smtp_username: "copies".into(),
-    };
-    let account = two_folder_account(&e, imap, "Archive");
+    let account = two_folder_account(&e, imap_provider(), "Archive");
     // The same UID in both folders, as can happen, and the same Message-ID.
     e.index_messages(account, "INBOX", &[item("7", "copied", None)], false)
         .unwrap();
@@ -817,4 +793,132 @@ fn a_linked_message_should_follow_a_move_only_within_the_original_account() {
     assert_eq!(member.key.account, first);
     assert_eq!(member.key.folder, "Archive");
     assert_eq!(member.key.id, "9");
+}
+fn imap_provider() -> Provider {
+    let endpoint = mail_core::Endpoint {
+        host: "imap.example.org".into(),
+        port: 993,
+        starttls: false,
+        bridge_certificate: None,
+    };
+    Provider::Imap {
+        incoming: endpoint.clone(),
+        outgoing: endpoint,
+        username: "copies".into(),
+        smtp_username: "copies".into(),
+    }
+}
+/// Finishes every queued folder scan, finding nothing new.
+fn finish_scans(e: &Engine) {
+    while let Some(job) = e.next_history_job().unwrap().filter(|j| j.is_discovery()) {
+        e.finish_scan_page(&job, None, None).unwrap();
+    }
+}
+fn scanned_folders(e: &mut Engine, account: Uuid, other: &str) {
+    let folders = ["INBOX", other].map(|id| mail_core::Folder {
+        id: id.into(),
+        name: id.into(),
+        inbox: id == "INBOX",
+        role: Default::default(),
+    });
+    e.discover_history(account, &folders).unwrap();
+    finish_scans(e);
+}
+#[test]
+fn moving_a_message_focus_keeps_should_rescan_its_destination_before_the_account_is_indexed() {
+    for (starred, aside, change) in [
+        (true, false, mail_core::Change::Archive),
+        (true, false, mail_core::Change::Move("Archive")),
+        (false, true, mail_core::Change::Archive),
+        (false, false, mail_core::Change::Archive),
+        (true, false, mail_core::Change::Trash),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = Engine::open_at(dir.path()).unwrap();
+        let account = two_folder_account(&e, imap_provider(), "Archive");
+        scanned_folders(&mut e, account, "Archive");
+        let mail = Summary {
+            starred,
+            ..item("7", "kept", None)
+        };
+        e.index_messages(account, "INBOX", std::slice::from_ref(&mail), false)
+            .unwrap();
+        if aside {
+            e.db.execute("UPDATE threads SET pile='aside'", []).unwrap();
+        }
+        let trash = matches!(change, mail_core::Change::Trash);
+        e.remember_change(account, "INBOX", "7", change).unwrap();
+        let rescans = (starred || aside) && !trash;
+        assert_eq!(
+            e.indexed_accounts().unwrap().contains(&account),
+            !rescans,
+            "starred {starred}, aside {aside}, trash {trash}"
+        );
+        let job = e.next_history_job().unwrap();
+        assert_eq!(job.map(|j| j.folder), rescans.then(|| "Archive".into()));
+        finish_scans(&e);
+        assert!(e.indexed_accounts().unwrap().contains(&account));
+    }
+}
+#[test]
+fn a_move_during_a_scan_of_its_destination_should_scan_that_folder_once_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = two_folder_account(&e, imap_provider(), "Archive");
+    scanned_folders(&mut e, account, "Archive");
+    e.db.execute(
+        "UPDATE history_folders SET done=0 WHERE folder='Archive'",
+        [],
+    )
+    .unwrap();
+    let underway = e.next_history_job().unwrap().unwrap();
+    let mail = Summary {
+        starred: true,
+        ..item("7", "kept", None)
+    };
+    e.index_messages(account, "INBOX", &[mail], false).unwrap();
+    e.remember_change(account, "INBOX", "7", mail_core::Change::Archive)
+        .unwrap();
+    // The page was read before the move.
+    e.finish_scan_page(&underway, None, None).unwrap();
+    assert!(!e.indexed_accounts().unwrap().contains(&account));
+    finish_scans(&e);
+    assert!(e.indexed_accounts().unwrap().contains(&account));
+}
+#[test]
+fn archiving_a_starred_gmail_message_should_keep_it_indexed_under_all_mail_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = two_folder_account(&e, Provider::Gmail, "All mail");
+    scanned_folders(&mut e, account, "All mail");
+    let folders = [("INBOX", true), ("All mail", false)].map(|(id, inbox)| mail_core::Folder {
+        id: id.into(),
+        name: id.into(),
+        inbox,
+        role: mail_core::FolderRole::AllMail,
+    });
+    e.db.execute(
+        "UPDATE cache SET data=? WHERE kind='folders'",
+        [serde_json::to_vec(&folders).unwrap()],
+    )
+    .unwrap();
+    let mail = Summary {
+        read: true,
+        starred: true,
+        ..item("g1", "kept", None)
+    };
+    e.index_messages(account, "INBOX", &[mail], false).unwrap();
+    e.remember_change(account, "INBOX", "g1", mail_core::Change::Archive)
+        .unwrap();
+    let book = e
+        .conversation_snapshot(&ConversationScope::Mailbox(vec![]))
+        .unwrap();
+    let keys: Vec<_> = book
+        .conversations()
+        .flat_map(|t| &t.members)
+        .flat_map(|m| m.copies())
+        .map(|(key, _)| key.folder.clone())
+        .collect();
+    assert_eq!(keys, ["All mail"]);
+    assert!(e.indexed_accounts().unwrap().contains(&account));
 }
