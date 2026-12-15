@@ -515,3 +515,74 @@ fn archiving_a_starred_gmail_message_keeps_it_in_focus_under_its_other_label() {
         "once archived"
     );
 }
+
+/// Shows any copy of a message in the reader, as a finished open does.
+fn open_copy(s: &mut State, key: &MessageKey) {
+    let (_, mail) = s.book.copy(key).expect("in the book");
+    let mail = mail.clone();
+    s.selected = crate::scenes::letter(&mail.from, &mail.subject, "Hello").map(|l| (mail, l));
+    s.selected_key = Some(key.clone());
+}
+
+#[test]
+fn power_through_offers_nothing_once_the_open_message_no_longer_qualifies() {
+    let (mut s, a, b) = focus();
+    for id in ["1", "2"] {
+        s.change_at(key(a, "Inbox", id), Action::Read(true));
+    }
+    let archived = key(b, "Archive", "u1");
+    add_copies(&mut s, Pile::Inbox, &[(archived.clone(), false, true)]);
+    open_copy(&mut s, &archived);
+    assert_eq!(s.power_through_count(), 1);
+    s.change_at(archived.clone(), Action::Star(false));
+    assert!(
+        listed_keys(&s).contains(&archived),
+        "the open message stays listed"
+    );
+    assert_eq!(s.focus_unread(), 0);
+    assert_eq!(s.power_through_count(), 0);
+    assert!(s.power_through_queue().is_empty());
+}
+
+#[test]
+fn power_through_queues_a_qualifying_unread_copy_while_a_read_copy_is_open() {
+    let (mut s, _, b) = focus();
+    let (inbox, archive) = (key(b, "Inbox", "9"), key(b, "Archive", "19"));
+    add_copies(
+        &mut s,
+        Pile::Inbox,
+        &[(inbox.clone(), false, false), (archive.clone(), true, true)],
+    );
+    open_copy(&mut s, &archive);
+    assert!(
+        listed_keys(&s).contains(&archive),
+        "the row shows the open copy"
+    );
+    assert!(s.power_through_queue().contains(&inbox));
+}
+
+#[test]
+fn a_pending_gmail_unstar_reaches_a_label_copy_that_arrives_with_a_new_book() {
+    for success in [false, true] {
+        let (mut s, a, _) = focus();
+        let (inbox, label) = (key(a, "Inbox", "g1"), key(a, "Starred", "g1"));
+        add_copies(&mut s, Pile::Inbox, &[(inbox.clone(), true, true)]);
+        let ticket = s.stage_message(&inbox, &Action::Star(false));
+        // A conversation snapshot arrives that also holds the message under another label.
+        add_copies(
+            &mut s,
+            Pile::Inbox,
+            &[(inbox.clone(), true, true), (label.clone(), true, true)],
+        );
+        assert!(
+            !listed_keys(&s).iter().any(|k| k.id == "g1"),
+            "while pending"
+        );
+        s.finish_message(ticket, &inbox, &Action::Star(false), success);
+        assert_eq!(
+            listed_keys(&s).iter().any(|k| k.id == "g1"),
+            !success,
+            "succeeded: {success}"
+        );
+    }
+}

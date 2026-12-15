@@ -39,7 +39,9 @@ pub struct FocusInputs {
 pub(crate) struct FocusList {
     /// Listed rows, newest first; one per conversation when the list groups them.
     pub rows: Vec<MessageKey>,
-    /// Unread listed messages, newest first: what Power through steps through.
+    /// Unread messages a qualifying copy of which the search accepts, newest first: what
+    /// Power through steps through and counts. The open copy, kept listed for display only,
+    /// is not among them once it no longer qualifies.
     pub unread: Vec<MessageKey>,
     /// Unread Focus mail before search filters: the sidebar count.
     pub badge: usize,
@@ -133,6 +135,7 @@ impl State {
         let q = &inputs.search;
         let mut badge = 0;
         let mut listed = Vec::new();
+        let mut unread = Vec::new();
         for t in self.book.conversations() {
             let title = self.shown_title(t);
             let searched = |key: &MessageKey, mail: &Summary| {
@@ -169,16 +172,27 @@ impl State {
                 if let Some(&(key, mail, ..)) = shown {
                     listed.push((t.id, key, mail));
                 }
+                // Power through steps through a qualifying unread copy the search accepts,
+                // whichever copy the row shows: keeping the open copy listed is for display.
+                if let Some(&(key, mail, ..)) = copies
+                    .iter()
+                    .find(|(key, mail, _, belongs)| *belongs && !mail.read && searched(key, mail))
+                {
+                    unread.push((key, mail));
+                }
             }
         }
-        listed.sort_by(|(_, a, a_mail), (_, b, b_mail)| {
+        let newest_first = |(a, a_mail): (&MessageKey, &Summary),
+                            (b, b_mail): (&MessageKey, &Summary)| {
             b_mail
                 .timestamp_ms()
                 .cmp(&a_mail.timestamp_ms())
                 .then_with(|| a.account.cmp(&b.account))
                 .then_with(|| a.folder.cmp(&b.folder))
                 .then_with(|| a.id.cmp(&b.id))
-        });
+        };
+        listed.sort_by(|(_, a, a_mail), (_, b, b_mail)| newest_first((a, a_mail), (b, b_mail)));
+        unread.sort_by(|a, b| newest_first(*a, *b));
         let mut seen = std::collections::HashSet::new();
         FocusList {
             rows: listed
@@ -186,11 +200,7 @@ impl State {
                 .filter(|(thread, ..)| !inputs.grouped || seen.insert(*thread))
                 .map(|(_, key, _)| (*key).clone())
                 .collect(),
-            unread: listed
-                .iter()
-                .filter(|(.., mail)| !mail.read)
-                .map(|(_, key, _)| (*key).clone())
-                .collect(),
+            unread: unread.into_iter().map(|(key, _)| key.clone()).collect(),
             badge,
         }
     }
@@ -227,11 +237,7 @@ impl State {
     /// The other labels' copies of a Gmail message in the book: one message with one ID and
     /// one set of flags. Other providers' copies in other folders are separate messages.
     pub(crate) fn other_labels(&self, key: &MessageKey) -> Vec<MessageKey> {
-        let gmail = self
-            .accounts
-            .iter()
-            .any(|a| a.id == key.account && a.provider == mail_core::Provider::Gmail);
-        let Some((member, _)) = self.book.copy(key).filter(|_| gmail) else {
+        let Some((member, _)) = self.book.copy(key).filter(|_| self.is_gmail(key.account)) else {
             return Vec::new();
         };
         member
@@ -240,6 +246,13 @@ impl State {
             .filter(|other| *other != key && other.id == key.id)
             .cloned()
             .collect()
+    }
+
+    /// Whether an account's folders are Gmail labels on one message with one ID.
+    pub(crate) fn is_gmail(&self, account: Uuid) -> bool {
+        self.accounts
+            .iter()
+            .any(|a| a.id == account && a.provider == mail_core::Provider::Gmail)
     }
 
     /// Unread Focus mail regardless of search filters, for the sidebar count.
