@@ -715,6 +715,30 @@ fn upgrading_should_keep_already_imported_accounts_indexed() {
     assert_eq!(e.indexed_accounts().unwrap(), [imported].into());
 }
 #[test]
+fn a_version_9_store_without_scan_records_should_be_repaired_on_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let imported = account(&e, "demo@example.org").id;
+    imported_inbox(&mut e, imported, false);
+    // Builds made while version 9 was still changing left stores like this.
+    e.db.execute_batch(
+        "ALTER TABLE history_folders DROP COLUMN scanned;
+        DROP INDEX thread_messages_by_remote; PRAGMA user_version=9;",
+    )
+    .unwrap();
+    drop(e);
+    let e = Engine::open_at(dir.path()).unwrap();
+    assert_eq!(e.indexed_accounts().unwrap(), [imported].into());
+    let indexed: bool =
+        e.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='thread_messages_by_remote')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(indexed);
+}
+#[test]
 fn an_imported_folder_should_page_older_mail_from_its_local_index() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::open_at(dir.path()).unwrap();
