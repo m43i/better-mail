@@ -2,7 +2,7 @@
 use crate::Engine;
 use mail_core::{MailError, Result, Summary, Uuid, service};
 use rusqlite::{OptionalExtension, Transaction, params};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Pile {
     #[default]
@@ -47,10 +47,30 @@ pub struct MessageLink {
     pub key: MessageKey,
     pub internet_id: Option<String>,
 }
+/// One message of a conversation. A message filed in several folders of an account is
+/// indexed once per folder under one Message-ID: Gmail lists one message (one Gmail ID, one
+/// set of flags) under each of its labels, IMAP keeps a separate copy with its own flags in
+/// each folder. The member shows the newest indexed copy and carries the others, so views
+/// that care where a message is filed (Focus) can decide over every copy.
 #[derive(Clone)]
 pub struct Member {
     pub key: MessageKey,
     pub mail: Summary,
+    pub other_copies: Vec<(MessageKey, Summary)>,
+}
+impl Member {
+    pub fn new(key: MessageKey, mail: Summary) -> Self {
+        Self {
+            key,
+            mail,
+            other_copies: Vec::new(),
+        }
+    }
+    /// The member's own copy, then its other copies.
+    pub fn copies(&self) -> impl Iterator<Item = (&MessageKey, &Summary)> {
+        std::iter::once((&self.key, &self.mail))
+            .chain(self.other_copies.iter().map(|(key, mail)| (key, mail)))
+    }
 }
 #[derive(Clone)]
 pub struct Conversation {
@@ -68,41 +88,91 @@ impl Conversation {
         }
     }
 }
-#[derive(Default)]
 pub struct ThreadBook {
     threads: HashMap<Uuid, Conversation>,
     lookup: HashMap<MessageKey, Uuid>,
+    revision: u64,
+}
+/// A number no other book, or earlier state of a book, has had.
+fn next_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+impl Default for ThreadBook {
+    fn default() -> Self {
+        Self {
+            threads: HashMap::new(),
+            lookup: HashMap::new(),
+            revision: next_revision(),
+        }
+    }
 }
 impl ThreadBook {
+    /// Changes whenever the book does, and differs between books, so views derived from it
+    /// can be cached.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
     pub fn conversations(&self) -> impl Iterator<Item = &Conversation> {
         self.threads.values()
     }
     pub fn set_name(&mut self, id: Uuid, name: String) {
         if let Some(thread) = self.threads.get_mut(&id) {
             thread.name = name;
+            self.revision = next_revision();
         }
     }
     pub fn set_pile(&mut self, id: Uuid, pile: Pile) {
         if let Some(thread) = self.threads.get_mut(&id) {
             thread.pile = pile;
+            self.revision = next_revision();
         }
     }
 
-    /// Apply a confirmed message change to the in-memory snapshot; false removes the member.
+    /// Apply a confirmed change to one copy of a message in the in-memory snapshot; false
+    /// removes that copy, and a member whose own copy goes shows its next copy instead.
     pub fn update_member(&mut self, key: &MessageKey, mut keep: impl FnMut(&mut Summary) -> bool) {
         let Some(id) = self.lookup.get(key).copied() else {
             return;
         };
-        if let Some(t) = self.threads.get_mut(&id) {
-            let count = t.members.len();
-            t.members.retain_mut(|m| m.key != *key || keep(&mut m.mail));
-            if count != t.members.len() {
-                self.lookup.remove(key);
+        let Some(t) = self.threads.get_mut(&id) else {
+            return;
+        };
+        self.revision = next_revision();
+        let mut removed = false;
+        t.members.retain_mut(|m| {
+            if m.key == *key {
+                if keep(&mut m.mail) {
+                    return true;
+                }
+                removed = true;
+                if m.other_copies.is_empty() {
+                    return false;
+                }
+                (m.key, m.mail) = m.other_copies.remove(0);
+                return true;
             }
-            if t.members.is_empty() {
-                self.threads.remove(&id);
-            }
+            let count = m.other_copies.len();
+            m.other_copies
+                .retain_mut(|(k, mail)| k != key || keep(mail));
+            removed |= count != m.other_copies.len();
+            true
+        });
+        if removed {
+            self.lookup.remove(key);
         }
+        if t.members.is_empty() {
+            self.threads.remove(&id);
+        }
+    }
+
+    /// The member holding a copy of a message, and that copy.
+    pub fn copy(&self, key: &MessageKey) -> Option<(&Member, &Summary)> {
+        self.containing(key)?.members.iter().find_map(|m| {
+            m.copies()
+                .find(|(k, _)| *k == key)
+                .map(|(_, mail)| (m, mail))
+        })
     }
 
     pub fn contains_thread(&self, id: &Uuid) -> bool {
@@ -117,14 +187,17 @@ impl FromIterator<Conversation> for ThreadBook {
         let mut book = Self::default();
         for conversation in conversations {
             for member in &conversation.members {
-                book.lookup.insert(member.key.clone(), conversation.id);
+                for (key, _) in member.copies() {
+                    book.lookup.insert(key.clone(), conversation.id);
+                }
             }
             book.threads.insert(conversation.id, conversation);
         }
         book
     }
 }
-/// A mailbox snapshot includes complete conversations for loaded rows and filed or tagged mail.
+/// A mailbox snapshot includes complete conversations for loaded rows, filed or tagged mail, and
+/// the mail Focus lists: unread inbox messages and starred messages in any folder.
 pub enum ConversationScope {
     All,
     Mailbox(Vec<MessageKey>),
@@ -136,6 +209,18 @@ pub enum ThreadEdit {
     MoveMessage(MessageKey, Uuid),
     Split(MessageKey),
 }
+/// Schema version 9: starred messages in every folder, for Focus, and a message's copies by
+/// its provider ID, so a change reaches every label of a Gmail message without a scan.
+pub(crate) const FOCUS_INDEXES: &str = "CREATE INDEX IF NOT EXISTS starred_messages
+    ON thread_messages(thread) WHERE json_extract(CAST(data AS TEXT),'$.starred')=1;
+    CREATE INDEX IF NOT EXISTS thread_messages_by_remote ON thread_messages(account,remote);";
+/// Indexed unread messages in each account's inbox folders, with their conversation's pile.
+const UNREAD_INBOX: &str = "FROM accounts a
+    CROSS JOIN cache c ON c.account=a.id AND c.kind='folders' AND c.folder='' AND c.resource=''
+    CROSS JOIN json_each(CAST(c.data AS TEXT)) f
+    CROSS JOIN thread_messages m INDEXED BY unread_by_mailbox ON m.account=c.account AND m.folder=json_extract(f.value,'$.id')
+    JOIN threads t ON t.id=m.thread
+    WHERE json_extract(f.value,'$.inbox')=1 AND json_extract(CAST(m.data AS TEXT),'$.read')=0";
 fn new_thread(tx: &Transaction<'_>) -> rusqlite::Result<String> {
     let id = Uuid::new_v4().to_string();
     tx.execute("INSERT INTO threads(id) VALUES(?)", [&id])?;
@@ -279,16 +364,14 @@ impl Engine {
     }
     /// Count all indexed unread inbox messages, respecting the local filing and screening rules.
     pub fn unread_inbox_count(&self) -> Result<u32> {
-        self.db.query_row(
-            "SELECT count(*) FROM accounts a
-             CROSS JOIN cache c ON c.account=a.id AND c.kind='folders' AND c.folder='' AND c.resource=''
-             CROSS JOIN json_each(CAST(c.data AS TEXT)) f
-             CROSS JOIN thread_messages m INDEXED BY unread_by_mailbox ON m.account=c.account AND m.folder=json_extract(f.value,'$.id')
-             JOIN threads t ON t.id=m.thread
-             WHERE json_extract(f.value,'$.inbox')=1
-               AND json_extract(CAST(m.data AS TEXT),'$.read')=0 AND t.pile='inbox'",
-            [], |r| r.get::<_,i64>(0),
-        ).map(|n| u32::try_from(n).unwrap_or(u32::MAX)).map_err(service("Unread inbox count"))
+        self.db
+            .query_row(
+                &format!("SELECT count(*) {UNREAD_INBOX} AND t.pile='inbox'"),
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+            .map_err(service("Unread inbox count"))
     }
     /// Resolve native notification actions against the current local message index.
     pub fn indexed_summary(&self, key: &MessageKey) -> Result<Option<Summary>> {
@@ -309,10 +392,7 @@ impl Engine {
         if let Some(mail) = self.indexed_summary(&link.key)?
             && mid.is_none_or(|id| mail.internet_id.as_deref() == Some(id))
         {
-            return Ok(Some(Member {
-                key: link.key.clone(),
-                mail,
-            }));
+            return Ok(Some(Member::new(link.key.clone(), mail)));
         }
         let Some(mid) = mid else { return Ok(None) };
         let account = link.key.account;
@@ -338,7 +418,7 @@ impl Engine {
         found
             .map(|(key, data)| {
                 let mail = serde_json::from_slice(&data).map_err(service("Linked message"))?;
-                Ok(Member { key, mail })
+                Ok(Member::new(key, mail))
             })
             .transpose()
     }
@@ -362,11 +442,14 @@ impl Engine {
                     SELECT v.thread FROM json_each(?1) j JOIN thread_messages v ON v.account=json_extract(j.value,'$[0]') AND v.folder=json_extract(j.value,'$[1]') AND v.remote=json_extract(j.value,'$[2]')
                     UNION SELECT id FROM threads WHERE pile!='inbox'
                     UNION SELECT thread FROM conversation_tags
+                    UNION SELECT thread FROM thread_messages INDEXED BY starred_messages WHERE json_extract(CAST(data AS TEXT),'$.starred')=1
+                    UNION SELECT m.thread {UNREAD_INBOX}
                 ) ORDER BY m.rowid DESC")).map_err(db)?;
                 stmt.query([ids]).map_err(db)?
             }
         };
-        let mut copies = HashSet::new();
+        // The newest indexed copy of a message (by Message-ID) leads; the others ride along.
+        let mut copies = HashMap::new();
         while let Some(row) = rows.next().map_err(db)? {
             let uuid = |n| -> Result<Uuid> {
                 Uuid::parse_str(&row.get::<_, String>(n).map_err(db)?)
@@ -381,14 +464,10 @@ impl Engine {
             book.lookup.insert(key.clone(), id);
             let item: Summary = serde_json::from_slice(&row.get::<_, Vec<u8>>(6).map_err(db)?)
                 .map_err(service("Conversation message"))?;
-            if let Some(mid) = &item.internet_id
-                && !copies.insert((key.account, id, mid.clone()))
-            {
-                continue;
-            }
             let name = row.get(1).map_err(db)?;
             let pile = Pile::from_key(&row.get::<_, String>(2).map_err(db)?);
-            book.threads
+            let members = &mut book
+                .threads
                 .entry(id)
                 .or_insert_with(|| Conversation {
                     id,
@@ -396,8 +475,20 @@ impl Engine {
                     pile,
                     members: vec![],
                 })
-                .members
-                .push(Member { key, mail: item });
+                .members;
+            let Some(mid) = item.internet_id.clone() else {
+                members.push(Member::new(key, item));
+                continue;
+            };
+            match copies.entry((key.account, id, mid)) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(members.len());
+                    members.push(Member::new(key, item));
+                }
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    members[*slot.get()].other_copies.push((key, item));
+                }
+            }
         }
         for t in book.threads.values_mut() {
             t.members

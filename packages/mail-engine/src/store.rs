@@ -44,12 +44,12 @@ impl Engine {
             db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .map_err(service("Account store"))
         };
-        if version(&db)? != 8 {
+        if version(&db)? != 9 {
             let tx =
                 rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
                     .map_err(service("Account store"))?;
             let current = version(&tx)?;
-            if !(0..=8).contains(&current) {
+            if !(0..=9).contains(&current) {
                 return Err(MailError::Invalid(
                     "This mail store requires a newer version of Better Mail.".into(),
                 ));
@@ -106,6 +106,15 @@ impl Engine {
                 tx.execute_batch(crate::reminders::SCHEMA)
                     .map_err(service("Reminders"))?;
                 tx.pragma_update(None, "user_version", 8)
+                    .map_err(service("Account store"))?;
+            }
+            if current < 9 {
+                // Focus lists starred mail from every folder, and Gmail changes reach every
+                // label's copy; the indexes keep both lookups small.
+                tx.execute_batch(crate::threads::FOCUS_INDEXES)
+                    .map_err(service("Focus indexes"))?;
+                crate::history::migrate_scanned(&tx)?;
+                tx.pragma_update(None, "user_version", 9)
                     .map_err(service("Account store"))?;
             }
             tx.commit().map_err(service("Account store"))?;

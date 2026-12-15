@@ -1,3 +1,4 @@
+pub(super) use super::components::avatar;
 use super::{
     components::*,
     select::{Choice, Select},
@@ -179,23 +180,6 @@ fn directory(s: &State, p: Palette) -> El {
 
 fn initials(person: &Contact, p: Palette, size: f32) -> El {
     avatar(person.display_name(), p, size)
-}
-
-pub(super) fn avatar(name: &str, p: Palette, size: f32) -> El {
-    let mut words = name.split_whitespace();
-    let head = words.next().and_then(|v| v.chars().next()).into_iter();
-    let tail = words.next_back().and_then(|v| v.chars().next());
-    let initials: String = head.chain(tail).flat_map(char::to_uppercase).collect();
-    row()
-        .size(size, size)
-        .center()
-        .radius(size / 2.)
-        .fill(p.selected)
-        .child(label(
-            initials,
-            if size > 32. { HEADING } else { META },
-            p.accent,
-        ))
 }
 
 fn details(s: &State, p: Palette, compact: bool) -> El {
@@ -762,14 +746,14 @@ fn contact_card(s: &State, p: Palette, person: &Contact) -> El {
             .gap(2.)
             .child(label(L::RecentConversations.get(), CAPTION, p.muted).py(6.));
         for key in &s.contacts.recent {
+            let Some((_, mail)) = s.book.copy(key) else {
+                continue;
+            };
             let Some(thread) = s.thread_for(key) else {
                 continue;
             };
-            let Some(member) = thread.members.iter().find(|m| &m.key == key) else {
-                continue;
-            };
-            let mail = member.mail.clone();
-            let key = member.key.clone();
+            let mail = mail.clone();
+            let key = key.clone();
             let id = thread.id;
             let name = thread.title();
             let title = if name.is_empty() {

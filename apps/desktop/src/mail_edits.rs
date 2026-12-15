@@ -22,9 +22,14 @@ pub(crate) struct MailEdits {
     writer: Option<mpsc::Sender<Job>>,
     next: u64,
     messages: HashMap<MessageKey, PendingMessage>,
+    /// Pending changes that reach a Gmail message under every label, by account and Gmail
+    /// ID, so they apply to whichever label copies a loaded book holds.
+    labels: HashMap<(Uuid, String), PendingMessage>,
     arrivals: Vec<Arrival>,
     refresh: HashSet<(Uuid, String)>,
     choices: Vec<(u64, Choice)>,
+    /// Changes whenever the projection of pending edits does; see [`MailEdits::revision`].
+    revision: u64,
 }
 
 struct PendingMessage {
@@ -33,6 +38,17 @@ struct PendingMessage {
     actions: Vec<(u64, Action)>,
 }
 impl PendingMessage {
+    fn new(base: Summary) -> Self {
+        Self {
+            base,
+            visible: None,
+            actions: Vec::new(),
+        }
+    }
+    fn push(&mut self, ticket: u64, action: &Action) {
+        self.actions.push((ticket, action.clone()));
+        self.project();
+    }
     fn project(&mut self) {
         let mut row = self.base.clone();
         let visible = self
@@ -40,6 +56,18 @@ impl PendingMessage {
             .iter()
             .all(|(_, action)| action.update_row(&mut row));
         self.visible = visible.then_some(row);
+    }
+    /// Ends a pending action; whether the message still has any.
+    fn finish(&mut self, ticket: u64, action: &Action, success: bool) -> bool {
+        let count = self.actions.len();
+        self.actions.retain(|(n, _)| *n != ticket);
+        if count != self.actions.len() {
+            if success {
+                action.update_row(&mut self.base);
+            }
+            self.project();
+        }
+        !self.actions.is_empty()
     }
 }
 struct Arrival {
@@ -57,19 +85,49 @@ pub(crate) enum Choice {
 
 impl MailEdits {
     fn ticket(&mut self) -> u64 {
+        self.changed();
         self.next = self.next.wrapping_add(1);
         self.next
+    }
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+    /// Changes whenever a pending edit is staged or finished, so views that project edits
+    /// (Focus) can be cached.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
     pub fn visible<'a>(&'a self, key: &MessageKey, original: &'a Summary) -> Option<&'a Summary> {
         self.messages
             .get(key)
             .map_or(Some(original), |m| m.visible.as_ref())
     }
+    /// A copy as the conversation book shows it: like [`MailEdits::visible`], with the
+    /// pending changes made through any label of the same Gmail message. Gmail labels show
+    /// one message with one summary, and the changes only a copy's own label takes (Archive,
+    /// Move) remove that copy, so the message's projection stands for every copy left.
+    pub(crate) fn in_book<'a>(
+        &'a self,
+        key: &MessageKey,
+        original: &'a Summary,
+    ) -> Option<&'a Summary> {
+        if self.removing(key) {
+            return None;
+        }
+        match self.labels.get(&(key.account, key.id.clone())) {
+            Some(message) => message.visible.as_ref(),
+            None => self.visible(key, original),
+        }
+    }
     pub(crate) fn removing(&self, key: &MessageKey) -> bool {
         self.messages.get(key).is_some_and(|p| p.visible.is_none())
     }
     pub fn is_arrival(&self, key: &MessageKey) -> bool {
         key.id.starts_with("pending-") && self.arrivals.iter().any(|a| a.key == *key)
+    }
+    /// Whether the provider has yet to accept a move, so where its message shows is open.
+    pub(crate) fn moving(&self) -> bool {
+        self.arrivals.iter().any(|a| !a.confirmed)
     }
     pub fn refreshed(&mut self, account: Uuid, folder: &str) {
         self.arrivals
@@ -129,13 +187,7 @@ impl State {
             .into_iter()
             .flatten()
             .find_map(|p| p.messages.iter().find(|m| m.id == key.id))
-            .or_else(|| {
-                self.thread_for(key)?
-                    .members
-                    .iter()
-                    .find(|m| m.key == *key)
-                    .map(|m| &m.mail)
-            })
+            .or_else(|| self.book.copy(key).map(|(_, mail)| mail))
     }
 
     pub(crate) fn stage_message(&mut self, key: &MessageKey, action: &Action) -> u64 {
@@ -168,14 +220,9 @@ impl State {
         if !self.edits.messages.contains_key(key)
             && let Some(mail) = self.known_mail(key).cloned()
         {
-            self.edits.messages.insert(
-                key.clone(),
-                PendingMessage {
-                    base: mail,
-                    visible: None,
-                    actions: vec![],
-                },
-            );
+            self.edits
+                .messages
+                .insert(key.clone(), PendingMessage::new(mail));
         }
         if let Some(m) = self.edits.messages.get_mut(key) {
             if let Some(folder) = destination.filter(|f| *f != key.folder) {
@@ -193,8 +240,18 @@ impl State {
                     confirmed: false,
                 });
             }
-            m.actions.push((ticket, action.clone()));
-            m.project();
+            m.push(ticket, action);
+        }
+        // Gmail labels share the message's flags and its Trash, but not a move.
+        if action.reaches_every_label()
+            && self.is_gmail(key.account)
+            && let Some(mail) = self.known_mail(key).cloned()
+        {
+            self.edits
+                .labels
+                .entry((key.account, key.id.clone()))
+                .or_insert_with(|| PendingMessage::new(mail))
+                .push(ticket, action);
         }
         ticket
     }
@@ -206,16 +263,18 @@ impl State {
         action: &Action,
         success: bool,
     ) {
-        if let Some(m) = self.edits.messages.get_mut(key) {
-            if success {
-                action.update_row(&mut m.base);
-            }
-            m.actions.retain(|(n, _)| *n != ticket);
-            if m.actions.is_empty() {
-                self.edits.messages.remove(key);
-            } else {
-                m.project();
-            }
+        self.edits.changed();
+        // The action is pending on its copy and, for Gmail, on the message under every label.
+        if let Some(m) = self.edits.messages.get_mut(key)
+            && !m.finish(ticket, action, success)
+        {
+            self.edits.messages.remove(key);
+        }
+        let message = (key.account, key.id.clone());
+        if let Some(m) = self.edits.labels.get_mut(&message)
+            && !m.finish(ticket, action, success)
+        {
+            self.edits.labels.remove(&message);
         }
         if !success {
             self.edits.arrivals.retain(|a| a.ticket != ticket);
@@ -248,12 +307,16 @@ impl State {
                             .iter()
                             .rev()
                             .any(|(_, c)| matches!(c,Choice::Pile(id,_) if *id==t.id))
-                            && self.shown_pile(t) != self.pile
+                            && !self.keeps_in_view(t)
                     })
         })
     }
 
     pub(crate) fn refresh_after_edits(&mut self) {
+        // A moved message Focus keeps may need its destination scanned for its new ID.
+        if !self.edits.refresh.is_empty() {
+            self.downloads.wake();
+        }
         self.reload_book();
         // Ask the destination for its real message IDs; never send a source UID there.
         let mut folder = false;
@@ -311,6 +374,7 @@ impl State {
             } else if self.unified {
                 self.tags.mail.is_none()
                     && self.pile == Pile::Inbox
+                    && !self.in_focus()
                     && self
                         .sections
                         .get(&account)

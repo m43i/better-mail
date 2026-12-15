@@ -25,8 +25,12 @@ glyph!(
 );
 glyph!(NAVIGATOR, "M3 5h18v14H3z M9 5v14 M5 9h2 M5 12h2");
 glyph!(PANEL, "M3 5h18v14H3z M15 5v14");
-/// Calendar heading: quieter than the mail reader title so the grid leads.
-const PERIOD_TITLE: TextStyle = TextStyle::new(21., 680.);
+glyph!(VIDEO, "M3 7h12v10H3z M15 10.5l6-3.5v10l-6-3.5");
+/// The calendar's title: large, so the date reads first, with the year after it quieter.
+const PERIOD_TITLE: TextStyle = TextStyle::new(22., 650.);
+const PERIOD_TITLE_TIGHT: TextStyle = TextStyle::new(18., 650.);
+const PERIOD_YEAR: TextStyle = TextStyle::new(22., 450.);
+const PERIOD_YEAR_TIGHT: TextStyle = TextStyle::new(18., 450.);
 pub(super) const EVENT_TITLE: TextStyle = TextStyle::new(12.5, 620.).lh(16.);
 pub(super) const EVENT_TIME: TextStyle = TextStyle::new(11.5, 500.).features("'tnum' 1");
 
@@ -95,8 +99,51 @@ pub(super) fn event_color(s: &State, source: Option<Uuid>, e: &Appointment, p: P
 }
 /// The soft surface behind an appointment.
 pub(super) fn event_fill(color: Color, p: Palette) -> Color {
-    p.bg.mix(color, if dark(p) { 0.15 } else { 0.11 })
+    card_inks(color, p, false).fill
 }
+
+/// The colors of an appointment card: a pastel mix of its calendar or tag color into the page,
+/// a strong tint for its title and a lighter one for its time. A past appointment fades
+/// toward the page so the rest of the day stands out.
+#[derive(Clone, Copy)]
+pub(super) struct CardInks {
+    pub fill: Color,
+    pub hover: Color,
+    pub title: Color,
+    pub time: Color,
+}
+
+pub(super) fn card_inks(color: Color, p: Palette, past: bool) -> CardInks {
+    let dark = dark(p);
+    // Colors mix in linear light, where a little of a bright color goes a long way on a dark
+    // page, so dark themes take far less of it.
+    let (fill, hover) = if dark { (0.055, 0.1) } else { (0.2, 0.28) };
+    let title = tinted_ink(color, p);
+    let time = color.mix(p.ink, if dark { 0.25 } else { 0.3 });
+    if past {
+        return CardInks {
+            fill: p.bg.mix(color, fill * 0.45),
+            hover: p.bg.mix(color, hover * 0.6),
+            title: title.mix(p.bg, 0.38),
+            time: time.mix(p.bg, 0.45),
+        };
+    }
+    CardInks {
+        fill: p.bg.mix(color, fill),
+        hover: p.bg.mix(color, hover),
+        title,
+        time,
+    }
+}
+
+/// Whether an appointment is over: a timed one has ended, an all-day one's last day is gone.
+pub(super) fn is_past(e: &Appointment) -> bool {
+    match e.when {
+        When::Timed { end, .. } => end <= chrono::Utc::now(),
+        When::AllDay { end, .. } => end <= Local::now().date_naive(),
+    }
+}
+
 pub(super) fn title_of(e: &Appointment) -> &str {
     if e.title.trim().is_empty() {
         L::NoSubject.get()
@@ -155,7 +202,7 @@ fn open_event(source: Option<Uuid>, event: Appointment) -> impl Fn(&mut State) +
         s.calendar.show_sidebar = false;
     }
 }
-/// An appointment in lists: a tinted block with a colored edge, its title and time.
+/// An appointment in lists: a pastel card with its title and time.
 pub(super) fn event_link(
     s: &State,
     p: Palette,
@@ -169,23 +216,22 @@ pub(super) fn event_link(
     if !place.is_empty() {
         when = format!("{when} · {place}");
     }
+    let inks = card_inks(color, p, is_past(e));
     press(
         row()
             .w_full()
-            .radius(6.)
-            .clip_rounded(6.)
-            .fill(event_fill(color, p))
-            .hover(p.bg.mix(color, 0.24))
-            .child(el().w(3.).h_full().fill(color))
+            .radius(8.)
+            .fill(inks.fill)
+            .hover(inks.hover)
             .child(
                 col()
                     .grow(1.)
                     .min_w(0.)
-                    .px(10.)
-                    .py(7.)
+                    .px(12.)
+                    .py(8.)
                     .gap(2.)
-                    .child(label(title_of(e), NAV_ON, tinted_ink(color, p)).wrap())
-                    .child(label(when, EVENT_TIME, color.mix(p.ink, 0.25)).wrap()),
+                    .child(label(title_of(e), NAV_ON, inks.title).wrap())
+                    .child(label(when, EVENT_TIME, inks.time).wrap()),
             ),
         event_key(source, e, day),
         &event_hint(s, source, e),
@@ -210,20 +256,68 @@ struct Fit {
     panel: bool,
     /// Everything fits on one line; otherwise the controls take a second line.
     single_line: bool,
+    /// The single line has room to spare, for a day's full month name.
+    roomy: bool,
     time_grid: bool,
 }
 
-fn header(s: &State, p: Palette, fit: Fit) -> El {
+/// The period's title in two parts: the dates in ink and the year after them, quieter, as
+/// "Mon 14 December, 2026" or "14 – 20 December, 2026". A year view is only its year.
+pub(super) fn period_title(c: &super::Calendar, tight: bool) -> (String, Option<String>) {
+    let locale = calendar_locale();
+    let year = |d: NaiveDate| Some(d.format("%Y").to_string());
+    match c.period {
+        Period::Year => (c.date.format("%Y").to_string(), None),
+        Period::Month => (
+            c.date.format_localized("%B", locale).to_string(),
+            year(c.date),
+        ),
+        Period::Day => (
+            format!(
+                "{},",
+                c.date
+                    .format_localized(if tight { "%a %-d %b" } else { "%a %-d %B" }, locale)
+            ),
+            year(c.date),
+        ),
+        Period::Week => {
+            let Some(range) = c.range() else {
+                return (String::new(), year(c.date));
+            };
+            let start = range.start;
+            let last = range.end.pred_opt().unwrap_or(start);
+            let first = if start.year() != last.year() {
+                "%-d %b %Y"
+            } else if start.month() != last.month() {
+                "%-d %b"
+            } else {
+                "%-d"
+            };
+            let end = "%-d %b";
+            (
+                format!(
+                    "{} – {},",
+                    start.format_localized(first, locale),
+                    last.format_localized(end, locale)
+                ),
+                year(last),
+            )
+        }
+    }
+}
+
+/// The Day, Week, Month and Year switch.
+fn period_switch(s: &State, p: Palette, tight: bool) -> El {
     let c = &s.calendar;
-    let Fit { compact, tight, .. } = fit;
     let mut modes = row()
         .key("calendar-modes")
         .role("radiogroup")
         .label(L::Calendar.get())
-        .gap(1.)
-        .padding(2.)
-        .radius(8.)
-        .fill(p.side)
+        .gap(2.)
+        .padding(3.)
+        .radius(10.)
+        .fill(p.bg.mix(p.side, 0.7))
+        .border(1., p.rule)
         .focus_group();
     for (period, key, title) in [
         (Period::Day, "day", L::Day),
@@ -236,15 +330,20 @@ fn header(s: &State, p: Palette, fit: Fit) -> El {
             press(
                 row()
                     .h(28.)
-                    .px(if tight { 7. } else { 11. })
+                    .px(if tight { 7. } else { 10. })
                     .center()
-                    .radius(6.)
+                    .radius(7.)
                     .fill(if active { p.card } else { Color::TRANSPARENT })
                     .border(1., if active { p.line } else { Color::TRANSPARENT })
+                    .shadow(
+                        if active { 1. } else { 0. },
+                        if active { 3. } else { 0. },
+                        Color::BLACK.alpha(if active { 0.08 } else { 0. }),
+                    )
                     .hover(if active { p.card } else { p.hover })
                     .child(label(
                         title.get(),
-                        META,
+                        if active { SWITCH_ON } else { SWITCH },
                         if active { p.ink } else { p.muted },
                     )),
                 format!("view-{key}"),
@@ -255,63 +354,103 @@ fn header(s: &State, p: Palette, fit: Fit) -> El {
             .checked(active),
         );
     }
-    let title = if c.period == Period::Week
-        && let Some(range) = c.range()
-    {
-        let start = range.start;
-        let last = range.end.pred_opt().unwrap_or(start);
-        format!(
-            "{} – {}",
-            start.format_localized(
-                if start.month() == last.month() {
-                    "%-d"
-                } else {
-                    "%-d %b"
-                },
-                calendar_locale()
-            ),
-            last.format_localized(
-                if compact { "%-d %b" } else { "%-d %b %Y" },
-                calendar_locale()
-            )
-        )
-    } else {
-        c.date
-            .format_localized(
-                match c.period {
-                    Period::Year => "%Y",
-                    Period::Day if tight => "%a, %-d %b",
-                    Period::Day => "%A, %-d %B %Y",
-                    _ => "%B %Y",
-                },
-                calendar_locale(),
-            )
-            .to_string()
+    modes
+}
+
+const SWITCH: TextStyle = TextStyle::new(13., 500.);
+const SWITCH_ON: TextStyle = TextStyle::new(13., 600.);
+
+fn header(s: &State, p: Palette, fit: Fit) -> El {
+    let c = &s.calendar;
+    let Fit { compact, tight, .. } = fit;
+    // A day's full month name only when the toolbar has room for it; a tight window leaves a
+    // day's or week's year to the navigator.
+    let (dates, year) = period_title(c, tight || !fit.roomy);
+    let (dates, year) = match (tight, c.period, year) {
+        (true, Period::Day | Period::Week, Some(_)) => {
+            (dates.trim_end_matches(',').to_owned(), None)
+        }
+        (_, _, year) => (dates, year),
     };
+    let count = c.shown(&s.tags.book);
+    let count = if count == 1 {
+        L::OneEvent.get().to_owned()
+    } else {
+        L::EventCount.get().replace("{count}", &count.to_string())
+    };
+    let full = match &year {
+        Some(year) => format!("{dates} {year}"),
+        None => dates.clone(),
+    };
+    // The count of appointments in view rides along in the title's tooltip and name, so the
+    // toolbar stays calm.
+    let summary = format!("{full} · {count}");
+    let (title_style, year_style) = if tight {
+        (PERIOD_TITLE_TIGHT, PERIOD_YEAR_TIGHT)
+    } else {
+        (PERIOD_TITLE, PERIOD_YEAR)
+    };
+    let title = row()
+        .key("calendar-title")
+        .role("heading")
+        .label(&summary)
+        .help(summary)
+        .min_w(0.)
+        .shrink()
+        .gap(7.)
+        .items_end()
+        .child(
+            label(&dates, title_style, p.ink)
+                .min_w(0.)
+                .shrink()
+                .truncate()
+                .a11y_hidden(),
+        )
+        .children(year.map(|year| {
+            label(year, year_style, p.faint)
+                .key("calendar-title-year")
+                .a11y_hidden()
+        }));
     let timed = fit.time_grid;
-    let nav = row()
-        .gap(1.)
-        .center_y()
-        .child(if tight {
-            icon_button(p, "today", L::Today, &TODAY, |s| {
-                s.visit_calendar(Local::now().date_naive(), s.calendar.period)
-            })
-        } else {
-            button(p, "today", L::Today, false, |s| {
-                s.visit_calendar(Local::now().date_naive(), s.calendar.period)
-            })
+    let today = if tight {
+        outlined_glyph_button(p, "today", L::Today, &TODAY, 32., |s| {
+            s.visit_calendar(Local::now().date_naive(), s.calendar.period)
         })
-        .child(icon_button(p, "prev-month", L::Previous, &PREV, |s| {
-            s.shift_calendar(false)
-        }))
-        .child(icon_button(p, "next-month", L::Next, &ARROW, |s| {
-            s.shift_calendar(true)
-        }))
-        .children((timed && !fit.single_line).then(|| super::timeline::zoom_controls(s, p)));
-    let mut actions = row()
-        .gap(if tight { 2. } else { 6. })
+    } else {
+        button(p, "today", L::Today, false, |s| {
+            s.visit_calendar(Local::now().date_naive(), s.calendar.period)
+        })
+    };
+    let nav = row()
+        .key("calendar-steps")
+        .gap(6.)
         .center_y()
-        .children((timed && fit.single_line).then(|| super::timeline::zoom_controls(s, p)))
+        .child(outlined_glyph_button(
+            p,
+            "prev-month",
+            L::Previous,
+            &PREV,
+            32.,
+            |s| s.shift_calendar(false),
+        ))
+        .child(outlined_glyph_button(
+            p,
+            "next-month",
+            L::Next,
+            &ARROW,
+            32.,
+            |s| s.shift_calendar(true),
+        ))
+        .child(el().w(1.).h(20.).mx(4.).fill(p.line))
+        .child(today)
+        // A tight window keeps the zoom beside the steps so the second line has room for the
+        // period switch.
+        .children((timed && tight).then(|| super::timeline::zoom_controls(s, p)));
+    let mut tools = row()
+        .key("calendar-tools")
+        .gap(2.)
+        .center_y()
+        .children((timed && !tight).then(|| super::timeline::zoom_controls(s, p)))
         .child(super::invites::trigger(s, p))
         .child(icon_button(
             p,
@@ -322,24 +461,18 @@ fn header(s: &State, p: Palette, fit: Fit) -> El {
                 s.calendar.options = Some(s.calendar.preferences.clone());
                 s.notice.clear();
             },
-        ))
-        .child(primary_icon_button(
-            p,
-            "new-event",
-            L::NewEvent,
-            &PLUS,
-            open_new_event,
         ));
     // The panel closes from its own corner; only a closed panel needs a way back here.
     if fit.panel && c.period == Period::Month && !c.show_agenda {
-        actions = actions.child(
+        tools = tools.child(
             icon_button(p, "toggle-day-panel", L::DayPanel, &PANEL, |s| {
                 s.calendar.show_agenda = true
             })
             .expanded(false),
         );
     }
-    let mut heading = row().center_y().gap(4.).min_w(0.);
+    let new = primary_icon_button(p, "new-event", L::NewEvent, &PLUS, open_new_event);
+    let mut heading = row().center_y().gap(6.).min_w(0.);
     if !fit.navigator {
         heading = heading.child(
             icon_button(
@@ -352,60 +485,42 @@ fn header(s: &State, p: Palette, fit: Fit) -> El {
             .expanded(false),
         );
     }
-    heading = heading.child(
-        label(&title, PERIOD_TITLE, p.ink)
-            .key("calendar-title")
-            .min_w(0.)
-            .shrink()
-            .truncate()
-            .help(title),
-    );
-    if !tight {
-        let count = c.shown(&s.tags.book);
-        let text = if count == 1 {
-            L::OneEvent.get().to_owned()
-        } else {
-            L::EventCount.get().replace("{count}", &count.to_string())
-        };
-        heading = heading.child(
-            label(text, META, p.muted)
-                .key("calendar-count")
-                .ml(6.)
-                .truncate(),
-        );
-    }
+    heading = heading.child(title);
     if fit.single_line {
         return row()
             .w_full()
-            .h(HEADER_H - 8.)
+            .h(HEADER_H)
             .center_y()
-            .gap(10.)
+            .gap(12.)
             .child(heading.shrink())
-            .child(el().grow(1.))
             .child(nav)
-            .child(modes)
-            .child(actions);
+            .child(el().grow(1.))
+            .child(tools)
+            .child(new)
+            .child(period_switch(s, p, tight));
     }
-    let mut controls = row()
-        .w_full()
-        .center_y()
-        .gap(if tight { 4. } else { 10. })
-        .child(modes);
-    controls = controls.child(el().grow(1.));
     col()
         .w_full()
-        .gap(8.)
+        .gap(10.)
         .pt(if compact { 0. } else { 6. })
         .child(
             row()
                 .w_full()
                 .center_y()
-                .gap(8.)
+                .gap(12.)
                 .child(heading.shrink())
-                .child(el().grow(1.))
                 .child(nav),
         )
-        .child(controls.child(actions))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(if tight { 4. } else { 8. })
+                .child(tools)
+                .child(el().grow(1.))
+                .child(new)
+                .child(period_switch(s, p, tight)),
+        )
 }
 
 /// The dialog's width when it stands beside a proposal.
@@ -415,6 +530,7 @@ const DIALOG_W: f32 = 440.;
 /// beside the time it proposes on the grid, so the proposal stays in sight; otherwise it's
 /// centred.
 fn editor_modal(s: &State, p: Palette, form: &EventForm, left: Option<f32>) -> El {
+    crate::ui::select::mark_dialog();
     let scrim = crate::ui::appears_at_once(
         row()
             .key("event-dialog-scrim")
@@ -470,19 +586,31 @@ fn dialog_left(s: &State, form: &EventForm, layout: (f32, f32, f32)) -> Option<f
     }
 }
 
+/// The widest the appointment details grow.
+const DETAIL_WIDTH: f32 = 640.;
+
 /// An appointment's details, centred over the calendar; a click outside closes them.
-fn detail_modal(s: &State, p: Palette, source: Option<mail_core::Uuid>, event: &Appointment) -> El {
-    backdrop(0.22)
+fn detail_modal(
+    s: &State,
+    p: Palette,
+    (source, event): (Option<mail_core::Uuid>, &Appointment),
+    width: f32,
+) -> El {
+    // The scrim's padding, then the card's own.
+    let content = (width - 48.).min(DETAIL_WIDTH) - 48.;
+    backdrop(if dark(p) { 0.45 } else { 0.18 })
+        .backdrop_blur(3.)
         .key("event-details-scrim")
-        .padding(12.)
+        .padding(24.)
         .child(
-            scroll(super::details::view(s, p, source, event))
+            scroll(super::details::view(s, p, source, event, content))
                 .key("event-details")
                 .role("dialog")
                 .label(title_of(event))
                 .w_full()
-                .max_w(448.)
-                .shadow(8., 24., Color::BLACK.alpha(0.22))
+                .max_w(DETAIL_WIDTH)
+                .radius(16.)
+                .shadow(12., 40., Color::BLACK.alpha(0.24))
                 .light_dismiss(|s: &mut State| {
                     s.calendar.detail = None;
                     s.calendar.delete_prompt = None;
@@ -495,8 +623,7 @@ fn detail_modal(s: &State, p: Palette, source: Option<mail_core::Uuid>, event: &
 
 pub fn view(s: &State, p: Palette, width: f32) -> El {
     let c = &s.calendar;
-    // The context rail takes the window's right edge.
-    let main = (width - 56.).max(0.);
+    let main = width;
     let compact = main < 664.;
     let tight = main < 464.;
     let month = c.period == Period::Month;
@@ -514,6 +641,7 @@ pub fn view(s: &State, p: Palette, width: f32) -> El {
         navigator,
         panel: panel_fits,
         single_line: content >= 820.,
+        roomy: content < 820. || content >= 940.,
         time_grid: c.period == Period::Day || (c.period == Period::Week && content >= 560.),
     };
     let mut shell = row()
@@ -587,7 +715,7 @@ pub fn view(s: &State, p: Palette, width: f32) -> El {
                 );
         }
     } else if let Some((source, event)) = &c.detail {
-        shell = shell.child(detail_modal(s, p, *source, event));
+        shell = shell.child(detail_modal(s, p, (*source, event), main));
     }
     shell
 }
@@ -631,18 +759,20 @@ fn month_item(
         _ => None,
     };
     let open = event.clone();
+    let inks = card_inks(color, p, is_past(event));
     press(
         row()
             .w_full()
-            .h(MONTH_LINE - 2.)
+            .h(MONTH_LINE - 3.)
             .px(6.)
-            .gap(6.)
+            .gap(5.)
             .center_y()
-            .radius(5.)
-            .hover(p.hover)
-            .children(time.map(|t| label(t, MONTH_TIME, color.mix(p.ink, 0.15))))
+            .radius(6.)
+            .fill(inks.fill)
+            .hover(inks.hover)
+            .children(time.map(|t| label(t, MONTH_TIME, inks.time)))
             .child(
-                label(title_of(event), MONTH_TEXT, p.ink)
+                label(title_of(event), MONTH_TEXT, inks.title)
                     .min_w(0.)
                     .shrink()
                     .truncate(),
@@ -654,8 +784,8 @@ fn month_item(
     .help(event_hint(s, source, event))
 }
 
-const MONTH_TIME: TextStyle = TextStyle::new(12., 600.).features("'tnum' 1");
-const MONTH_TEXT: TextStyle = TextStyle::new(12.5, 500.);
+const MONTH_TIME: TextStyle = TextStyle::new(11.5, 600.).features("'tnum' 1");
+const MONTH_TEXT: TextStyle = TextStyle::new(12.5, 550.);
 
 fn month_grid(s: &State, p: Palette, width: f32, compact: bool) -> El {
     let c = &s.calendar;
@@ -673,7 +803,7 @@ fn month_grid(s: &State, p: Palette, width: f32, compact: bool) -> El {
     .radius(10.)
     .clip_rounded(10.)
     .border(1., p.rule);
-    let mut headers = row().gap(1.).fill(p.bg);
+    let mut headers = row().gap(1.).fill(p.bg.mix(p.side, 0.6));
     for n in 0..7 {
         let d = range.start + Days::new(n);
         headers = headers.child(
@@ -682,11 +812,11 @@ fn month_grid(s: &State, p: Palette, width: f32, compact: bool) -> El {
                     .to_string()
                     .trim_end_matches('.')
                     .to_owned(),
-                TextStyle::new(12.5, 500.),
+                TextStyle::new(12.5, 550.),
                 p.muted,
             )
             .px(if compact { 4. } else { 10. })
-            .py(8.)
+            .py(9.)
             .w(0.)
             .grow(1.)
             .truncate(),
@@ -713,14 +843,16 @@ fn month_grid(s: &State, p: Palette, width: f32, compact: bool) -> El {
                 .padding(if compact { 3. } else { 4. })
                 .gap(0.)
                 .fill(if selected {
-                    p.bg.mix(p.selected, if dark(p) { 0.35 } else { 0.5 })
+                    p.bg.mix(p.accent, if dark(p) { 0.07 } else { 0.05 })
                 } else if outside {
-                    p.bg.mix(p.side, 0.5)
+                    p.bg.mix(p.side, 0.7)
+                } else if d.weekday().num_days_from_monday() >= 5 {
+                    p.bg.mix(p.ink, if dark(p) { 0.012 } else { 0.018 })
                 } else {
                     p.bg
                 })
                 .hover(if selected {
-                    p.bg.mix(p.selected, 0.45)
+                    p.bg.mix(p.accent, if dark(p) { 0.1 } else { 0.08 })
                 } else {
                     p.hover
                 })
@@ -729,7 +861,16 @@ fn month_grid(s: &State, p: Palette, width: f32, compact: bool) -> El {
                         .h(MONTH_TOP - 6.)
                         .px(4.)
                         .center_y()
-                        .child(day_number(p, d, if outside { p.faint } else { p.ink }, 24.))
+                        .child(day_number(
+                            p,
+                            d,
+                            if outside {
+                                p.faint.mix(p.bg, 0.35)
+                            } else {
+                                p.ink
+                            },
+                            24.,
+                        ))
                         .children(
                             s.reminders
                                 .book
@@ -777,7 +918,8 @@ fn month_grid(s: &State, p: Palette, width: f32, compact: bool) -> El {
                 }
             }
             let rest = events.count() + hidden_bars;
-            if rest > 0 {
+            // A compact cell's dots already say it holds more than fits.
+            if rest > 0 && !compact {
                 cell = cell.child(
                     label(format!("{rest} {}", L::MoreEvents.get()), META, p.muted)
                         .key(format!("month-more-{d}"))
@@ -801,16 +943,17 @@ fn month_grid(s: &State, p: Palette, width: f32, compact: bool) -> El {
             let span = (bar.last - bar.first + 1) as f32;
             let open = bar.event.clone();
             let source = bar.source;
+            let inks = card_inks(color, p, is_past(bar.event));
             week_row = week_row.child(
                 press(
                     row()
                         .px(8.)
                         .center_y()
-                        .radius(5.)
-                        .fill(p.bg.mix(color, if dark(p) { 0.24 } else { 0.16 }))
-                        .hover(p.bg.mix(color, 0.32))
+                        .radius(6.)
+                        .fill(inks.fill)
+                        .hover(inks.hover)
                         .child(
-                            label(title_of(bar.event), MONTH_TEXT, tinted_ink(color, p))
+                            label(title_of(bar.event), MONTH_TEXT, inks.title)
                                 .min_w(0.)
                                 .shrink()
                                 .truncate(),
@@ -928,33 +1071,43 @@ fn year(s: &State, p: Palette, width: f32) -> El {
     } else {
         4
     };
-    let mut grid = col().gap(10.);
-    let mut line = row().gap(10.);
+    let mut grid = col().gap(12.);
+    let mut line = row().gap(12.);
     let today = Local::now().date_naive();
+    let dark = dark(p);
     for m in 1..=12 {
         let Some(first) = NaiveDate::from_ymd_opt(c.date.year(), m, 1) else {
             continue;
         };
+        let current = first.month() == today.month() && first.year() == today.year();
         let mut card = col()
+            .key(format!("year-month-{m}"))
             .w(0.)
             .grow(1.)
             .gap(2.)
-            .padding(10.)
-            .radius(8.)
-            .border(1., p.rule)
+            .padding(12.)
+            .radius(12.)
+            .border(
+                1.,
+                if current {
+                    p.bg.mix(p.accent, 0.35)
+                } else {
+                    p.rule
+                },
+            )
             .fill(p.bg);
         let month = first.format_localized("%B", calendar_locale()).to_string();
         card = card.child(press(
             label(
                 &month,
                 STRONG,
-                if first.month() == today.month() && first.year() == today.year() {
-                    p.accent
+                if current {
+                    tinted_ink(p.accent, p)
                 } else {
                     p.ink
                 },
             )
-            .pb(4.),
+            .pb(6.),
             format!("month-{m}"),
             &month,
             move |s| s.visit_calendar(first, Period::Month),
@@ -962,44 +1115,67 @@ fn year(s: &State, p: Palette, width: f32) -> El {
         let Some(start) = c.week_start(first) else {
             continue;
         };
+        let mut initials = row().a11y_hidden();
+        for n in 0..7 {
+            let name = (start + Days::new(n))
+                .format_localized("%a", calendar_locale())
+                .to_string()
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default();
+            initials = initials.child(
+                row()
+                    .w(0.)
+                    .grow(1.)
+                    .h(18.)
+                    .center()
+                    .child(label(name, CAPTION, p.faint)),
+            );
+        }
+        card = card.child(initials);
         for week in 0..6 {
             let mut weekrow = row();
             for n in 0..7 {
                 let d = start + Days::new(week * 7 + n);
                 let has = occupied.contains(&d);
+                let inside = d.month() == m;
                 let cell = row()
                     .w(0.)
                     .grow(1.)
-                    .h(20.)
+                    .h(22.)
                     .center()
-                    .radius(5.)
-                    .fill(if d == today {
+                    .radius(6.)
+                    .fill(if !inside {
+                        Color::TRANSPARENT
+                    } else if d == today {
                         p.accent
                     } else if has {
-                        p.selected
+                        p.bg.mix(p.accent, if dark { 0.09 } else { 0.15 })
                     } else {
                         Color::TRANSPARENT
                     });
-                weekrow = weekrow.child(if d.month() == m {
+                weekrow = weekrow.child(if inside {
                     press(
-                        cell.hover(p.hover).child(label(
-                            d.day().to_string(),
-                            FIGURE,
-                            if d == today {
-                                p.on_accent
-                            } else if has {
-                                p.accent
-                            } else {
-                                p.ink
-                            },
-                        )),
+                        cell.hover(if d == today { p.accent } else { p.hover })
+                            .child(label(
+                                d.day().to_string(),
+                                FIGURE,
+                                if d == today {
+                                    p.on_accent
+                                } else if has {
+                                    tinted_ink(p.accent, p)
+                                } else {
+                                    p.ink
+                                },
+                            )),
                         format!("year-day-{d}"),
                         &d.format_localized("%A, %-d %B %Y", calendar_locale())
                             .to_string(),
                         move |s| s.visit_calendar(d, Period::Day),
                     )
                 } else {
-                    cell
+                    cell.child(label(d.day().to_string(), FIGURE, p.faint.mix(p.bg, 0.4)))
                 });
             }
             card = card.child(weekrow);
@@ -1007,7 +1183,7 @@ fn year(s: &State, p: Palette, width: f32) -> El {
         line = line.child(card);
         if m % columns == 0 {
             grid = grid.child(line);
-            line = row().gap(10.);
+            line = row().gap(12.);
         }
     }
     scroll(grid).grow(1.)

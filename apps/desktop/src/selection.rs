@@ -25,8 +25,6 @@ pub struct Selection {
     anchor: Option<MessageKey>,
     /// Where Shift+arrow keys extend the range to.
     lead: Option<MessageKey>,
-    /// Shows a check box on every row, so clicks choose rows without modifier keys.
-    pub picking: bool,
     /// Rows waiting for confirmation before they are deleted permanently.
     pub confirm_permanent: Option<Vec<MessageKey>>,
     pub menu: Option<BulkMenu>,
@@ -277,6 +275,9 @@ impl State {
         if self.unified && self.pile != Pile::Inbox {
             return self.member_rows(self.pile_rows());
         }
+        if self.in_focus() {
+            return self.focus_rows(self.timeline_limit);
+        }
         if self.unified {
             return self
                 .inbox_rows()
@@ -344,8 +345,10 @@ impl State {
     }
 
     /// Chosen rows that are still listed, in list order.
+    /// Bulk actions take their rows from here, so while a narrow window shows the reader or
+    /// the folders instead of the list, a selection out of view changes nothing.
     pub fn selected_rows(&self) -> Vec<MessageKey> {
-        if self.selection.is_empty() {
+        if self.selection.is_empty() || !self.message_list_visible(self.notifications.compact) {
             return Vec::new();
         }
         self.list_rows()
@@ -355,14 +358,14 @@ impl State {
             .collect()
     }
 
-    /// Selection mode shows check boxes and the bulk toolbar.
+    /// Selection mode tints the chosen rows and shows the bulk toolbar.
     pub fn selecting(&self) -> bool {
-        self.selection.picking || !self.selection.is_empty()
+        !self.selection.is_empty()
     }
 
     /// A click on a row. Returns `true` when the click changed the selection instead of
-    /// opening the message: Ctrl/Cmd toggles the row, Shift selects the range from the anchor,
-    /// and in picking mode a plain click toggles.
+    /// opening the message: Ctrl/Cmd toggles the row and Shift selects the range from the
+    /// anchor.
     pub fn click_row(&mut self, key: &MessageKey, mods: rune::Mods) -> bool {
         self.selection.revision = self.selection.revision.wrapping_add(1);
         if !self.rows_selectable() {
@@ -375,12 +378,12 @@ impl State {
                 .clone()
                 .or_else(|| self.open_row())
                 .unwrap_or_else(|| key.clone());
-            self.select_range(&anchor, key, mods.primary());
-            self.selection.anchor = Some(anchor);
-            self.selection.lead = Some(key.clone());
+            let before = self.selectable_keys();
+            self.start_choosing();
+            self.select_range(&before, &anchor, key, mods.primary());
             return true;
         }
-        if mods.primary() || self.selection.picking {
+        if mods.primary() {
             self.toggle_row(key);
             return true;
         }
@@ -395,8 +398,8 @@ impl State {
     /// extends what is already shown.
     pub fn toggle_row(&mut self, key: &MessageKey) {
         self.selection.revision = self.selection.revision.wrapping_add(1);
+        self.start_choosing();
         if self.selection.is_empty()
-            && !self.selection.picking
             && let Some(open) = self.open_row().filter(|open| open != key)
         {
             self.selection.keys.push(open);
@@ -407,6 +410,19 @@ impl State {
         self.selection.menu = None;
     }
 
+    /// Chosen rows take the reader's place (the summary, or the list in a narrow window), so
+    /// Power through ends and a message still opening is dropped: it can neither appear nor be
+    /// marked read out of view. A narrow window shows the list with its selection.
+    fn start_choosing(&mut self) {
+        self.stop_triage();
+        if self.reader.pending.is_some() || self.notifications.compact {
+            self.clear_reader();
+        }
+        if self.notifications.compact {
+            self.show_folders = false;
+        }
+    }
+
     fn selectable_keys(&self) -> Vec<MessageKey> {
         self.list_rows()
             .into_iter()
@@ -414,37 +430,58 @@ impl State {
             .filter(|key| !self.edits.is_arrival(key))
             .collect()
     }
-    fn select_range(&mut self, from: &MessageKey, to: &MessageKey, add: bool) {
-        let keys: Vec<_> = self.selectable_keys();
+    /// Chooses the rows from `from` to `to` and makes them the anchor and lead. Choosing can
+    /// take rows out of the list (a narrow window closes the reader, and a message read on
+    /// opening leaves Focus with it), so an endpoint listed `before` falls back to the nearest
+    /// row still listed; an anchor listed nowhere makes the range the target alone.
+    fn select_range(
+        &mut self,
+        before: &[MessageKey],
+        from: &MessageKey,
+        to: &MessageKey,
+        add: bool,
+    ) {
+        let keys = self.selectable_keys();
+        let Some(to) = nearest_listed(to, before, &keys) else {
+            return;
+        };
+        let from = nearest_listed(from, before, &keys).unwrap_or_else(|| to.clone());
         let (Some(a), Some(b)) = (
-            keys.iter().position(|k| k == from),
-            keys.iter().position(|k| k == to),
+            keys.iter().position(|k| *k == from),
+            keys.iter().position(|k| *k == to),
         ) else {
             return;
         };
-        let range = &keys[a.min(b)..=a.max(b)];
         if !add {
             self.selection.keys.clear();
         }
-        for key in range {
+        for key in &keys[a.min(b)..=a.max(b)] {
             if !self.selection.contains(key) {
                 self.selection.keys.push(key.clone());
             }
         }
+        self.selection.anchor = Some(from);
+        self.selection.lead = Some(to);
         self.selection.menu = None;
     }
 
-    /// The open message's row in the list, if it is listed.
+    /// The open message's row in the list, if it is listed. When the list groups
+    /// conversations, the row of the open message's conversation stands in for it.
     fn open_row(&self) -> Option<MessageKey> {
         let open = self
             .selected_key
             .as_ref()
             .filter(|_| self.selected.is_some())?;
-        let thread = self.current_thread().map(|t| t.id);
-        self.list_rows()
-            .into_iter()
-            .map(|r| r.key)
-            .find(|k| k == open || (thread.is_some() && self.thread_for(k).map(|t| t.id) == thread))
+        let rows: Vec<_> = self.list_rows().into_iter().map(|r| r.key).collect();
+        if rows.contains(open) {
+            return Some(open.clone());
+        }
+        if !self.preferences.group_by_conversation {
+            return None;
+        }
+        let thread = self.current_thread()?.id;
+        rows.into_iter()
+            .find(|k| self.thread_for(k).is_some_and(|t| t.id == thread))
     }
 
     pub fn select_all(&mut self) {
@@ -452,6 +489,7 @@ impl State {
         if !self.rows_selectable() {
             return;
         }
+        self.start_choosing();
         self.selection.keys = self.selectable_keys();
         self.selection.anchor = self.selection.keys.first().cloned();
         self.selection.lead = self.selection.keys.last().cloned();
@@ -468,13 +506,15 @@ impl State {
         if !self.rows_selectable() {
             return;
         }
-        let keys: Vec<_> = self.selectable_keys();
-        let Some(start) = self
-            .selection
-            .lead
-            .clone()
-            .filter(|k| keys.contains(k))
-            .or_else(|| self.open_row())
+        // Resolve the rows against the list as choosing leaves it, which may drop the open one.
+        let before = self.selectable_keys();
+        let open = self.open_row();
+        self.start_choosing();
+        let keys = self.selectable_keys();
+        let Some(start) = [self.selection.lead.clone(), open]
+            .into_iter()
+            .flatten()
+            .find_map(|k| nearest_listed(&k, &before, &keys))
             .or_else(|| keys.first().cloned())
         else {
             return;
@@ -483,7 +523,7 @@ impl State {
             .selection
             .anchor
             .clone()
-            .filter(|k| keys.contains(k))
+            .and_then(|k| nearest_listed(&k, &before, &keys))
             .unwrap_or_else(|| start.clone());
         let Some(at) = keys.iter().position(|k| *k == start) else {
             return;
@@ -497,9 +537,7 @@ impl State {
             at.saturating_sub(1)
         };
         let lead = keys[next].clone();
-        self.select_range(&anchor, &lead, false);
-        self.selection.anchor = Some(anchor);
-        self.selection.lead = Some(lead);
+        self.select_range(&keys, &anchor, &lead, false);
     }
 
     /// Forgets chosen rows that are no longer listed.
@@ -747,9 +785,6 @@ impl State {
             })
             .collect();
         self.prune_selection();
-        if self.selection.is_empty() {
-            self.selection.picking = false;
-        }
         StagedFiling {
             selection_revision: self.selection.revision,
             messages,
@@ -815,9 +850,6 @@ impl State {
             }
         }
         self.prune_selection();
-        if self.selection.is_empty() && failed_rows.is_empty() {
-            self.selection.picking = false;
-        }
     }
 
     fn filing_notice(
@@ -1012,7 +1044,8 @@ impl State {
         let drafting = self
             .draft_window
             .is_some_and(|w| w.size != crate::state::ComposeSize::Minimized);
-        if self.triage.is_some() || drafting || self.busy.is_some() || !self.rows_selectable() {
+        // Choosing rows ends Power through (see `toggle_row`), so its keys work during it.
+        if drafting || self.busy.is_some() || !self.rows_selectable() {
             return false;
         }
         match event.key {
@@ -1029,6 +1062,26 @@ impl State {
         }
         true
     }
+}
+
+/// `key` if it is listed `after` choosing started, otherwise the row after it in the list from
+/// `before` that is still listed, or failing that the row before it. `None` when `key` was
+/// listed at neither time.
+fn nearest_listed(
+    key: &MessageKey,
+    before: &[MessageKey],
+    after: &[MessageKey],
+) -> Option<MessageKey> {
+    if after.contains(key) {
+        return Some(key.clone());
+    }
+    let at = before.iter().position(|k| k == key)?;
+    let still = |k: &&MessageKey| after.contains(k);
+    before[at + 1..]
+        .iter()
+        .find(still)
+        .or_else(|| before[..at].iter().rev().find(still))
+        .cloned()
 }
 
 #[cfg(test)]

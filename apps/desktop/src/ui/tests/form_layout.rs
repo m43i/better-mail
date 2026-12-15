@@ -1,4 +1,5 @@
 use super::*;
+use rune::row;
 use std::cell::Cell;
 
 thread_local! {

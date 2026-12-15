@@ -240,8 +240,9 @@ fn settings_gear_is_clickable_beside_wide_and_minimized_composers() {
         s.size_composer(size);
         let mut rt = Runtime::new(s, ui::view, (width, 540.), Env::new(true, 1.));
         settle(&mut rt);
-        let [left, _, width, _] = rt.presented("compose-window").unwrap().0;
-        assert!(left + width < rt.presented("context-rail").unwrap().0[0]);
+        let [left, _, w, _] = rt.presented("compose-window").unwrap().0;
+        let [gear_x, gear_y, ..] = rt.presented("open-settings").unwrap().0;
+        assert!(left + w <= width && gear_y < 48. && gear_x >= 0.);
         press(&mut rt, "open-settings");
         assert!(rt.state.settings.origin.is_some());
         assert_eq!(rt.state.draft_window.unwrap().size, size);

@@ -21,7 +21,7 @@ pub enum Role {
     Danger,
     Success,
     Warning,
-    Rail,
+    Header,
     SidebarText,
     SidebarTextMuted,
     SidebarHover,
@@ -51,7 +51,7 @@ impl Role {
         Role::Danger,
         Role::Success,
         Role::Warning,
-        Role::Rail,
+        Role::Header,
         Role::SidebarText,
         Role::SidebarTextMuted,
         Role::SidebarHover,
@@ -94,7 +94,8 @@ impl Role {
             Self::Danger => "destructive",
             Self::Success => "success",
             Self::Warning => "warning",
-            Self::Rail => "rail",
+            // Saved themes still name the header colour by the context rail it replaced.
+            Self::Header => "rail",
             Self::SidebarText => "sidebar-foreground",
             Self::SidebarTextMuted => "sidebar-muted-foreground",
             Self::SidebarHover => "sidebar-hover",
@@ -143,7 +144,7 @@ impl Role {
             Self::Danger => localized(["Danger", "Gefahr", "Danger"]),
             Self::Success => localized(["Success", "Erfolg", "Succès"]),
             Self::Warning => localized(["Warning", "Warnung", "Avertissement"]),
-            Self::Rail => localized(["Rail", "Leiste", "Rail"]),
+            Self::Header => localized(["Header", "Kopfleiste", "En-tête"]),
             Self::SidebarText => localized([
                 "Sidebar text",
                 "Text der Seitenleiste",
@@ -199,7 +200,7 @@ impl Role {
             }),
             Self::BubbleMeta => (&[Role::TextMuted], |c, _| c[Role::TextMuted]),
             Self::Mention => (&[Role::Danger], |c, _| c[Role::Danger]),
-            Self::Rail => (&[Role::Sidebar], |c, dark| {
+            Self::Header => (&[Role::Sidebar], |c, dark| {
                 shade(c[Role::Sidebar], if dark { -0.035 } else { -0.018 })
             }),
             Self::SidebarTextMuted => (&[Role::TextMuted], |c, _| c[Role::TextMuted]),
@@ -408,7 +409,7 @@ pub fn default_colors(dark: bool) -> Colors {
     c[Role::Success] = oklch(0.68, 0.15, 150.0);
     c[Role::Warning] = oklch(0.78, 0.15, 75.0);
     if dark {
-        c[Role::Rail] = oklch(0.17, 0.0, 0.0);
+        c[Role::Header] = oklch(0.17, 0.0, 0.0);
         c[Role::Sidebar] = oklch(0.2046, 0.0, 0.0);
         c[Role::SidebarText] = oklch(0.9219, 0.0, 0.0);
         c[Role::SidebarTextMuted] = oklch(0.7155, 0.0, 0.0);
@@ -427,7 +428,7 @@ pub fn default_colors(dark: bool) -> Colors {
         c[Role::OwnBubble] = oklch(0.2700, 0.0400, 262.0);
         c[Role::BubbleMeta] = oklch(0.7155, 0.0, 0.0);
     } else {
-        c[Role::Rail] = oklch(0.9670, 0.0029, 264.5419);
+        c[Role::Header] = oklch(0.9670, 0.0029, 264.5419);
         c[Role::Sidebar] = oklch(0.9846, 0.0017, 247.8389);
         c[Role::SidebarText] = oklch(0.3211, 0.0, 0.0);
         c[Role::SidebarTextMuted] = oklch(0.5510, 0.0234, 264.3637);

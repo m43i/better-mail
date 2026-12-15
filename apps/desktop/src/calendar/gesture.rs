@@ -167,8 +167,7 @@ pub(crate) fn locked(s: &State, source: Option<Uuid>, event: &Appointment) -> Op
     let series = source.is_none()
         && (LocalAppointment::master_id(&event.id) != event.id
             || s.calendar
-                .local_records
-                .get(&event.id)
+                .local_record(&event.id)
                 .is_some_and(|r| r.recurrence.is_some()));
     series.then_some(L::SeriesDragHint)
 }
@@ -346,10 +345,12 @@ impl State {
                 *e = event.clone();
             }
         }
-        if source.is_none()
-            && let Some(record) = c.local_records.get_mut(&event.id)
-        {
-            record.event = event.clone();
+        if source.is_none() {
+            for records in [&mut c.local_records, &mut c.today_records] {
+                if let Some(record) = records.get_mut(&event.id) {
+                    record.event = event.clone();
+                }
+            }
         }
         if let Some((s, e)) = &mut c.detail
             && *s == source

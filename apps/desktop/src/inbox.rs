@@ -76,7 +76,12 @@ impl State {
             })
             .count()
     }
+    /// Opens Inboxes: every inbox message from every account, newest first.
     pub fn all_inboxes(&mut self) {
+        self.open_inbox_view(crate::focus::InboxView::Inboxes);
+    }
+    pub(crate) fn open_inbox_view(&mut self, view: crate::focus::InboxView) {
+        self.inbox_view = view;
         self.selection.clear();
         self.collection = Default::default();
         self.stop_triage();

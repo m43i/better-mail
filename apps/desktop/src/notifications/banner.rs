@@ -112,7 +112,7 @@ pub(crate) fn overlay(s: &State, p: Palette, width: f32, root: El) -> El {
         .pin(
             None,
             (width >= 540.).then_some(56.),
-            Some(if width < 540. { 10. } else { 68. }),
+            Some(if width < 540. { 10. } else { 12. }),
             (width < 540.).then_some(38.),
         )
         .w((width - 20.).clamp(1., 360.))

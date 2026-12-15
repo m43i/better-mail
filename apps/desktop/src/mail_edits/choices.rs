@@ -11,6 +11,7 @@ impl State {
             return;
         };
         let (_, choice) = self.edits.choices.remove(pos);
+        self.edits.changed();
         if success {
             match choice {
                 Choice::Pile(id, pile) => {
@@ -19,7 +20,7 @@ impl State {
                         && self.tags.mail.is_none()
                         && self
                             .current_thread()
-                            .is_some_and(|t| t.id == id && self.shown_pile(t) != self.pile)
+                            .is_some_and(|t| t.id == id && !self.keeps_in_view(t))
                     {
                         self.clear_reader();
                     }

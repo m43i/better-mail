@@ -14,12 +14,14 @@ glyph!(CHECK, "m5 12 5 5 9-10");
 thread_local! {
     static FLOATING: RefCell<Vec<El>> = const { RefCell::new(Vec::new()) };
     static MODAL: Cell<bool> = const { Cell::new(false) };
+    static DIALOG: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Starts building a view: nothing floats and no modal surface shows yet.
+/// Starts building a view: nothing floats and no modal surface or dialog shows yet.
 pub(super) fn begin() {
     FLOATING.with_borrow_mut(Vec::clear);
     MODAL.set(false);
+    DIALOG.set(false);
 }
 
 /// Floats `overlay` over the window. The view attaches it at its root once it's built, outside
@@ -40,9 +42,21 @@ pub fn modal_open() -> bool {
     MODAL.get()
 }
 
+/// Whether the last view showed a dialog over a dimmed layer. Switching context waits until it
+/// closes, as a press on a context tab does.
+pub fn dialog_open() -> bool {
+    DIALOG.get()
+}
+
+/// Notes that this view shows a dialog over a dimmed layer that isn't a [`backdrop`].
+pub fn mark_dialog() {
+    DIALOG.set(true);
+}
+
 /// The dimmed layer over the window that centres a dialog. It shows and leaves with its dialog
 /// at once, so closing the dialog leaves nothing fading over the page.
 pub fn backdrop(dim: f32) -> El {
+    mark_dialog();
     super::appears_at_once(
         col()
             .absolute(0., 0.)

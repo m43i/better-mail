@@ -131,6 +131,7 @@ pub fn mailbox(s: &mut State) {
         });
     }
     s.unified = true;
+    s.inbox_view = crate::focus::InboxView::Inboxes;
     s.timeline_limit = mail_core::PAGE_SIZE;
     for (index, account) in s.accounts.iter().enumerate() {
         let group = s.sections.entry(account.id).or_default();
@@ -160,6 +161,7 @@ pub fn mailbox(s: &mut State) {
                 let mut members = vec![Member {
                     key: key.clone(),
                     mail: message.clone(),
+                    other_copies: Vec::new(),
                 }];
                 if message.id == "0" {
                     members.push(Member {
@@ -172,8 +174,10 @@ pub fn mailbox(s: &mut State) {
                             from: "Alex".into(),
                             date: "2026-12-05T13:00:00Z".into(),
                             subject: message.subject.clone(),
+                            read: true,
                             ..Default::default()
                         },
+                        other_copies: Vec::new(),
                     });
                 }
                 Conversation {
@@ -185,6 +189,8 @@ pub fn mailbox(s: &mut State) {
             })
         })
         .collect();
+    s.book_ready = true;
+    s.indexed_accounts = s.accounts.iter().map(|a| a.id).collect();
     if let Some(item) = s.page.messages.first() {
         s.selected_key = Some(MessageKey {
             account: id,
@@ -246,6 +252,38 @@ pub fn html_mail(s: &mut State) {
     letter.html = Some(template.to_string());
     letter.themed_html_version = 0;
     s.reader.document = crate::ui::html_mail::Document::parse(template, &mut s.reader_images);
+}
+
+/// Rounded call-to-action buttons, cards and images as newsletters write them.
+pub const ROUNDED_LETTER: &str = r##"<html><body bgcolor="#f1f3f4" style="margin:0;font-family:Arial,sans-serif;color:#202124">
+<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding:20px">
+<table cellpadding="0" cellspacing="0" border="0"><tr><td align="center" bgcolor="#1a73e8" style="border-radius:6px"><a href="https://example.org/confirm" style="display:inline-block;padding:12px 24px;background:#1a73e8;color:#ffffff;border-radius:6px;text-decoration:none;font-weight:bold">Confirm address</a></td></tr></table>
+<p><a href="https://example.org/outline" style="display:inline-block;padding:10px 20px;border:2px solid #1a73e8;border-radius:8px;color:#1a73e8;text-decoration:none">Outlined</a>
+<a href="https://example.org/filled" style="display:inline-block;padding:10px 20px;background:#e8f0fe;border:1px solid #1a73e8;border-radius:8px;color:#1a73e8;text-decoration:none">Filled with border</a></p>
+<p><a href="https://example.org/pill" style="display:inline-block;padding:10px 28px;background:#0b8043;color:#ffffff;border-radius:999px;text-decoration:none">Pill</a>
+<a href="https://example.org/ellipse" style="display:inline-block;padding:10px 28px;background:#a142f4;color:#ffffff;border-radius:50%;text-decoration:none">Half</a>
+<a href="https://example.org/inline" style="padding:6px 12px;background:#d93025;color:#ffffff;border-radius:6px;text-decoration:none">Inline link</a></p>
+<div style="background:#ffffff;border:1px solid #dadce0;border-radius:12px;padding:16px;margin:12px 0">A card with a border.</div>
+<p><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAMAAADXqc3KAAAASFBMVEX0tADzrwLyqgXxpQfwoQrvnAztlw7skhHrjRPqiBbpgxjofhrneh3mdR/lcCHkayTjZibiYSngXCvfVy3eUzDdTjLcSTXbRDe4Q+jOAAAAQElEQVQoz3XBhwGAIADAsIqAAyci/v+pFzQBMwiCYBREQRJkwSSYBYtgFRTBJtgFh+AUXIJbUAWPoAleQRd84gfOpRnhSFu5EwAAAABJRU5ErkJggg==" width="64" height="64" alt="Avatar" style="border-radius:50%">
+<span style="display:inline-block;width:96px;height:48px;background:#e8710a;border-radius:24px 0 24px 0"></span>
+<span style="display:inline-block;width:96px;height:48px;background:#188038;border:4px solid #0d652d;border-radius:30px 6px"></span></p>
+<table cellpadding="0" cellspacing="0" border="0"><tr><td style="border:1px solid #1a73e8;border-radius:4px;background:#e8f0fe;padding:8px 16px"><a href="https://example.org/cell" style="color:#1a73e8;text-decoration:none">Cell with a border</a></td></tr></table>
+<p><a href="https://example.org/raised" style="display:inline-block;padding:10px 20px;background:#f9ab00;border:1px solid #f9ab00;border-bottom:4px solid #b06000;border-radius:10px;color:#202124;text-decoration:none">Raised</a>
+<span style="display:inline-block;padding:10px 20px;background:#fef7e0;border:2px dashed #e37400;border-radius:12px">SAVE20</span></p>
+<p><span style="display:inline-block;padding:10px 20px;border:2px solid #1a73e8;border-bottom-color:transparent;border-radius:12px">Open tab</span>
+<span style="display:inline-block;padding:10px 20px;border-top:3px dashed #d93025;border-radius:12px">Dashed top</span>
+<span style="display:inline-block;padding:10px 20px;border-style:dashed;border-color:#188038;border-width:2px 6px;border-radius:12px">Wide sides</span></p>
+</td></tr></table></body></html>"##;
+
+/// A designed letter made of rounded buttons, cards and images.
+pub fn rounded_mail(s: &mut State) {
+    mailbox(s);
+    let Some((_, letter)) = &mut s.selected else {
+        return;
+    };
+    letter.html = Some(ROUNDED_LETTER.to_string());
+    letter.themed_html_version = 0;
+    s.reader.document = crate::ui::html_mail::Document::parse(ROUNDED_LETTER, &mut s.reader_images);
 }
 
 pub fn maximized(s: &mut State) {
@@ -630,6 +668,7 @@ pub fn screener(s: &mut State) {
                     id,
                 },
                 mail,
+                other_copies: Vec::new(),
             }],
         });
     }
@@ -650,11 +689,81 @@ pub fn screener(s: &mut State) {
     }
 }
 
-/// Power through new on the second of two unread messages.
-pub fn power_through(s: &mut State) {
+/// Focus with the mailbox scene's two unread messages (one of them starred), a Set aside
+/// conversation and a starred message filed in Archive; the starred unread message is open.
+pub fn focus(s: &mut State) {
+    use mail_engine::threads::{Conversation, Member, MessageKey, Pile};
     mailbox(s);
-    let queue = s.unread_inbox();
-    let Some((key, mail)) = queue.first().cloned() else {
+    s.inbox_view = crate::focus::InboxView::Focus;
+    let (first, second) = (s.accounts[0].id, s.accounts[1].id);
+    for (account, id, from, subject, snippet, date, starred, pile) in [
+        (
+            first,
+            "7",
+            "Mira Novak <mira@example.org>",
+            "Typeface licences for the spring issue",
+            "Here are the licence terms we discussed. Nothing is due until March.",
+            "2026-12-04T11:20:00Z",
+            false,
+            Pile::SetAside,
+        ),
+        (
+            second,
+            "8",
+            "Northwind Print <billing@example.com>",
+            "Invoice 2041 for the winter issue",
+            "Payment is due within 30 days of delivery.",
+            "2026-12-03T08:05:00Z",
+            true,
+            Pile::Inbox,
+        ),
+    ] {
+        let key = MessageKey {
+            account,
+            folder: "Archive".into(),
+            id: id.into(),
+        };
+        let mail = Summary {
+            id: id.into(),
+            from: from.into(),
+            to: s
+                .accounts
+                .iter()
+                .find(|a| a.id == account)
+                .map(|a| a.email.clone())
+                .unwrap_or_default(),
+            subject: subject.into(),
+            snippet: snippet.into(),
+            date: date.into(),
+            read: true,
+            starred,
+            ..Default::default()
+        };
+        s.book = s
+            .book
+            .conversations()
+            .cloned()
+            .chain([Conversation {
+                id: Uuid::from_u128(100 + u128::from(id.as_bytes()[0])),
+                name: String::new(),
+                pile,
+                members: vec![Member::new(key, mail)],
+            }])
+            .collect();
+    }
+    open_unread(s);
+}
+
+/// Opens the newest unread message the list shows, as Power through would.
+fn open_unread(s: &mut State) {
+    let Some(key) = s.power_through_queue().first().cloned() else {
+        return;
+    };
+    let Some(mail) = s
+        .thread_for(&key)
+        .and_then(|t| t.members.iter().find(|m| m.key == key))
+        .map(|m| m.mail.clone())
+    else {
         return;
     };
     s.selected = letter(
@@ -664,10 +773,15 @@ pub fn power_through(s: &mut State) {
     )
     .map(|l| (mail, l));
     s.selected_key = Some(key);
-    s.triage = Some(crate::triage::Triage { queue, position: 0 });
 }
 
-/// Three conversations from both accounts chosen in All inboxes, with the bulk toolbar.
+/// Power through new from Focus, on the first of its two unread messages.
+pub fn power_through(s: &mut State) {
+    focus(s);
+    s.triage = Some(crate::triage::Triage::new(s.power_through_queue()));
+}
+
+/// Three conversations from both accounts chosen in Inboxes, with the bulk toolbar.
 pub fn mail_selection(s: &mut State) {
     use mail_engine::threads::MessageKey;
     mailbox(s);

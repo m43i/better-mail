@@ -60,6 +60,11 @@ pub struct State {
     pub selection: crate::selection::Selection,
     pub drag: Option<crate::selection::DragSession>,
     pub book_loading: bool,
+    /// The latest conversation snapshot requested has arrived; false while one loads or after
+    /// it failed.
+    pub book_ready: bool,
+    /// The accounts whose mail was fully indexed when the latest conversation snapshot was read.
+    pub indexed_accounts: std::collections::HashSet<Uuid>,
     pub book_request: u64,
     pub pile: mail_engine::threads::Pile,
     pub organize: crate::organize::Organize,
@@ -68,6 +73,9 @@ pub struct State {
     pub accounts: Vec<Account>,
     pub active: Option<Uuid>,
     pub unified: bool,
+    /// What the unified inbox view lists; see [`crate::focus`].
+    pub inbox_view: crate::focus::InboxView,
+    pub(crate) focus_cache: crate::focus::FocusCache,
     pub collection: crate::collections::Collection,
     pub sections: std::collections::HashMap<Uuid, crate::inbox::Section>,
     pub expanded_accounts: std::collections::HashSet<Uuid>,
@@ -149,6 +157,7 @@ impl State {
                     s.dirty = true;
                 }
                 done(s, result);
+                s.resume_triage();
                 s.drain_notification_clicks();
                 s.open_pending_mail_link();
             });
@@ -190,16 +199,21 @@ impl State {
                 s.sync_native_calendar(true);
                 s.reload_tags();
                 s.reload_contacts();
-                if !s.accounts.is_empty() {
-                    s.sync_address_books();
-                    if let Some(handle) = s.handle.clone() {
-                        s.downloads.catch_up(handle);
-                    }
-                    s.reload_screening();
-                    s.all_inboxes();
-                }
+                s.open_accounts();
             },
         );
+    }
+    /// Starts the per-account work once the saved accounts are known, and opens Focus.
+    pub(crate) fn open_accounts(&mut self) {
+        if self.accounts.is_empty() {
+            return;
+        }
+        self.sync_address_books();
+        if let Some(handle) = self.handle.clone() {
+            self.downloads.catch_up(handle);
+        }
+        self.reload_screening();
+        self.show_focus();
     }
     pub fn load_page(&mut self, more: bool) {
         if self.collection.role.is_some() {
@@ -383,6 +397,7 @@ impl State {
         self.query.clear();
         self.filters = Default::default();
         self.page = Page::default();
+        self.stop_triage();
         self.clear_reader();
         self.load_page(false);
     }
@@ -484,7 +499,14 @@ impl State {
         key: &mail_engine::threads::MessageKey,
         action: &Action,
     ) {
-        self.book.update_member(key, |row| action.update_row(row));
+        let labels = if action.reaches_every_label() {
+            self.other_labels(key)
+        } else {
+            Vec::new()
+        };
+        for copy in std::iter::once(key).chain(&labels) {
+            self.book.update_member(copy, |row| action.update_row(row));
+        }
         if let Some(group) = self
             .collection
             .accounts
@@ -569,7 +591,7 @@ impl State {
         }
         self.login = LoginForm::default();
         self.active = Some(id);
-        self.all_inboxes();
+        self.show_focus();
         self.finish_account_setup();
     }
     pub fn remove_account(&mut self, id: Uuid) {
@@ -581,7 +603,7 @@ impl State {
                 s.contacts.sync_errors.remove(&id);
                 s.reload_contacts();
                 s.calendar.collections.remove(&id);
-                s.calendar.events.retain(|(source, _)| *source != Some(id));
+                s.calendar.forget_source(Some(id));
                 if s.calendar.preferences.publish_to_desktop {
                     s.sync_native_calendar(true);
                 }
@@ -605,7 +627,7 @@ impl State {
                 s.expanded_accounts.remove(&id);
                 if let Some(a) = s.accounts.first() {
                     s.active = Some(a.id);
-                    s.all_inboxes();
+                    s.show_focus();
                     s.restore_settings_context();
                 } else {
                     let handle = s.handle.clone();
@@ -865,6 +887,15 @@ impl Action {
             Self::Archive => Change::Archive,
             Self::Permanent => Change::Permanent,
         }
+    }
+    /// Whether the action reaches a Gmail message under every label: Gmail keeps one set of
+    /// flags and one Trash per message, while a move (Archive included) changes one label.
+    /// IMAP and Exchange copies in other folders keep their own state either way.
+    pub(crate) fn reaches_every_label(&self) -> bool {
+        matches!(
+            self,
+            Self::Read(_) | Self::Star(_) | Self::Trash | Self::Permanent
+        )
     }
     pub(crate) fn update_row(&self, row: &mut Summary) -> bool {
         match self {

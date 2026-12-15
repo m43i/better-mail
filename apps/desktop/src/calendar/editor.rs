@@ -306,7 +306,9 @@ impl EventForm {
         let When::Timed { start, end } = self.preview()? else {
             return None;
         };
-        s.calendar.events.iter().find_map(|(source, e)| {
+        // Today's appointments count too while they load apart from the period in view.
+        let mut shown = s.calendar.events.iter().chain(&s.calendar.today);
+        shown.find_map(|(source, e)| {
             let When::Timed { start: a, end: b } = e.when else {
                 return None;
             };

@@ -1,5 +1,5 @@
 use crate::{Engine, threads::MessageKey};
-use mail_core::{Change, Folder, Letter, MailError, Page, Result, Uuid, service};
+use mail_core::{Change, Folder, FolderRole, Letter, MailError, Page, Result, Uuid, service};
 use rusqlite::{OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -498,12 +498,54 @@ impl Engine {
         message: &str,
         change: Change<'_>,
     ) -> Result<()> {
-        let all_labels = matches!(change, Change::Permanent)
-            && matches!(self.account(id)?.provider, mail_core::Provider::Gmail);
         mailbox.change(folder, message, change)?;
-        // Keep cached pages and search results for this folder consistent with the server change.
+        self.remember_change(id, folder, message, change)
+    }
+
+    /// The saved folder an accepted change files a message in, or `None` when it stays or goes
+    /// to the Trash. The provider archives to its Archive folder, else All Mail.
+    fn destination(&self, account: &str, change: Change<'_>) -> Result<Option<Folder>> {
+        if !matches!(change, Change::Move(_) | Change::Archive) {
+            return Ok(None);
+        }
+        let key = Key {
+            kind: "folders",
+            folder: "",
+            resource: "",
+        };
+        let folders: Vec<Folder> = self.cached(account, &key)?.unwrap_or_default();
+        if let Change::Move(to) = change {
+            let known = folders.into_iter().find(|f| f.id == to);
+            return Ok(Some(
+                known.unwrap_or_else(|| Folder::custom(to.to_owned(), to.to_owned())),
+            ));
+        }
+        Ok([FolderRole::Archive, FolderRole::AllMail]
+            .into_iter()
+            .find_map(|role| folders.iter().find(|f| f.effective_role() == role))
+            .cloned())
+    }
+
+    /// Keep cached pages, search results and the conversation index consistent with a change
+    /// the server accepted.
+    pub(crate) fn remember_change(
+        &mut self,
+        id: Uuid,
+        folder: &str,
+        message: &str,
+        change: Change<'_>,
+    ) -> Result<()> {
+        // Gmail folders are labels on one message with one ID: its flags, a move to Trash and
+        // a permanent deletion reach every label. Other providers keep a separate copy per
+        // folder.
+        let labels = matches!(self.account(id)?.provider, mail_core::Provider::Gmail);
+        let all_labels = labels && matches!(change, Change::Permanent | Change::Trash);
         let account = id.to_string();
+        let destination = self.destination(&account, change)?;
         let tx = self.db.transaction().map_err(service("Offline cache"))?;
+        if let Some(to) = destination.filter(|to| to.id != folder) {
+            follow_move(&tx, &account, folder, message, &to, labels)?;
+        }
         let mut stmt = tx
             .prepare(
                 "SELECT rowid,data FROM cache WHERE account=? AND kind='list' AND (folder=? OR ?)",
@@ -547,6 +589,14 @@ impl Engine {
             )
             .map_err(service("Offline cache"))?;
         }
+        let every_label = match change {
+            Change::Read(_) | Change::Star(_) => labels,
+            _ => all_labels,
+        };
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&account, &message];
+        if !every_label {
+            args.push(&folder);
+        }
         match change {
             Change::Read(v) | Change::Star(v) => {
                 let field = if matches!(change, Change::Read(_)) {
@@ -554,23 +604,110 @@ impl Engine {
                 } else {
                     "$.starred"
                 };
-                tx.execute("UPDATE thread_messages SET data=CAST(json_set(CAST(data AS TEXT),?,json(?)) AS BLOB) WHERE account=? AND folder=? AND remote=?",params![field,if v{"true"}else{"false"},account,folder,message]).map_err(service("Conversation message"))?;
+                let value = if v { "true" } else { "false" };
+                let mut update: Vec<&dyn rusqlite::ToSql> = vec![&field, &value];
+                update.extend(args);
+                tx.execute(&copies_statement(true, every_label), update.as_slice())
+                    .map_err(service("Conversation message"))?;
             }
             _ => {
-                tx.execute(
-                    "DELETE FROM thread_messages WHERE account=? AND (folder=? OR ?4) AND remote=?3",
-                    params![account, folder, message,all_labels],
-                )
-                .map_err(service("Conversation message"))?;
+                tx.execute(&copies_statement(false, every_label), args.as_slice())
+                    .map_err(service("Conversation message"))?;
             }
         }
         tx.commit().map_err(service("Offline cache"))
     }
 }
 
+/// Keeps a message Focus shows in its destination (starred, in a Set aside conversation, or
+/// unread in an inbox) findable after the server moved it. A Gmail message keeps its ID under the new label, so its
+/// entry is copied there. Elsewhere the moved copy has a new ID only the destination knows, so
+/// that folder is scanned again, and until then its account doesn't count as indexed.
+fn follow_move(
+    tx: &rusqlite::Transaction<'_>,
+    account: &str,
+    folder: &str,
+    message: &str,
+    to: &Folder,
+    labels: bool,
+) -> Result<()> {
+    let kept = "FROM thread_messages m JOIN threads t ON t.id=m.thread
+        WHERE m.account=?1 AND m.folder=?2 AND m.remote=?3
+        AND (json_extract(CAST(m.data AS TEXT),'$.starred')=1 OR t.pile='aside'
+            OR ?5 AND json_extract(CAST(m.data AS TEXT),'$.read')=0)";
+    let sql = if labels {
+        format!(
+            "INSERT OR IGNORE INTO thread_messages(account,folder,remote,thread,data)
+            SELECT m.account,?4,m.remote,m.thread,m.data {kept}"
+        )
+    } else {
+        // A folder just created has no scan yet. A scan already underway may have passed the
+        // message, so it starts over once done.
+        format!(
+            "INSERT INTO history_folders(account,folder) SELECT ?1,?4 WHERE EXISTS(SELECT 1 {kept})
+            ON CONFLICT(account,folder) DO UPDATE SET recheck=(done=0),touched=0,done=0,scanned=0"
+        )
+    };
+    tx.execute(&sql, params![account, folder, message, to.id, to.inbox])
+        .map(|_| ())
+        .map_err(service("Moved message"))
+}
+
+/// The statement writing a change to indexed copies of a message: a flag update (taking the
+/// JSON field and value first) or a removal, then the account and message ID, and the folder
+/// unless the change reaches `every_label` of a Gmail message. Each form stays on an index:
+/// the primary key, or `thread_messages_by_remote`.
+fn copies_statement(update: bool, every_label: bool) -> String {
+    let change = if update {
+        "UPDATE thread_messages SET data=CAST(json_set(CAST(data AS TEXT),?,json(?)) AS BLOB)"
+    } else {
+        "DELETE FROM thread_messages"
+    };
+    let folder = if every_label { "" } else { " AND folder=?" };
+    format!("{change} WHERE account=? AND remote=?{folder}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// How SQLite would run a statement, one line per step.
+    fn query_plan(engine: &Engine, sql: &str) -> Vec<String> {
+        let mut stmt = engine
+            .db
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let mut rows = stmt.raw_query();
+        let mut plan = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            plan.push(row.get::<_, String>(3).unwrap());
+        }
+        plan
+    }
+    #[test]
+    fn a_flag_or_removal_reaches_indexed_copies_through_an_index_never_a_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open_at(dir.path()).unwrap();
+        for update in [true, false] {
+            for every_label in [true, false] {
+                let plan = query_plan(&engine, &copies_statement(update, every_label));
+                let index = if every_label {
+                    "INDEX thread_messages_by_remote (account=? AND remote=?)"
+                } else {
+                    "INDEX sqlite_autoindex_thread_messages_1 (account=? AND folder=? AND remote=?)"
+                };
+                assert!(
+                    plan.iter()
+                        .any(|step| step.starts_with("SEARCH thread_messages")
+                            && step.contains(index)),
+                    "update {update}, every label {every_label}: {plan:?}"
+                );
+                assert!(
+                    !plan.iter().any(|step| step.starts_with("SCAN")),
+                    "{plan:?}"
+                );
+            }
+        }
+    }
     #[test]
     fn a_created_folder_should_join_only_its_accounts_saved_listing_once() {
         let dir = tempfile::tempdir().unwrap();

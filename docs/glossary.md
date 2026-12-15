@@ -1,28 +1,32 @@
 # Glossary
 
 - An **in-app banner** announces new mail while Better Mail has focus. A **desktop notification** comes from the operating system.
-- **All inboxes** is the Mail view combining messages from every account in newest-first order.
+- **Inboxes** is the Mail view combining messages from every account's inbox in newest-first order.
+- **Focus** is the Mail view the app opens on and the sidebar lists first: unread inbox mail, conversations in Set aside and starred mail from every account, newest first. Mail leaves it once read (unless set aside or starred), unstarred or taken out of Set aside, but the open message stays until another opens. An empty Focus is inbox zero.
 - **Account** identifies one configured mailbox and its credentials.
 - **Folder** is a provider mailbox, label or virtual collection within an account.
 - **Local draft** is an editable outgoing message stored on this device for one sending account.
-- **Context rail** switches between the Mail, Calendar, Reminders and Contacts views.
+- **Context tabs** switch between the Mail, Calendar, Reminders and Contacts views. They sit on the leading edge of the **window header**, the strip across the top of the window that also holds Settings and universal search.
 - A **reminder** is a task saved on this device. It can have a due date and time, repeat, flag, priority, notes and subtasks. A **reminder list** groups reminders by name and color. The **smart lists** Today, Scheduled, All, Flagged and Completed show matching reminders from all lists.
 - An **appointment alert** is a notification at or before an appointment's start. A **guest** is someone the organizer invites to an appointment. Their reply can be accepted, tentative, declined or still pending.
 - **Conversation** is a private grouping of messages. Its display title, membership and filing state belong to this client.
 - **Reply later** holds conversations awaiting a reply. **Set aside** holds conversations kept for reference.
 - **Screener** holds conversations started by unfamiliar senders in an account that screens new senders. **Screened out** keeps mail from senders you declined. Neither changes the server.
 - **Sender decision** remembers whether a sender's new conversations go to the inbox or Screened out.
-- **Power through new** steps through the unread messages in the current All inboxes results, one message at a time.
+- **Power through new** steps through the unread messages Focus or Inboxes lists, one message at a time. It shows above the list only when there is unread mail to step through.
 - **Local appointment** is an editable calendar event saved on the device. Provider appointments appear in the same calendar views. A **calendar collection** is one named calendar on a connected account.
 - **Tag** is a named color saved on this device that marks conversations and appointments. Provider labels, categories and calendars are separate and unchanged.
-- **Selection** is the set of message-list rows chosen together with Ctrl/Cmd-click, Shift-click, their check boxes or the keyboard. **Bulk actions** and dragging rows onto a pile, tag or account folder in the sidebar file the whole selection.
+- **Selection** is the set of message-list rows chosen together with Ctrl/Cmd-click, Shift-click, Ctrl/Cmd+A, Shift+arrow keys or the context menu's Select; chosen rows show it on their card, and Escape clears it. **Bulk actions** and dragging rows onto a pile, tag or account folder in the sidebar file the whole selection.
 - **Select** is a control that shows its current choice and opens its choices in a list floating below it. A **popover** is any such floating list or menu opened from a button; neither moves what is around it.
-- **Date navigator** is the month beside the calendar grid. It pages independently and selects the day the grid shows.
+- **Date navigator** is the month beside the calendar grid. It pages independently and selects the day the grid shows. **Today's appointments** is the list below it of today's appointments, the ones already over struck through.
+- An **appointment card** is an appointment drawn on the calendar: a pastel tint of its tag or calendar color with its title, its time and, when there is room, its meeting link and guests. Cards of appointments that are over fade.
+- The **now line** marks the current time across the day and week grid, with the time in a pill beside the hours.
 - **Meeting link** is the web address an appointment is joined at (Google Meet, Zoom, Teams, Jitsi, BigBlueButton, Discord and others). It comes from the provider's conference data or is recognised in the location or invitation notes, and shows as a join button.
 - **Place map** is the street map of the place an appointment's location names, found on OpenStreetMap. A location that names no place, such as a room or a meeting link, stays text.
 
+- A **copy** is one folder's entry for a message filed in several folders. IMAP and Exchange keep each copy with its own flags. Gmail labels are copies of one message that share its flags. Focus lists a message when any of its copies belongs there.
 - **Local index** is the saved summary of every message the client knows per folder. History downloads fill it, and an **imported folder** (its latest history scan complete) pages older mail from it.
-- **Universal search** is the shared search bar for contacts, mail, calendar appointments, reminders, folders and tags. A section limits results to one kind of item.
+- **Universal search** is the shared search field in the window header for contacts, mail, calendar appointments, reminders, folders and tags. A section limits results to one kind of item.
 - **Mail search** combines free text with account, address, subject, date, and message-state criteria.
 - **Filing rule** can apply tags to a newly indexed inbox conversation or file it in Reply later or Set aside when its conditions match.
 - **Designed letter** is an HTML message with a visual design of its own (a stylesheet, layout tables, remote images, backgrounds or sizing). The reader draws it as authored; other HTML mail reads like plain text in the app's theme.

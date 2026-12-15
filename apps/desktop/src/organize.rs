@@ -31,6 +31,13 @@ pub struct Organize {
     pub selected_target: Option<mail_core::Uuid>,
     pub target_limit: usize,
 }
+/// What a reload of the conversation book read from the store, in the order it was read.
+pub(crate) struct BookSnapshot {
+    pub indexed: std::collections::HashSet<mail_core::Uuid>,
+    pub book: mail_engine::threads::ThreadBook,
+    pub unread: u32,
+}
+
 impl State {
     /// Rows of the open pile view, newest first, after search filters and conversation grouping.
     pub fn pile_rows(&self) -> Vec<&Member> {
@@ -74,7 +81,7 @@ impl State {
         });
         rows
     }
-    /// All inboxes rows, newest first. Conversations filed in another pile are left out.
+    /// Inboxes rows, newest first. Conversations filed in another pile are left out.
     pub fn inbox_rows(&self) -> Vec<(&Account, &Summary, Option<i64>, MessageKey)> {
         self.inbox_messages(self.preferences.group_by_conversation)
             .collect()
@@ -136,6 +143,7 @@ impl State {
             return;
         };
         self.book_request = self.book_request.wrapping_add(1);
+        self.book_ready = false;
         if self.book_loading {
             return;
         }
@@ -143,27 +151,40 @@ impl State {
         let request = self.book_request;
         let scope = self.conversation_scope();
         std::thread::spawn(move || {
-            let result = Engine::open()
-                .and_then(|e| Ok((e.conversation_snapshot(&scope)?, e.unread_inbox_count()?)));
-            handle.update(move |s, _| {
-                s.book_loading = false;
-                if s.book_request == request {
-                    match result {
-                        Ok((book, unread)) => {
-                            s.set_unread_count(unread);
-                            s.book = book;
-                            s.reload_tags();
-                            if s.screen == Screen::Contacts {
-                                s.refresh_contact_threads();
-                            }
-                        }
-                        Err(err) => s.notice = err.to_string(),
-                    }
-                } else {
-                    s.reload_book();
-                }
+            let result = Engine::open().and_then(|e| {
+                Ok(BookSnapshot {
+                    indexed: e.indexed_accounts()?,
+                    book: e.conversation_snapshot(&scope)?,
+                    unread: e.unread_inbox_count()?,
+                })
             });
+            handle.update(move |s, _| s.book_arrived(request, result));
         });
+    }
+    /// A conversation snapshot finished. Only the latest request counts; an older one asks
+    /// again.
+    pub(crate) fn book_arrived(&mut self, request: u64, result: mail_core::Result<BookSnapshot>) {
+        self.book_loading = false;
+        if self.book_request != request {
+            self.reload_book();
+            return;
+        }
+        match result {
+            Ok(snapshot) => {
+                self.set_unread_count(snapshot.unread);
+                self.book = snapshot.book;
+                self.indexed_accounts = snapshot.indexed;
+                self.book_ready = true;
+                self.reload_tags();
+                if self.screen == Screen::Contacts {
+                    self.refresh_contact_threads();
+                }
+            }
+            Err(err) => {
+                self.book_ready = false;
+                self.notice = err.to_string();
+            }
+        }
     }
     pub fn thread_for(&self, key: &MessageKey) -> Option<&Conversation> {
         self.book.containing(key)
@@ -179,6 +200,7 @@ impl State {
         self.screen = Screen::Mail;
         self.unified = true;
         self.pile = pile;
+        self.inbox_view = crate::focus::InboxView::Inboxes;
         self.tags.mail = None;
         self.clear_reader();
         self.search = Default::default();

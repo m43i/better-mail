@@ -70,6 +70,15 @@ const SHIFT: Mods = Mods {
     logo: false,
 };
 
+/// Whether the row card labelled `subject` reports itself selected to assistive technology.
+fn reads_selected(rt: &Runtime<State>, subject: &str) -> bool {
+    rt.accessibility_tree()
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == rune::accesskit::Role::Button && n.label() == Some(subject))
+        .is_some_and(|(_, n)| n.is_selected() == Some(true))
+}
+
 #[test]
 fn modifier_clicks_choose_rows_and_show_the_bulk_toolbar() {
     let (s, a, b) = inbox();
@@ -84,9 +93,7 @@ fn modifier_clicks_choose_rows_and_show_the_bulk_toolbar() {
     assert!(rt.state.selected.is_none(), "choosing rows opens nothing");
     assert!(rt.find("bulk-actions").is_some());
     assert!(rt.find("selection-summary").is_some());
-    assert!(rt.find(&format!("select-message-{a}-0")).is_some());
-    // A check box toggles a row without modifier keys.
-    press(&mut rt, &format!("select-message-{b}-3"));
+    click_with(&mut rt, &format!("message-{b}-3"), PRIMARY);
     assert_eq!(rt.state.selected_rows().len(), 2);
     press(&mut rt, "clear-selection");
     assert!(!rt.state.selecting());
@@ -94,16 +101,43 @@ fn modifier_clicks_choose_rows_and_show_the_bulk_toolbar() {
 }
 
 #[test]
-fn picking_mode_lets_plain_clicks_choose_rows() {
-    let (s, a, _) = inbox();
+fn rows_are_full_cards_without_check_boxes_and_show_their_selection_on_the_card() {
+    let (s, a, b) = inbox();
     let mut rt = runtime(s, 1180.);
-    press(&mut rt, "select-messages");
-    assert!(rt.find("selection-header").is_some());
-    press(&mut rt, &format!("message-{a}-2"));
-    assert_eq!(rt.state.selected_rows(), vec![row_key(a, "2")]);
-    assert!(rt.state.selected.is_none());
-    press(&mut rt, "select-all");
+    assert!(rt.find("select-messages").is_none());
+    click_with(&mut rt, &format!("message-{b}-3"), Mods::default());
+    click_with(&mut rt, &format!("message-{a}-2"), SHIFT);
+    assert_eq!(rt.state.selected_rows().len(), 4, "Shift selects the range");
+    for (account, id) in [(a, "0"), (b, "3"), (a, "1"), (b, "4"), (a, "2")] {
+        assert!(rt.find(&format!("select-message-{account}-{id}")).is_none());
+    }
+    assert!(reads_selected(&rt, "Revised proofs for the winter issue"));
+    assert!(!reads_selected(&rt, "Field notes from the coast"));
+    // Each card spans the list; no gutter is kept for a marker.
+    let list = rt.presented("messages").expect("list").0;
+    let card = rt.presented(&format!("message-{a}-0")).expect("row").0;
+    assert!(
+        (card[2] - (list[2] - 16.)).abs() < 0.5,
+        "{card:?} in {list:?}"
+    );
+}
+
+#[test]
+fn ctrl_or_cmd_a_selects_every_listed_row_and_escape_clears_it() {
+    let (s, _, _) = inbox();
+    let mut rt = runtime(s, 1180.);
+    // Through the app's own shortcut handler, as the window delivers them.
+    let key = |rt: &mut Runtime<State>, key, mods| {
+        let event = rune::KeyEvent { key, mods };
+        rt.update(|s, tx| assert!(crate::shortcut(s, &event, tx)));
+        frames(rt, 10);
+    };
+    key(&mut rt, rune::Key::Command('a'), PRIMARY);
     assert_eq!(rt.state.selected_rows().len(), 5);
+    assert!(rt.find("bulk-actions").is_some());
+    key(&mut rt, rune::Key::Escape, Mods::default());
+    assert!(!rt.state.selecting());
+    assert!(rt.find("bulk-actions").is_none());
 }
 
 #[test]

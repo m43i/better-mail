@@ -1,4 +1,4 @@
-use super::{DateField, EventForm, Frequency, L, LocalAppointment, frequency_label};
+use super::{DateField, EventForm, Frequency, L, frequency_label};
 use crate::{state::State, ui::components::*};
 use rune::{Color, El, col, el, row};
 
@@ -131,8 +131,7 @@ pub(crate) fn view(s: &State, p: Palette, f: &EventForm) -> El {
     if s.calendar.detail.as_ref().is_some_and(|(source, e)| {
         source.is_none()
             && s.calendar
-                .local_records
-                .get(LocalAppointment::master_id(&e.id))
+                .local_record(&e.id)
                 .is_some_and(|r| r.recurrence.is_some())
     }) {
         card = card.child(label(L::EditSeries.get(), STRONG, p.ink));

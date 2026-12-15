@@ -3,6 +3,7 @@ mod collections;
 mod contacts;
 mod drafts;
 mod filing_rules;
+mod focus;
 mod forms;
 mod i18n;
 mod inbox;
@@ -59,6 +60,13 @@ fn main() {
         scenes: &[
             ("manual-setup", |s| s.login.manual_open = true),
             ("mailbox", scenes::mailbox),
+            ("focus", scenes::focus),
+            ("focus-empty", |s| {
+                scenes::mailbox(s);
+                s.inbox_view = focus::InboxView::Focus;
+                s.clear_reader();
+                s.book = Default::default();
+            }),
             ("mail-notification", notifications::scene),
             ("mailbox-letters", |s| {
                 scenes::mailbox(s);
@@ -69,8 +77,16 @@ fn main() {
                 s.more_mail_actions = true;
             }),
             ("html-mail", scenes::html_mail),
+            ("rounded-mail", scenes::rounded_mail),
             ("themed-mail", scenes::themed_mail),
             ("mailbox-syncing", scenes::syncing),
+            ("mailbox-check-failed", |s| {
+                scenes::mailbox(s);
+                let second = s.accounts[1].id;
+                if let Some(group) = s.sections.get_mut(&second) {
+                    group.warning = "The server did not answer. Check your connection.".into();
+                }
+            }),
             ("mailbox-catch-up", |s| {
                 scenes::mailbox(s);
                 s.history_status =
@@ -424,6 +440,9 @@ fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             _ if window.size == state::ComposeSize::Maximized => return false,
             _ => {}
         }
+    }
+    if s.context_key(event) {
+        return true;
     }
     if s.screen == Screen::Mail
         && s.message_menu.is_none()

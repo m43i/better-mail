@@ -1,4 +1,4 @@
-//! Reminders are shared by the context rail, universal search and the calendar agenda.
+//! Reminders are shared by the context tabs, universal search and the calendar agenda.
 mod editor;
 mod view;
 use crate::{
