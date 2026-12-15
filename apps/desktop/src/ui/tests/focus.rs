@@ -212,3 +212,52 @@ fn opening_a_message_from_elsewhere_lets_go_of_the_chosen_rows() {
     s.open_mail_at(open, mail);
     assert!(!s.selecting());
 }
+
+const SHIFT: rune::Mods = rune::Mods {
+    shift: true,
+    cmd: false,
+    ctrl: false,
+    alt: false,
+    logo: false,
+};
+
+/// A narrow window reading unread message 2, clicked open and marked read on opening: it stays
+/// listed only while it is open.
+fn reading_unread_in_a_narrow_window() -> (Runtime<State>, mail_core::Uuid) {
+    let mut s = focus();
+    let first = s.accounts[0].id;
+    let unread = message(first, "Inbox", "2");
+    // A plain click makes the row the anchor, then opens it.
+    s.click_row(&unread, rune::Mods::default());
+    show(&mut s, &unread);
+    s.change_at(unread, crate::state::Action::Read(true));
+    let rt = runtime(s, 650.);
+    assert!(rt.find("reader").is_some() && rt.find("messages").is_none());
+    (rt, first)
+}
+
+#[test]
+fn shift_down_in_a_narrow_window_chooses_the_row_after_a_message_read_on_opening() {
+    let (mut rt, first) = reading_unread_in_a_narrow_window();
+    shortcut(&mut rt, rune::Key::Down, SHIFT);
+    assert!(rt.find("reader").is_none());
+    assert_eq!(rt.state.selected_rows(), [message(first, "Archive", "7")]);
+    assert!(rt.find("selection-header").is_some());
+}
+
+#[test]
+fn shift_clicking_a_row_after_going_back_from_a_message_read_on_opening_chooses_that_row() {
+    let (mut rt, _) = reading_unread_in_a_narrow_window();
+    let second = rt.state.accounts[1].id;
+    press(&mut rt, "back-list");
+    assert!(rt.find("messages").is_some());
+    let target = message(second, "Archive", "8");
+    rt.physical_input(rune::PhysicalInput::Modifiers(SHIFT));
+    let row = format!("filed-message-{second}-7-Archive-8");
+    let (x, y) = rt.find(&row).expect("row 8");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
+    assert_eq!(rt.state.selected_rows(), [target]);
+}

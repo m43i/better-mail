@@ -353,6 +353,7 @@ fn a_conversations_letters_should_open_on_the_letter_being_read() {
             internet_id: Some(format!("<{n}@example.org>")),
             ..Default::default()
         },
+        other_copies: Vec::new(),
     };
     let mut members: Vec<_> = (0..14)
         .map(|n| {

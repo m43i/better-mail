@@ -76,6 +76,10 @@ impl MailEdits {
             .get(key)
             .map_or(Some(original), |m| m.visible.as_ref())
     }
+    /// Whether an edit to this message is still pending.
+    pub(crate) fn pending(&self, key: &MessageKey) -> bool {
+        self.messages.contains_key(key)
+    }
     pub(crate) fn removing(&self, key: &MessageKey) -> bool {
         self.messages.get(key).is_some_and(|p| p.visible.is_none())
     }
@@ -140,13 +144,7 @@ impl State {
             .into_iter()
             .flatten()
             .find_map(|p| p.messages.iter().find(|m| m.id == key.id))
-            .or_else(|| {
-                self.thread_for(key)?
-                    .members
-                    .iter()
-                    .find(|m| m.key == *key)
-                    .map(|m| &m.mail)
-            })
+            .or_else(|| self.book.copy(key).map(|(_, mail)| mail))
     }
 
     pub(crate) fn stage_message(&mut self, key: &MessageKey, action: &Action) -> u64 {

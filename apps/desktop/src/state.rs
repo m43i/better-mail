@@ -497,7 +497,26 @@ impl State {
         key: &mail_engine::threads::MessageKey,
         action: &Action,
     ) {
-        self.book.update_member(key, |row| action.update_row(row));
+        // Gmail applies flags and Trash to a message under every label, so the other labels'
+        // copies change with it; IMAP copies in other folders keep their own state.
+        let labels: Vec<_> = match action {
+            Action::Read(_) | Action::Star(_) | Action::Trash | Action::Permanent => self
+                .book
+                .copy(key)
+                .map(|(member, _)| {
+                    member
+                        .copies()
+                        .map(|(other, _)| other)
+                        .filter(|other| self.same_gmail_message(other, key))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        for copy in std::iter::once(key).chain(&labels) {
+            self.book.update_member(copy, |row| action.update_row(row));
+        }
         if let Some(group) = self
             .collection
             .accounts

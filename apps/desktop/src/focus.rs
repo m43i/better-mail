@@ -4,7 +4,7 @@
 //! Focus is a variant of the unified inbox view ([`InboxView`]): it refreshes the same inbox
 //! sections and reads its rows from the conversation book, whose mailbox snapshot includes the
 //! starred and unread inbox mail of pages that are not loaded.
-use crate::state::State;
+use crate::{selection::ListRow, state::State};
 use mail_core::{FolderRole, MailSearch, Summary, Uuid};
 use mail_engine::threads::{Conversation, Member, MessageKey, Pile};
 use std::{cell::RefCell, rc::Rc};
@@ -136,44 +136,53 @@ impl State {
         for t in self.book.conversations() {
             let title = self.shown_title(t);
             for m in &t.members {
-                let Some(mail) = self.edits.visible(&m.key, &m.mail) else {
+                let copies: Vec<_> = m
+                    .copies()
+                    .filter_map(|(key, mail)| Some((key, self.edited(m, key, mail)?)))
+                    .collect();
+                // A message is in Focus when any of its copies qualifies; an unread one counts.
+                let qualifying = copies
+                    .iter()
+                    .filter(|(key, mail)| self.belongs_in_focus(t, key, mail))
+                    .min_by_key(|(_, mail)| mail.read);
+                badge += usize::from(qualifying.is_some_and(|(_, mail)| !mail.read));
+                // The open copy stays listed until another opens, even once it no longer
+                // qualifies; otherwise the row shows the copy that made the message qualify.
+                let Some(&(key, mail)) = copies
+                    .iter()
+                    .find(|(key, _)| inputs.reading.as_ref() == Some(*key))
+                    .or(qualifying)
+                else {
                     continue;
                 };
-                let belongs = self.belongs_in_focus(t, &m.key, mail);
-                badge += usize::from(belongs && !mail.read);
-                // The open message stays listed until another opens, even once it no longer
-                // qualifies.
-                if !belongs && inputs.reading.as_ref() != Some(&m.key) {
-                    continue;
-                }
-                let Some((_, email, ..)) = inputs.accounts.iter().find(|a| a.0 == m.key.account)
+                let Some((_, email, ..)) = inputs.accounts.iter().find(|a| a.0 == key.account)
                 else {
                     continue;
                 };
                 if q.accepts_account(email) && q.matches_saved(mail, title, "") {
-                    listed.push((t.id, m, mail.read));
+                    listed.push((t.id, key, mail));
                 }
             }
         }
-        listed.sort_by(|(_, a, _), (_, b, _)| {
-            b.mail
+        listed.sort_by(|(_, a, a_mail), (_, b, b_mail)| {
+            b_mail
                 .timestamp_ms()
-                .cmp(&a.mail.timestamp_ms())
-                .then_with(|| a.key.account.cmp(&b.key.account))
-                .then_with(|| a.key.folder.cmp(&b.key.folder))
-                .then_with(|| a.key.id.cmp(&b.key.id))
+                .cmp(&a_mail.timestamp_ms())
+                .then_with(|| a.account.cmp(&b.account))
+                .then_with(|| a.folder.cmp(&b.folder))
+                .then_with(|| a.id.cmp(&b.id))
         });
         let mut seen = std::collections::HashSet::new();
         FocusList {
             rows: listed
                 .iter()
                 .filter(|(thread, ..)| !inputs.grouped || seen.insert(*thread))
-                .map(|(_, m, _)| m.key.clone())
+                .map(|(_, key, _)| (*key).clone())
                 .collect(),
             unread: listed
                 .iter()
-                .filter(|(.., read)| !read)
-                .map(|(_, m, _)| m.key.clone())
+                .filter(|(.., mail)| !mail.read)
+                .map(|(_, key, _)| (*key).clone())
                 .collect(),
             badge,
         }
@@ -181,13 +190,61 @@ impl State {
 
     /// The first `limit` rows of Focus, newest first: one per conversation (its newest Focus
     /// message) when the list groups conversations, otherwise one per message.
-    pub fn focus_rows(&self, limit: usize) -> Vec<&Member> {
+    pub(crate) fn focus_rows(&self, limit: usize) -> Vec<ListRow<'_>> {
         self.focus()
             .rows
             .iter()
             .take(limit)
-            .filter_map(|key| self.thread_for(key)?.members.iter().find(|m| m.key == *key))
+            .filter_map(|key| {
+                let mail = self.edited_copy(key)?;
+                Some(ListRow {
+                    key: key.clone(),
+                    mail,
+                    date: mail.timestamp_ms(),
+                    address: self
+                        .accounts
+                        .iter()
+                        .find(|a| a.id == key.account)
+                        .map(|a| a.email.as_str()),
+                })
+            })
             .collect()
+    }
+
+    /// A copy of a message as pending edits leave it. Gmail gives a message one ID and one
+    /// set of flags whatever labels it carries, so an edit made through one label stands for
+    /// every label of that message.
+    fn edited<'a>(
+        &'a self,
+        member: &'a Member,
+        key: &MessageKey,
+        mail: &'a Summary,
+    ) -> Option<&'a Summary> {
+        if !self.edits.pending(key)
+            && let Some((label, label_mail)) = member
+                .copies()
+                .find(|(other, _)| self.same_gmail_message(other, key) && self.edits.pending(other))
+        {
+            return self.edits.visible(label, label_mail);
+        }
+        self.edits.visible(key, mail)
+    }
+
+    /// The copy of a message filed under `key`, as pending edits leave it.
+    pub(crate) fn edited_copy(&self, key: &MessageKey) -> Option<&Summary> {
+        let (member, mail) = self.book.copy(key)?;
+        self.edited(member, key, mail)
+    }
+
+    /// Whether two indexed copies are one Gmail message under two labels.
+    pub(crate) fn same_gmail_message(&self, a: &MessageKey, b: &MessageKey) -> bool {
+        a != b
+            && a.account == b.account
+            && a.id == b.id
+            && self
+                .accounts
+                .iter()
+                .any(|x| x.id == a.account && x.provider == mail_core::Provider::Gmail)
     }
 
     /// Unread Focus mail regardless of search filters, for the sidebar count.
@@ -212,9 +269,10 @@ impl State {
             return self.shown_pile(thread) == self.pile;
         }
         thread.members.iter().any(|m| {
-            self.edits
-                .visible(&m.key, &m.mail)
-                .is_some_and(|mail| self.belongs_in_focus(thread, &m.key, mail))
+            m.copies().any(|(key, mail)| {
+                self.edited(m, key, mail)
+                    .is_some_and(|mail| self.belongs_in_focus(thread, key, mail))
+            })
         })
     }
 }

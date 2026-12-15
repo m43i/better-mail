@@ -122,7 +122,7 @@ impl Engine {
                     folder: row.get(1).map_err(db)?,
                     id: mail.id.clone(),
                 };
-                found(rank, Member { key, mail }, title, detail);
+                found(rank, Member::new(key, mail), title, detail);
             }
         }
         Ok(())

@@ -77,12 +77,7 @@ impl State {
             if !self.focus().unread.contains(key) {
                 return None;
             }
-            let member = self
-                .thread_for(key)?
-                .members
-                .iter()
-                .find(|m| m.key == *key)?;
-            self.edits.visible(key, &member.mail).cloned()
+            self.edited_copy(key).cloned()
         } else {
             self.inbox_messages(false)
                 .find(|(.., k)| k == key)

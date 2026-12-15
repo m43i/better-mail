@@ -746,14 +746,14 @@ fn contact_card(s: &State, p: Palette, person: &Contact) -> El {
             .gap(2.)
             .child(label(L::RecentConversations.get(), CAPTION, p.muted).py(6.));
         for key in &s.contacts.recent {
+            let Some((_, mail)) = s.book.copy(key) else {
+                continue;
+            };
             let Some(thread) = s.thread_for(key) else {
                 continue;
             };
-            let Some(member) = thread.members.iter().find(|m| &m.key == key) else {
-                continue;
-            };
-            let mail = member.mail.clone();
-            let key = member.key.clone();
+            let mail = mail.clone();
+            let key = key.clone();
             let id = thread.id;
             let name = thread.title();
             let title = if name.is_empty() {

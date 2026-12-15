@@ -276,7 +276,7 @@ impl State {
             return self.member_rows(self.pile_rows());
         }
         if self.in_focus() {
-            return self.member_rows(self.focus_rows(self.timeline_limit));
+            return self.focus_rows(self.timeline_limit);
         }
         if self.unified {
             return self
@@ -378,9 +378,9 @@ impl State {
                 .clone()
                 .or_else(|| self.open_row())
                 .unwrap_or_else(|| key.clone());
-            self.select_range(&anchor, key, mods.primary());
-            self.selection.anchor = Some(anchor);
-            self.selection.lead = Some(key.clone());
+            let before = self.selectable_keys();
+            self.start_choosing();
+            self.select_range(&before, &anchor, key, mods.primary());
             return true;
         }
         if mods.primary() {
@@ -430,24 +430,38 @@ impl State {
             .filter(|key| !self.edits.is_arrival(key))
             .collect()
     }
-    fn select_range(&mut self, from: &MessageKey, to: &MessageKey, add: bool) {
-        self.start_choosing();
-        let keys: Vec<_> = self.selectable_keys();
+    /// Chooses the rows from `from` to `to` and makes them the anchor and lead. Choosing can
+    /// take rows out of the list (a narrow window closes the reader, and a message read on
+    /// opening leaves Focus with it), so an endpoint listed `before` falls back to the nearest
+    /// row still listed; an anchor listed nowhere makes the range the target alone.
+    fn select_range(
+        &mut self,
+        before: &[MessageKey],
+        from: &MessageKey,
+        to: &MessageKey,
+        add: bool,
+    ) {
+        let keys = self.selectable_keys();
+        let Some(to) = nearest_listed(to, before, &keys) else {
+            return;
+        };
+        let from = nearest_listed(from, before, &keys).unwrap_or_else(|| to.clone());
         let (Some(a), Some(b)) = (
-            keys.iter().position(|k| k == from),
-            keys.iter().position(|k| k == to),
+            keys.iter().position(|k| *k == from),
+            keys.iter().position(|k| *k == to),
         ) else {
             return;
         };
-        let range = &keys[a.min(b)..=a.max(b)];
         if !add {
             self.selection.keys.clear();
         }
-        for key in range {
+        for key in &keys[a.min(b)..=a.max(b)] {
             if !self.selection.contains(key) {
                 self.selection.keys.push(key.clone());
             }
         }
+        self.selection.anchor = Some(from);
+        self.selection.lead = Some(to);
         self.selection.menu = None;
     }
 
@@ -492,13 +506,15 @@ impl State {
         if !self.rows_selectable() {
             return;
         }
-        let keys: Vec<_> = self.selectable_keys();
-        let Some(start) = self
-            .selection
-            .lead
-            .clone()
-            .filter(|k| keys.contains(k))
-            .or_else(|| self.open_row())
+        // Resolve the rows against the list as choosing leaves it, which may drop the open one.
+        let before = self.selectable_keys();
+        let open = self.open_row();
+        self.start_choosing();
+        let keys = self.selectable_keys();
+        let Some(start) = [self.selection.lead.clone(), open]
+            .into_iter()
+            .flatten()
+            .find_map(|k| nearest_listed(&k, &before, &keys))
             .or_else(|| keys.first().cloned())
         else {
             return;
@@ -507,7 +523,7 @@ impl State {
             .selection
             .anchor
             .clone()
-            .filter(|k| keys.contains(k))
+            .and_then(|k| nearest_listed(&k, &before, &keys))
             .unwrap_or_else(|| start.clone());
         let Some(at) = keys.iter().position(|k| *k == start) else {
             return;
@@ -521,9 +537,7 @@ impl State {
             at.saturating_sub(1)
         };
         let lead = keys[next].clone();
-        self.select_range(&anchor, &lead, false);
-        self.selection.anchor = Some(anchor);
-        self.selection.lead = Some(lead);
+        self.select_range(&keys, &anchor, &lead, false);
     }
 
     /// Forgets chosen rows that are no longer listed.
@@ -1048,6 +1062,26 @@ impl State {
         }
         true
     }
+}
+
+/// `key` if it is listed `after` choosing started, otherwise the row after it in the list from
+/// `before` that is still listed, or failing that the row before it. `None` when `key` was
+/// listed at neither time.
+fn nearest_listed(
+    key: &MessageKey,
+    before: &[MessageKey],
+    after: &[MessageKey],
+) -> Option<MessageKey> {
+    if after.contains(key) {
+        return Some(key.clone());
+    }
+    let at = before.iter().position(|k| k == key)?;
+    let still = |k: &&MessageKey| after.contains(k);
+    before[at + 1..]
+        .iter()
+        .find(still)
+        .or_else(|| before[..at].iter().rev().find(still))
+        .cloned()
 }
 
 #[cfg(test)]

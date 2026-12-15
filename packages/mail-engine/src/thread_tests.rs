@@ -97,7 +97,7 @@ fn a_mailbox_snapshot_includes_the_focus_mail_of_unloaded_pages() {
     assert!(book.containing(&key("Archive", "4")).is_none());
 }
 /// Indexes one message filed in the inbox and under a label (the same Message-ID twice), in the
-/// given order, and returns the copy a mailbox snapshot keeps.
+/// given order, and returns the member a mailbox snapshot lists for it.
 fn kept_copy(inbox_first: bool, inbox: Summary, label: Summary) -> Member {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::open_at(dir.path()).unwrap();
@@ -122,8 +122,16 @@ fn kept_copy(inbox_first: bool, inbox: Summary, label: Summary) -> Member {
         .conversations()
         .flat_map(|t| t.members.clone())
         .collect();
-    assert_eq!(members.len(), 1, "one copy per Message-ID");
+    assert_eq!(members.len(), 1, "one member per Message-ID");
     members.into_iter().next().unwrap()
+}
+/// The copy of a member filed in `folder`, with its own flags.
+fn copy_in<'a>(member: &'a Member, folder: &str) -> &'a Summary {
+    member
+        .copies()
+        .find(|(key, _)| key.folder == folder)
+        .map(|(_, mail)| mail)
+        .unwrap_or_else(|| panic!("no copy in {folder}"))
 }
 #[test]
 fn a_message_under_another_label_keeps_its_unread_inbox_copy_in_either_order() {
@@ -134,12 +142,12 @@ fn a_message_under_another_label_keeps_its_unread_inbox_copy_in_either_order() {
             ..item("20", "labelled", None)
         };
         let kept = kept_copy(inbox_first, inbox, label);
-        assert_eq!(kept.key.folder, "INBOX", "inbox first: {inbox_first}");
-        assert!(!kept.mail.read, "inbox first: {inbox_first}");
+        assert!(!copy_in(&kept, "INBOX").read, "inbox first: {inbox_first}");
+        assert!(copy_in(&kept, "Work").read, "inbox first: {inbox_first}");
     }
 }
 #[test]
-fn a_starred_copy_wins_over_a_read_inbox_copy_in_either_order() {
+fn a_message_under_another_label_keeps_its_starred_copy_in_either_order() {
     for inbox_first in [true, false] {
         let inbox = Summary {
             read: true,
@@ -151,8 +159,11 @@ fn a_starred_copy_wins_over_a_read_inbox_copy_in_either_order() {
             ..item("20", "labelled", None)
         };
         let kept = kept_copy(inbox_first, inbox, label);
-        assert_eq!(kept.key.folder, "Work", "inbox first: {inbox_first}");
-        assert!(kept.mail.starred, "inbox first: {inbox_first}");
+        assert!(copy_in(&kept, "Work").starred, "inbox first: {inbox_first}");
+        assert!(
+            !copy_in(&kept, "INBOX").starred,
+            "inbox first: {inbox_first}"
+        );
     }
 }
 /// An account of `provider` whose cached folder list has an inbox and one other folder.
@@ -198,7 +209,8 @@ fn unstarring_a_gmail_message_under_one_label_unstars_it_under_every_label() {
         .flat_map(|t| t.members.clone())
         .collect();
     assert_eq!(members.len(), 1);
-    assert!(!members[0].mail.starred, "kept {}", members[0].key.folder);
+    assert!(members[0].copies().count() == 2);
+    assert!(members[0].copies().all(|(_, mail)| !mail.starred));
     let focus = e
         .conversation_snapshot(&ConversationScope::Mailbox(vec![]))
         .unwrap();
@@ -239,7 +251,7 @@ fn imap_copies_of_a_message_in_two_folders_keep_their_own_flags() {
     assert!(archive.read);
 }
 #[test]
-fn a_starred_message_in_archive_and_trash_keeps_its_archive_copy_in_either_order() {
+fn a_starred_message_in_archive_and_trash_keeps_both_copies_in_either_order() {
     for trash_last in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         let mut e = Engine::open_at(dir.path()).unwrap();
@@ -274,8 +286,67 @@ fn a_starred_message_in_archive_and_trash_keeps_its_archive_copy_in_either_order
             .flat_map(|t| t.members.clone())
             .collect();
         assert_eq!(members.len(), 1);
-        assert_eq!(members[0].key.folder, "Archive", "trash last: {trash_last}");
+        assert!(
+            copy_in(&members[0], "Archive").starred,
+            "trash last: {trash_last}"
+        );
+        assert!(
+            copy_in(&members[0], "Bin").starred,
+            "trash last: {trash_last}"
+        );
     }
+}
+#[test]
+fn trashing_a_starred_gmail_message_removes_it_under_every_label() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let account = two_folder_account(&e, Provider::Gmail, "All");
+    let starred = Summary {
+        read: true,
+        starred: true,
+        ..item("g1", "binned", None)
+    };
+    for folder in ["INBOX", "All"] {
+        e.index_messages(account, folder, std::slice::from_ref(&starred), false)
+            .unwrap();
+    }
+    e.remember_change(account, "INBOX", "g1", mail_core::Change::Trash)
+        .unwrap();
+    let focus = e
+        .conversation_snapshot(&ConversationScope::Mailbox(vec![]))
+        .unwrap();
+    assert_eq!(focus.conversations().count(), 0, "no starred copy is left");
+}
+#[test]
+fn trashing_an_imap_copy_leaves_the_copy_in_another_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::open_at(dir.path()).unwrap();
+    let endpoint = mail_core::Endpoint {
+        host: "imap.example.org".into(),
+        port: 993,
+        starttls: false,
+        bridge_certificate: None,
+    };
+    let imap = Provider::Imap {
+        incoming: endpoint.clone(),
+        outgoing: endpoint,
+        username: "copies".into(),
+        smtp_username: "copies".into(),
+    };
+    let account = two_folder_account(&e, imap, "Archive");
+    // The same UID in both folders, as can happen, and the same Message-ID.
+    e.index_messages(account, "INBOX", &[item("7", "copied", None)], false)
+        .unwrap();
+    e.index_messages(account, "Archive", &[item("7", "copied", None)], false)
+        .unwrap();
+    e.remember_change(account, "INBOX", "7", mail_core::Change::Trash)
+        .unwrap();
+    let archived = MessageKey {
+        account,
+        folder: "Archive".into(),
+        id: "7".into(),
+    };
+    assert!(e.indexed_summary(&archived).unwrap().is_some());
 }
 #[test]
 fn unrelated_mail_can_join_a_private_conversation_and_split_again_after_a_restart() {
