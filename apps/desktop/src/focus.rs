@@ -132,20 +132,13 @@ impl State {
     }
 
     fn project_focus(&self, inputs: &FocusInputs) -> FocusList {
-        let q = &inputs.search;
         let mut badge = 0;
         let mut listed = Vec::new();
         let mut unread = Vec::new();
         for t in self.book.conversations() {
             let title = self.shown_title(t);
-            let searched = |key: &MessageKey, mail: &Summary| {
-                inputs
-                    .accounts
-                    .iter()
-                    .find(|a| a.0 == key.account)
-                    .is_some_and(|(_, email, ..)| q.accepts_account(email))
-                    && q.matches_saved(mail, title, "")
-            };
+            let searched =
+                |key: &MessageKey, mail: &Summary| self.focus_search_accepts(title, key, mail);
             for m in &t.members {
                 // The copies that qualify for Focus, and the open copy, which stays listed
                 // until another opens even once it no longer qualifies.
@@ -213,7 +206,8 @@ impl State {
             .iter()
             .take(limit)
             .filter_map(|key| {
-                let mail = self.edited_copy(key)?;
+                let (_, mail) = self.book.copy(key)?;
+                let mail = self.edits.in_book(key, mail)?;
                 Some(ListRow {
                     key: key.clone(),
                     mail,
@@ -228,12 +222,6 @@ impl State {
             .collect()
     }
 
-    /// The copy of a message filed under `key`, as pending edits leave it in the book.
-    pub(crate) fn edited_copy(&self, key: &MessageKey) -> Option<&Summary> {
-        let (_, mail) = self.book.copy(key)?;
-        self.edits.in_book(key, mail)
-    }
-
     /// The other labels' copies of a Gmail message in the book: one message with one ID and
     /// one set of flags. Other providers' copies in other folders are separate messages.
     pub(crate) fn other_labels(&self, key: &MessageKey) -> Vec<MessageKey> {
@@ -246,6 +234,47 @@ impl State {
             .filter(|other| *other != key && other.id == key.id)
             .cloned()
             .collect()
+    }
+
+    /// Whether the search applied to Focus accepts a copy in a conversation titled `title`.
+    fn focus_search_accepts(&self, title: &str, key: &MessageKey, mail: &Summary) -> bool {
+        let search = &self.filters.applied;
+        self.accounts
+            .iter()
+            .find(|a| a.id == key.account)
+            .is_some_and(|a| search.accepts_account(&a.email))
+            && search.matches_saved(mail, title, "")
+    }
+
+    /// A copy Power through can step to in Focus, as pending edits leave it: in the book,
+    /// unread, qualifying for Focus and accepted by the applied search.
+    fn focus_unread_copy(&self, key: &MessageKey) -> Option<&Summary> {
+        let thread = self.book.containing(key)?;
+        let (_, mail) = self.book.copy(key)?;
+        let mail = self.edits.in_book(key, mail)?;
+        (!mail.read
+            && self.belongs_in_focus(thread, key, mail)
+            && self.focus_search_accepts(self.shown_title(thread), key, mail))
+        .then_some(mail)
+    }
+
+    /// A queued Focus message to step to, checked by the message rather than by the copy
+    /// Focus happened to queue: the queued copy while it can be stepped to, otherwise another
+    /// label of the same Gmail message that can (a newer label indexed meanwhile, or a new
+    /// snapshot without the queued one).
+    pub(crate) fn focus_unread_message(&self, key: &MessageKey) -> Option<(MessageKey, &Summary)> {
+        if let Some(mail) = self.focus_unread_copy(key) {
+            return Some((key.clone(), mail));
+        }
+        if !self.is_gmail(key.account) {
+            return None;
+        }
+        self.book
+            .conversations()
+            .flat_map(|t| &t.members)
+            .flat_map(|m| m.copies())
+            .filter(|(other, _)| other.account == key.account && other.id == key.id)
+            .find_map(|(other, _)| Some((other.clone(), self.focus_unread_copy(other)?)))
     }
 
     /// Whether an account's folders are Gmail labels on one message with one ID.
