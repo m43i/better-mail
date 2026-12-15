@@ -147,17 +147,12 @@ impl State {
         self.open_triage();
     }
 
+    /// A message left its folder (moved, archived or deleted): the session moves on when it
+    /// was the current one. Later entries stay queued and are checked when they come up, so a
+    /// Gmail message still unread under another label is not dropped.
     pub(crate) fn removed_from_triage(&mut self, key: &MessageKey) {
-        let Some(triage) = self.triage.as_mut() else {
-            return;
-        };
-        if triage.current() == Some(key) {
+        if self.triage.as_ref().and_then(Triage::current) == Some(key) {
             self.advance_triage();
-        } else if let Some(offset) = triage.queue[triage.position..]
-            .iter()
-            .position(|next| next == key)
-        {
-            triage.queue.remove(triage.position + offset);
         }
     }
 

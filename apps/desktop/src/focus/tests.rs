@@ -661,3 +661,41 @@ fn power_through_opens_another_gmail_label_when_the_queued_one_left_the_book() {
         "the queue now names the label it opens"
     );
 }
+
+#[test]
+fn archiving_a_queued_gmail_message_still_unread_under_another_label_keeps_it_in_the_session() {
+    for archive_first in [true, false] {
+        let (mut s, a, _) = focus();
+        s.change_at(key(a, "Inbox", "1"), Action::Read(true));
+        let (inbox, label) = (key(a, "Inbox", "g1"), key(a, "Starred", "g1"));
+        add_copies(
+            &mut s,
+            Pile::Inbox,
+            &[(inbox.clone(), false, true), (label.clone(), false, true)],
+        );
+        s.start_triage();
+        let first = key(a, "Inbox", "2");
+        assert_eq!(
+            s.triage.as_ref().map(|t| t.queue.clone()),
+            Some(vec![first.clone(), inbox.clone()]),
+            "the session queues the message under its inbox label"
+        );
+        open(&mut s, &first);
+        // The second queued message is archived from its context menu meanwhile.
+        let ticket = s.stage_message(&inbox, &Action::Archive);
+        if archive_first {
+            s.finish_message(ticket, &inbox, &Action::Archive, true);
+        }
+        s.triage(crate::triage::Step::Next);
+        if !archive_first {
+            s.finish_message(ticket, &inbox, &Action::Archive, true);
+        }
+        let triage = s.triage.as_ref().expect("the session goes on");
+        assert!(!triage.finished(), "archive first: {archive_first}");
+        assert_eq!(
+            triage.current(),
+            Some(&label),
+            "archive first: {archive_first}"
+        );
+    }
+}
