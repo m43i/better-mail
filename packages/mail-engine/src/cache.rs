@@ -511,10 +511,11 @@ impl Engine {
         message: &str,
         change: Change<'_>,
     ) -> Result<()> {
-        // Gmail folders are labels on one message with one ID: its flags, and a permanent
-        // deletion, reach every label. Other providers keep a separate copy per folder.
+        // Gmail folders are labels on one message with one ID: its flags, a move to Trash and
+        // a permanent deletion reach every label. Other providers keep a separate copy per
+        // folder.
         let labels = matches!(self.account(id)?.provider, mail_core::Provider::Gmail);
-        let all_labels = labels && matches!(change, Change::Permanent);
+        let all_labels = labels && matches!(change, Change::Permanent | Change::Trash);
         let account = id.to_string();
         let tx = self.db.transaction().map_err(service("Offline cache"))?;
         let mut stmt = tx

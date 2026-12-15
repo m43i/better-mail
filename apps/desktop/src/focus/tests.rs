@@ -341,3 +341,136 @@ fn a_message_still_opening_when_rows_are_chosen_is_neither_shown_nor_marked_read
     assert!(s.selected.is_none(), "the letter is not shown");
     assert_eq!(s.focus_unread(), 2, "nothing was marked read");
 }
+
+/// Adds a one-message conversation whose message is indexed once per copy, the first leading.
+fn add_copies(s: &mut State, pile: Pile, copies: &[(MessageKey, bool, bool)]) {
+    use mail_engine::threads::{Conversation, Member};
+    let mut copies = copies.iter().map(|(key, read, starred)| {
+        let mail = mail_core::Summary {
+            id: key.id.clone(),
+            internet_id: Some("<copied@example.org>".into()),
+            from: "Rowan Hale <rowan@example.org>".into(),
+            subject: "Copied around".into(),
+            date: "2026-12-02T10:00:00Z".into(),
+            read: *read,
+            starred: *starred,
+            ..Default::default()
+        };
+        (key.clone(), mail)
+    });
+    let (key, mail) = copies.next().expect("a copy");
+    let mut member = Member::new(key, mail);
+    member.other_copies = copies.collect();
+    s.book = s
+        .book
+        .conversations()
+        .cloned()
+        .chain([Conversation {
+            id: Uuid::from_u128(300),
+            name: String::new(),
+            pile,
+            members: vec![member],
+        }])
+        .collect();
+}
+
+fn listed_keys(s: &State) -> Vec<MessageKey> {
+    s.list_rows().into_iter().map(|r| r.key).collect()
+}
+
+#[test]
+fn a_starred_copy_keeps_a_reply_later_message_in_focus_beside_its_unread_inbox_copy() {
+    let (mut s, _, b) = focus();
+    // Unread and unstarred in the inbox, read and starred in Archive; filed in Reply later.
+    add_copies(
+        &mut s,
+        Pile::ReplyLater,
+        &[
+            (key(b, "Inbox", "9"), false, false),
+            (key(b, "Archive", "19"), true, true),
+        ],
+    );
+    assert!(listed_keys(&s).contains(&key(b, "Archive", "19")));
+}
+
+#[test]
+fn a_starred_message_in_archive_and_trash_shows_its_archive_copy_in_either_order() {
+    for trash_first in [true, false] {
+        let (mut s, _, b) = focus();
+        let mut copies = [
+            (key(b, "Trash", "t1"), true, true),
+            (key(b, "Archive", "a1"), true, true),
+        ];
+        if !trash_first {
+            copies.reverse();
+        }
+        add_copies(&mut s, Pile::Inbox, &copies);
+        let listed = listed_keys(&s);
+        assert!(
+            listed.contains(&key(b, "Archive", "a1")),
+            "trash first: {trash_first}"
+        );
+        assert!(
+            !listed.contains(&key(b, "Trash", "t1")),
+            "trash first: {trash_first}"
+        );
+    }
+}
+
+#[test]
+fn unstarring_a_gmail_message_under_one_label_takes_it_out_of_focus_at_once() {
+    let (mut s, a, _) = focus();
+    let labels = [key(a, "Archive", "g1"), key(a, "Starred", "g1")];
+    add_copies(
+        &mut s,
+        Pile::Inbox,
+        &[
+            (labels[0].clone(), true, true),
+            (labels[1].clone(), true, true),
+        ],
+    );
+    assert!(listed_keys(&s).iter().any(|k| k.id == "g1"));
+    s.change_at(labels[1].clone(), Action::Star(false));
+    assert!(
+        !listed_keys(&s).iter().any(|k| k.id == "g1"),
+        "while it is pending"
+    );
+}
+
+#[test]
+fn a_confirmed_gmail_change_reaches_every_label_in_the_open_book() {
+    for action in [Action::Star(false), Action::Trash] {
+        let (mut s, a, _) = focus();
+        let labels = [key(a, "Archive", "g1"), key(a, "Starred", "g1")];
+        add_copies(
+            &mut s,
+            Pile::Inbox,
+            &[
+                (labels[0].clone(), true, true),
+                (labels[1].clone(), true, true),
+            ],
+        );
+        s.apply_message_change(&labels[0], &action);
+        assert!(
+            !listed_keys(&s).iter().any(|k| k.id == "g1"),
+            "{action:?} through one label"
+        );
+    }
+}
+
+#[test]
+fn an_exchange_copy_in_another_folder_keeps_its_own_star() {
+    let (mut s, _, b) = focus();
+    // Exchange keeps a separate copy per folder, here under the same ID by coincidence.
+    let copies = [key(b, "Archive", "x1"), key(b, "Starred", "x1")];
+    add_copies(
+        &mut s,
+        Pile::Inbox,
+        &[
+            (copies[0].clone(), true, true),
+            (copies[1].clone(), true, true),
+        ],
+    );
+    s.apply_message_change(&copies[0], &Action::Star(false));
+    assert!(listed_keys(&s).contains(&copies[1]));
+}

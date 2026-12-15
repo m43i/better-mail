@@ -161,6 +161,7 @@ pub fn mailbox(s: &mut State) {
                 let mut members = vec![Member {
                     key: key.clone(),
                     mail: message.clone(),
+                    other_copies: Vec::new(),
                 }];
                 if message.id == "0" {
                     members.push(Member {
@@ -176,6 +177,7 @@ pub fn mailbox(s: &mut State) {
                             read: true,
                             ..Default::default()
                         },
+                        other_copies: Vec::new(),
                     });
                 }
                 Conversation {
@@ -633,6 +635,7 @@ pub fn screener(s: &mut State) {
                     id,
                 },
                 mail,
+                other_copies: Vec::new(),
             }],
         });
     }
@@ -711,7 +714,7 @@ pub fn focus(s: &mut State) {
                 id: Uuid::from_u128(100 + u128::from(id.as_bytes()[0])),
                 name: String::new(),
                 pile,
-                members: vec![Member { key, mail }],
+                members: vec![Member::new(key, mail)],
             }])
             .collect();
     }

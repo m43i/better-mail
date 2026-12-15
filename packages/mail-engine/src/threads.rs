@@ -1,6 +1,6 @@
 //! Private organization of indexed messages. None of these operations modifies a server message.
 use crate::Engine;
-use mail_core::{FolderRole, MailError, Result, Summary, Uuid, service};
+use mail_core::{MailError, Result, Summary, Uuid, service};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,10 +47,30 @@ pub struct MessageLink {
     pub key: MessageKey,
     pub internet_id: Option<String>,
 }
+/// One message of a conversation. A message filed in several folders of an account is
+/// indexed once per folder under one Message-ID: Gmail lists one message (one Gmail ID, one
+/// set of flags) under each of its labels, IMAP keeps a separate copy with its own flags in
+/// each folder. The member shows the newest indexed copy and carries the others, so views
+/// that care where a message is filed (Focus) can decide over every copy.
 #[derive(Clone)]
 pub struct Member {
     pub key: MessageKey,
     pub mail: Summary,
+    pub other_copies: Vec<(MessageKey, Summary)>,
+}
+impl Member {
+    pub fn new(key: MessageKey, mail: Summary) -> Self {
+        Self {
+            key,
+            mail,
+            other_copies: Vec::new(),
+        }
+    }
+    /// The member's own copy, then its other copies.
+    pub fn copies(&self) -> impl Iterator<Item = (&MessageKey, &Summary)> {
+        std::iter::once((&self.key, &self.mail))
+            .chain(self.other_copies.iter().map(|(key, mail)| (key, mail)))
+    }
 }
 #[derive(Clone)]
 pub struct Conversation {
@@ -109,22 +129,50 @@ impl ThreadBook {
         }
     }
 
-    /// Apply a confirmed message change to the in-memory snapshot; false removes the member.
+    /// Apply a confirmed change to one copy of a message in the in-memory snapshot; false
+    /// removes that copy, and a member whose own copy goes shows its next copy instead.
     pub fn update_member(&mut self, key: &MessageKey, mut keep: impl FnMut(&mut Summary) -> bool) {
         let Some(id) = self.lookup.get(key).copied() else {
             return;
         };
-        if let Some(t) = self.threads.get_mut(&id) {
-            self.revision = next_revision();
-            let count = t.members.len();
-            t.members.retain_mut(|m| m.key != *key || keep(&mut m.mail));
-            if count != t.members.len() {
-                self.lookup.remove(key);
+        let Some(t) = self.threads.get_mut(&id) else {
+            return;
+        };
+        self.revision = next_revision();
+        let mut removed = false;
+        t.members.retain_mut(|m| {
+            if m.key == *key {
+                if keep(&mut m.mail) {
+                    return true;
+                }
+                removed = true;
+                if m.other_copies.is_empty() {
+                    return false;
+                }
+                (m.key, m.mail) = m.other_copies.remove(0);
+                return true;
             }
-            if t.members.is_empty() {
-                self.threads.remove(&id);
-            }
+            let count = m.other_copies.len();
+            m.other_copies
+                .retain_mut(|(k, mail)| k != key || keep(mail));
+            removed |= count != m.other_copies.len();
+            true
+        });
+        if removed {
+            self.lookup.remove(key);
         }
+        if t.members.is_empty() {
+            self.threads.remove(&id);
+        }
+    }
+
+    /// The member holding a copy of a message, and that copy.
+    pub fn copy(&self, key: &MessageKey) -> Option<(&Member, &Summary)> {
+        self.containing(key)?.members.iter().find_map(|m| {
+            m.copies()
+                .find(|(k, _)| *k == key)
+                .map(|(_, mail)| (m, mail))
+        })
     }
 
     pub fn contains_thread(&self, id: &Uuid) -> bool {
@@ -139,7 +187,9 @@ impl FromIterator<Conversation> for ThreadBook {
         let mut book = Self::default();
         for conversation in conversations {
             for member in &conversation.members {
-                book.lookup.insert(member.key.clone(), conversation.id);
+                for (key, _) in member.copies() {
+                    book.lookup.insert(key.clone(), conversation.id);
+                }
             }
             book.threads.insert(conversation.id, conversation);
         }
@@ -340,10 +390,7 @@ impl Engine {
         if let Some(mail) = self.indexed_summary(&link.key)?
             && mid.is_none_or(|id| mail.internet_id.as_deref() == Some(id))
         {
-            return Ok(Some(Member {
-                key: link.key.clone(),
-                mail,
-            }));
+            return Ok(Some(Member::new(link.key.clone(), mail)));
         }
         let Some(mid) = mid else { return Ok(None) };
         let account = link.key.account;
@@ -369,7 +416,7 @@ impl Engine {
         found
             .map(|(key, data)| {
                 let mail = serde_json::from_slice(&data).map_err(service("Linked message"))?;
-                Ok(Member { key, mail })
+                Ok(Member::new(key, mail))
             })
             .transpose()
     }
@@ -399,21 +446,7 @@ impl Engine {
                 stmt.query([ids]).map_err(db)?
             }
         };
-        // One message filed in several folders (Gmail labels) is indexed once per folder with the
-        // same Message-ID. The snapshot keeps one copy: the one Focus would list (outside Trash
-        // and Spam, then unread in an inbox, then starred, then in an inbox), and among equals
-        // the newest indexed.
-        let roles = self.folder_roles()?;
-        let rank = |key: &MessageKey, mail: &Summary| {
-            let role = roles
-                .get(&key.account)
-                .and_then(|folders| folders.get(&key.folder))
-                .copied()
-                .unwrap_or_default();
-            let inbox = role == FolderRole::Inbox;
-            let discarded = matches!(role, FolderRole::Trash | FolderRole::Spam);
-            (!discarded, inbox && !mail.read, mail.starred, inbox)
-        };
+        // The newest indexed copy of a message (by Message-ID) leads; the others ride along.
         let mut copies = HashMap::new();
         while let Some(row) = rows.next().map_err(db)? {
             let uuid = |n| -> Result<Uuid> {
@@ -442,19 +475,16 @@ impl Engine {
                 })
                 .members;
             let Some(mid) = item.internet_id.clone() else {
-                members.push(Member { key, mail: item });
+                members.push(Member::new(key, item));
                 continue;
             };
             match copies.entry((key.account, id, mid)) {
                 std::collections::hash_map::Entry::Vacant(slot) => {
                     slot.insert(members.len());
-                    members.push(Member { key, mail: item });
+                    members.push(Member::new(key, item));
                 }
                 std::collections::hash_map::Entry::Occupied(slot) => {
-                    let kept = &mut members[*slot.get()];
-                    if rank(&key, &item) > rank(&kept.key, &kept.mail) {
-                        *kept = Member { key, mail: item };
-                    }
+                    members[*slot.get()].other_copies.push((key, item));
                 }
             }
         }
@@ -463,41 +493,6 @@ impl Engine {
                 .sort_by_cached_key(|m| std::cmp::Reverse(m.mail.timestamp_ms()));
         }
         Ok(book)
-    }
-    /// Each account's folders by ID with their roles, from the cached folder lists.
-    fn folder_roles(&self) -> Result<HashMap<Uuid, HashMap<String, FolderRole>>> {
-        let mut stmt = self
-            .db
-            .prepare(
-                "SELECT account,data FROM cache WHERE kind='folders' AND folder='' AND resource=''",
-            )
-            .map_err(db)?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-            })
-            .map_err(db)?;
-        let mut roles = HashMap::new();
-        for row in rows {
-            let (account, data) = row.map_err(db)?;
-            let (Ok(account), Ok(folders)) = (
-                Uuid::parse_str(&account),
-                serde_json::from_slice::<Vec<mail_core::Folder>>(&data),
-            ) else {
-                continue;
-            };
-            roles.insert(
-                account,
-                folders
-                    .into_iter()
-                    .map(|f| {
-                        let role = f.effective_role();
-                        (f.id, role)
-                    })
-                    .collect(),
-            );
-        }
-        Ok(roles)
     }
     pub fn edit_conversation(&mut self, thread: Uuid, edit: ThreadEdit) -> Result<()> {
         let tx = self

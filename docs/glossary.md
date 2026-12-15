@@ -22,6 +22,7 @@
 - **Meeting link** is the web address an appointment is joined at (Google Meet, Zoom, Teams, Jitsi, BigBlueButton, Discord and others). It comes from the provider's conference data or is recognised in the location or invitation notes, and shows as a join button.
 - **Place map** is the street map of the place an appointment's location names, found on OpenStreetMap. A location that names no place, such as a room or a meeting link, stays text.
 
+- A **copy** is one folder's entry for a message filed in several folders. IMAP and Exchange keep each copy with its own flags. Gmail labels are copies of one message that share its flags. Focus lists a message when any of its copies belongs there.
 - **Local index** is the saved summary of every message the client knows per folder. History downloads fill it, and an **imported folder** (its latest history scan complete) pages older mail from it.
 - **Universal search** is the shared search bar for contacts, mail, calendar appointments, reminders, folders and tags. A section limits results to one kind of item.
 - **Mail search** combines free text with account, address, subject, date, and message-state criteria.
