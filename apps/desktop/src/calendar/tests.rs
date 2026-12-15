@@ -855,3 +855,31 @@ fn a_context_shortcut_should_wait_while_an_appointment_is_being_edited() {
         assert!(rt.state.calendar.detail == detail, "Ctrl+{digit}");
     }
 }
+
+#[test]
+fn editing_an_on_device_appointment_while_the_period_reloads_should_keep_its_notes() {
+    let mut rt = runtime(1280., Period::Week);
+    let (_, event) = rt
+        .state
+        .calendar
+        .events
+        .iter()
+        .find(|(source, e)| source.is_none() && e.title == "Caption pass with Morgan")
+        .cloned()
+        .unwrap();
+    rt.state.calendar.local_records.insert(
+        event.id.clone(),
+        mail_engine::LocalAppointment {
+            event: event.clone(),
+            notes: "Important notes".into(),
+            recurrence: None,
+        },
+    );
+    open_event(&mut rt, "Caption pass with Morgan");
+    // The period's load returns first, without the records behind today's appointments.
+    rt.state.calendar.replace_local_records(Default::default());
+    frame(&mut rt);
+    click(&mut rt, "edit-event");
+    let form = rt.state.calendar.editor.as_ref().expect("the editor");
+    assert_eq!(form.notes.text, "Important notes");
+}

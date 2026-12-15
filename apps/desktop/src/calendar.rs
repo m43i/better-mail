@@ -116,6 +116,24 @@ impl Calendar {
         }
     }
 
+    /// Takes the period's on-device records, keeping those behind today's appointments and the
+    /// open details, which today's own load replaces, so an edit begun meanwhile keeps its notes.
+    fn replace_local_records(
+        &mut self,
+        mut records: std::collections::HashMap<String, mail_engine::LocalAppointment>,
+    ) {
+        let shown = self.today.iter().chain(&self.detail);
+        for (_, e) in shown.filter(|(source, _)| source.is_none()) {
+            let id = mail_engine::LocalAppointment::master_id(&e.id);
+            if let Some(record) = self.local_records.get(id) {
+                records
+                    .entry(id.to_owned())
+                    .or_insert_with(|| record.clone());
+            }
+        }
+        self.local_records = records;
+    }
+
     fn replace_today(&mut self, account: Option<Uuid>, rows: Vec<Appointment>) {
         self.refresh_detail(account, &rows);
         let today = today_range();
@@ -402,7 +420,7 @@ impl State {
                     match result {
                         Ok((agenda, warning, local)) => {
                             if let Some(records) = local {
-                                c.local_records = records;
+                                c.replace_local_records(records);
                             }
                             c.replace_agenda(account, agenda);
                             if let Some(w) = warning {
