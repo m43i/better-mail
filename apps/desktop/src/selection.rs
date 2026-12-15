@@ -345,8 +345,10 @@ impl State {
     }
 
     /// Chosen rows that are still listed, in list order.
+    /// Bulk actions take their rows from here, so while a narrow window shows the reader or
+    /// the folders instead of the list, a selection out of view changes nothing.
     pub fn selected_rows(&self) -> Vec<MessageKey> {
-        if self.selection.is_empty() {
+        if self.selection.is_empty() || !self.message_list_visible(self.notifications.compact) {
             return Vec::new();
         }
         self.list_rows()
@@ -396,8 +398,7 @@ impl State {
     /// extends what is already shown.
     pub fn toggle_row(&mut self, key: &MessageKey) {
         self.selection.revision = self.selection.revision.wrapping_add(1);
-        // The selection summary replaces the reader, so Power through ends.
-        self.stop_triage();
+        self.start_choosing();
         if self.selection.is_empty()
             && let Some(open) = self.open_row().filter(|open| open != key)
         {
@@ -409,6 +410,19 @@ impl State {
         self.selection.menu = None;
     }
 
+    /// Chosen rows take the reader's place (the summary, or the list in a narrow window), so
+    /// Power through ends and a message still opening is dropped: it can neither appear nor be
+    /// marked read out of view. A narrow window shows the list with its selection.
+    fn start_choosing(&mut self) {
+        self.stop_triage();
+        if self.reader.pending.is_some() || self.notifications.compact {
+            self.clear_reader();
+        }
+        if self.notifications.compact {
+            self.show_folders = false;
+        }
+    }
+
     fn selectable_keys(&self) -> Vec<MessageKey> {
         self.list_rows()
             .into_iter()
@@ -417,7 +431,7 @@ impl State {
             .collect()
     }
     fn select_range(&mut self, from: &MessageKey, to: &MessageKey, add: bool) {
-        self.stop_triage();
+        self.start_choosing();
         let keys: Vec<_> = self.selectable_keys();
         let (Some(a), Some(b)) = (
             keys.iter().position(|k| k == from),
@@ -461,7 +475,7 @@ impl State {
         if !self.rows_selectable() {
             return;
         }
-        self.stop_triage();
+        self.start_choosing();
         self.selection.keys = self.selectable_keys();
         self.selection.anchor = self.selection.keys.first().cloned();
         self.selection.lead = self.selection.keys.last().cloned();
