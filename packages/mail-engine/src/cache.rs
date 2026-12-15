@@ -561,6 +561,14 @@ impl Engine {
             )
             .map_err(service("Offline cache"))?;
         }
+        let every_label = match change {
+            Change::Read(_) | Change::Star(_) => labels,
+            _ => all_labels,
+        };
+        let mut args: Vec<&dyn rusqlite::ToSql> = vec![&account, &message];
+        if !every_label {
+            args.push(&folder);
+        }
         match change {
             Change::Read(v) | Change::Star(v) => {
                 let field = if matches!(change, Change::Read(_)) {
@@ -568,28 +576,76 @@ impl Engine {
                 } else {
                     "$.starred"
                 };
-                tx.execute(
-                    "UPDATE thread_messages SET data=CAST(json_set(CAST(data AS TEXT),?1,json(?2)) AS BLOB)
-                     WHERE account=?3 AND (folder=?4 OR ?6) AND remote=?5",
-                    params![field, if v { "true" } else { "false" }, account, folder, message, labels],
-                )
-                .map_err(service("Conversation message"))?;
+                let value = if v { "true" } else { "false" };
+                let mut update: Vec<&dyn rusqlite::ToSql> = vec![&field, &value];
+                update.extend(args);
+                tx.execute(&copies_statement(true, every_label), update.as_slice())
+                    .map_err(service("Conversation message"))?;
             }
             _ => {
-                tx.execute(
-                    "DELETE FROM thread_messages WHERE account=? AND (folder=? OR ?4) AND remote=?3",
-                    params![account, folder, message,all_labels],
-                )
-                .map_err(service("Conversation message"))?;
+                tx.execute(&copies_statement(false, every_label), args.as_slice())
+                    .map_err(service("Conversation message"))?;
             }
         }
         tx.commit().map_err(service("Offline cache"))
     }
 }
 
+/// The statement writing a change to indexed copies of a message: a flag update (taking the
+/// JSON field and value first) or a removal, then the account and message ID, and the folder
+/// unless the change reaches `every_label` of a Gmail message. Each form stays on an index:
+/// the primary key, or `thread_messages_by_remote`.
+fn copies_statement(update: bool, every_label: bool) -> String {
+    let change = if update {
+        "UPDATE thread_messages SET data=CAST(json_set(CAST(data AS TEXT),?,json(?)) AS BLOB)"
+    } else {
+        "DELETE FROM thread_messages"
+    };
+    let folder = if every_label { "" } else { " AND folder=?" };
+    format!("{change} WHERE account=? AND remote=?{folder}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// How SQLite would run a statement, one line per step.
+    fn query_plan(engine: &Engine, sql: &str) -> Vec<String> {
+        let mut stmt = engine
+            .db
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let mut rows = stmt.raw_query();
+        let mut plan = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            plan.push(row.get::<_, String>(3).unwrap());
+        }
+        plan
+    }
+    #[test]
+    fn a_flag_or_removal_reaches_indexed_copies_through_an_index_never_a_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open_at(dir.path()).unwrap();
+        for update in [true, false] {
+            for every_label in [true, false] {
+                let plan = query_plan(&engine, &copies_statement(update, every_label));
+                let index = if every_label {
+                    "INDEX thread_messages_by_remote (account=? AND remote=?)"
+                } else {
+                    "INDEX sqlite_autoindex_thread_messages_1 (account=? AND folder=? AND remote=?)"
+                };
+                assert!(
+                    plan.iter()
+                        .any(|step| step.starts_with("SEARCH thread_messages")
+                            && step.contains(index)),
+                    "update {update}, every label {every_label}: {plan:?}"
+                );
+                assert!(
+                    !plan.iter().any(|step| step.starts_with("SCAN")),
+                    "{plan:?}"
+                );
+            }
+        }
+    }
     #[test]
     fn a_created_folder_should_join_only_its_accounts_saved_listing_once() {
         let dir = tempfile::tempdir().unwrap();

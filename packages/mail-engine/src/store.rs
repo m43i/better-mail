@@ -109,9 +109,10 @@ impl Engine {
                     .map_err(service("Account store"))?;
             }
             if current < 9 {
-                // Focus lists starred mail from every folder; the index keeps that lookup small.
-                tx.execute_batch(crate::threads::STARRED_INDEX)
-                    .map_err(service("Starred mail index"))?;
+                // Focus lists starred mail from every folder, and Gmail changes reach every
+                // label's copy; the indexes keep both lookups small.
+                tx.execute_batch(crate::threads::FOCUS_INDEXES)
+                    .map_err(service("Focus indexes"))?;
                 tx.pragma_update(None, "user_version", 9)
                     .map_err(service("Account store"))?;
             }

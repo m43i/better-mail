@@ -497,22 +497,10 @@ impl State {
         key: &mail_engine::threads::MessageKey,
         action: &Action,
     ) {
-        // Gmail applies flags and Trash to a message under every label, so the other labels'
-        // copies change with it; IMAP copies in other folders keep their own state.
-        let labels: Vec<_> = match action {
-            Action::Read(_) | Action::Star(_) | Action::Trash | Action::Permanent => self
-                .book
-                .copy(key)
-                .map(|(member, _)| {
-                    member
-                        .copies()
-                        .map(|(other, _)| other)
-                        .filter(|other| self.same_gmail_message(other, key))
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default(),
-            _ => Vec::new(),
+        let labels = if action.reaches_every_label() {
+            self.other_labels(key)
+        } else {
+            Vec::new()
         };
         for copy in std::iter::once(key).chain(&labels) {
             self.book.update_member(copy, |row| action.update_row(row));
@@ -897,6 +885,15 @@ impl Action {
             Self::Archive => Change::Archive,
             Self::Permanent => Change::Permanent,
         }
+    }
+    /// Whether the action reaches a Gmail message under every label: Gmail keeps one set of
+    /// flags and one Trash per message, while a move (Archive included) changes one label.
+    /// IMAP and Exchange copies in other folders keep their own state either way.
+    pub(crate) fn reaches_every_label(&self) -> bool {
+        matches!(
+            self,
+            Self::Read(_) | Self::Star(_) | Self::Trash | Self::Permanent
+        )
     }
     pub(crate) fn update_row(&self, row: &mut Summary) -> bool {
         match self {
