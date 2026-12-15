@@ -1648,19 +1648,28 @@ fn draw_rounded_borders(
     let (x, y, w, h) = (pos.x, pos.y, pos.width, pos.height);
     let outer = fit_radii(&borders.radius, w, h);
 
-    let mut ring = PathBuilder::new();
-    push_rounded_rect(&mut ring, x, y, w, h, &outer);
-    push_rounded_rect(
-        &mut ring,
-        x + left,
-        y + top,
-        w - left - right,
-        h - top - bottom,
-        &inset_radii(&outer, widths),
-    );
-    let Some(ring) = ring.finish() else {
+    let Some(outer_path) = build_rounded_rect_path(x, y, w, h, &outer) else {
         return;
     };
+    // The padding edge. Its radii are fitted to the padding box, so in a short or narrow box
+    // its corners are tighter than the outer ones and may reach past the outer edge.
+    let (iw, ih) = ((w - left - right).max(0.0), (h - top - bottom).max(0.0));
+    let inner_radii = fit_radii(&inset_radii(&outer, widths), iw, ih);
+    // Every border paint keeps to the ring: inside the outer edge and not inside the padding
+    // edge (and inside the current clip).
+    let Some(mut ring) = tiny_skia::Mask::new(pixmap.width(), pixmap.height()) else {
+        return;
+    };
+    ring.fill_path(&outer_path, FillRule::Winding, true, transform);
+    if let Some(inner_path) = build_rounded_rect_path(x + left, y + top, iw, ih, &inner_radii) {
+        if let Some(mut inner) = tiny_skia::Mask::new(pixmap.width(), pixmap.height()) {
+            inner.fill_path(&inner_path, FillRule::Winding, true, transform);
+            subtract_mask(&mut ring, &inner);
+        }
+    }
+    if let Some(clip) = clip {
+        intersect_masks(&mut ring, clip);
+    }
     // The line midway through each side, for dashed and dotted strokes, and the distance along
     // it to the middle of each side's straight part, where that side centres its pattern.
     let half = widths.map(|width| width / 2.0);
@@ -1697,11 +1706,15 @@ fn draw_rounded_borders(
                 vec![on, off],
                 (on / 2.0 - centres[index]).rem_euclid(on + off),
             );
+            // The ring mask already carries the anti-aliased edges, so solid fills and dashes
+            // reach past the band and let the mask cut them; anti-aliasing both would fade the
+            // edges. Dots keep their size to stay round.
             match (dash, &midline) {
                 (Some(dash), Some(midline)) => {
+                    let dotted = border.style == BorderStyle::Dotted;
                     let stroke = Stroke {
-                        width: border.width,
-                        line_cap: if border.style == BorderStyle::Dotted {
+                        width: border.width + if dotted { 0.0 } else { 2.0 },
+                        line_cap: if dotted {
                             tiny_skia::LineCap::Round
                         } else {
                             tiny_skia::LineCap::Butt
@@ -1711,34 +1724,25 @@ fn draw_rounded_borders(
                     };
                     pixmap.stroke_path(midline, &paint, &stroke, transform, mask);
                 }
-                _ => pixmap.fill_path(&ring, &paint, FillRule::EvenOdd, transform, mask),
+                _ => {
+                    if let Some(rect) = Rect::from_xywh(x - 1.0, y - 1.0, w + 2.0, h + 2.0) {
+                        pixmap.fill_rect(rect, &paint, transform, mask);
+                    }
+                }
             }
         };
 
     // Four identical visible sides paint the whole ring, or stroke the whole midline, at once.
     if visible(sides[0]) && sides.iter().all(|border| **border == *sides[0]) {
-        paint_side(pixmap, 0, clip);
+        paint_side(pixmap, 0, Some(&ring));
         return;
     }
     // Otherwise each visible side paints its own part of the ring: the quad between its outer
     // corners and, at each end, where the line from the outer corner through the padding-edge
     // corner meets the chord of that corner's inner curve (as browsers split border sides).
     // Neighbours share that line exactly, and a side's whole band lies inside its quad. A
-    // dashed or dotted side is stroked at its own width and kept inside the ring, so its
-    // stroke stops where a missing or thinner neighbour begins.
-    let ring_mask = sides
-        .iter()
-        .any(|border| {
-            visible(border) && matches!(border.style, BorderStyle::Dashed | BorderStyle::Dotted)
-        })
-        .then(|| {
-            let mut mask = tiny_skia::Mask::new(pixmap.width(), pixmap.height())?;
-            mask.fill_path(&ring, FillRule::EvenOdd, true, transform);
-            Some(mask)
-        })
-        .flatten();
-    let (iw, ih) = ((w - left - right).max(0.0), (h - top - bottom).max(0.0));
-    let inner_radii = fit_radii(&inset_radii(&outer, widths), iw, ih);
+    // dashed or dotted side is stroked at its own width, so its stroke stops at the ring
+    // where a missing or thinner neighbour begins.
     // Per corner (top left, top right, bottom right, bottom left): outer point, padding-edge
     // point, the inner curve's radii and the direction into the box.
     let corners = [
@@ -1807,16 +1811,15 @@ fn draw_rounded_borders(
             continue;
         };
         mask.fill_path(&polygon, FillRule::Winding, true, transform);
-        if let Some(clip) = clip {
-            intersect_masks(&mut mask, clip);
-        }
-        if let Some(ring_mask) = ring_mask
-            .as_ref()
-            .filter(|_| matches!(border.style, BorderStyle::Dashed | BorderStyle::Dotted))
-        {
-            intersect_masks(&mut mask, ring_mask);
-        }
+        intersect_masks(&mut mask, &ring);
         paint_side(pixmap, index, Some(&mask));
+    }
+}
+
+/// Remove `src` from `dst`: each pixel keeps its coverage outside `src`.
+fn subtract_mask(dst: &mut tiny_skia::Mask, src: &tiny_skia::Mask) {
+    for (d, s) in dst.data_mut().iter_mut().zip(src.data()) {
+        *d = ((u16::from(*d) * u16::from(255 - *s) + 127) / 255) as u8;
     }
 }
 
