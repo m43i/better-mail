@@ -9,7 +9,7 @@
 [![CI](https://github.com/m43i/better-mail/actions/workflows/ci.yml/badge.svg)](https://github.com/m43i/better-mail/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/m43i/better-mail?include_prereleases)](https://github.com/m43i/better-mail/releases/latest)
 
-![Better Mail: all inboxes, a conversation and the reader](docs/desktop.png)
+![Better Mail: Focus, the mail that needs you, and the reader](docs/desktop.png)
 
 </div>
 
