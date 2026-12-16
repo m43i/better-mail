@@ -13,12 +13,15 @@ class css_parser
 	css_token_vector m_tokens;
 	int m_index = 0;
 
-	css_token next_token();
-	css_token peek_token();
+	// Better Mail: tokens hold whole blocks, so looking at one does not copy it, and a component
+	// value, which is consumed once, is moved out.
+	const css_token& next_token();
+	const css_token& peek_token() const;
+	css_token take_token();
 
 public:
 	css_parser() {}
-	css_parser(const css_token_vector& tokens) : m_tokens(tokens) {}
+	css_parser(css_token_vector tokens) : m_tokens(std::move(tokens)) {}
 
 	static raw_rule::vector parse_stylesheet(const string& input,           bool top_level);
 	static raw_rule::vector parse_stylesheet(const css_token_vector& input, bool top_level);
@@ -27,7 +30,7 @@ public:
 	raw_rule::ptr			consume_at_rule();
 	css_token				consume_simple_block(char opening_bracket);
 	css_token				consume_component_value();
-	css_token				consume_function(const string& name);
+	css_token				consume_function(string name);
 
 	raw_declaration			consume_declaration();
 	void					consume_style_block_contents(/*out*/ raw_declaration::vector& decls, /*out*/ raw_rule::vector& rules);

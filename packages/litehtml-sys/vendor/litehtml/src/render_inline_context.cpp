@@ -1,409 +1,286 @@
 #include "render_inline_context.h"
 #include "document.h"
-#include "iterators.h"
 #include "types.h"
 
-litehtml::pixel_t litehtml::render_item_inline_context::_render_content(pixel_t /*x*/, pixel_t /*y*/, bool /*second_pass*/, const containing_block_context &self_size, formatting_context* fmt_ctx)
+using namespace litehtml;
+
+// Better Mail: the whole line layout is rewritten, see line_box.h.
+
+void render_item_inline_context::collect_pieces(render_item& parent, std::vector<inline_piece>& pieces)
 {
-    m_line_boxes.clear();
-	m_max_line_width = 0;
-
-    white_space ws = src_el()->css().get_white_space();
-    bool skip_spaces = false;
-    if (ws == white_space_normal ||
-        ws == white_space_nowrap ||
-        ws == white_space_pre_line)
-    {
-        skip_spaces = true;
-    }
-
-    bool was_space = false;
-
-    go_inside_inline go_inside_inlines_selector;
-    inline_selector select_inlines;
-    elements_iterator inlines_iter(true, &go_inside_inlines_selector, &select_inlines);
-
-    inlines_iter.process(shared_from_this(), [&](const std::shared_ptr<render_item>& el, iterator_item_type item_type)
-        {
-			switch (item_type)
-			{
-				case iterator_item_type_child:
-					{
-						// skip spaces to make rendering a bit faster
-						if (skip_spaces)
-						{
-							if (el->src_el()->is_white_space())
-							{
-								if (was_space)
-								{
-									el->skip(true);
-									return;
-								} else
-								{
-									was_space = true;
-								}
-							} else
-							{
-								// skip all spaces after line break
-								was_space = el->src_el()->is_break();
-							}
-						}
-						// place element into rendering flow
-						place_inline(std::make_unique<line_box_item>(el), self_size, fmt_ctx);
-					}
-					break;
-
-				case iterator_item_type_start_parent:
-					{
-						el->clear_inline_boxes();
-						place_inline(std::make_unique<lbi_start>(el), self_size, fmt_ctx);
-					}
-					break;
-
-				case iterator_item_type_end_parent:
-				{
-					place_inline(std::make_unique<lbi_end>(el), self_size, fmt_ctx);
-				}
-					break;
-			}
-        });
-
-    finish_last_box(true, self_size);
-
-    if (!m_line_boxes.empty())
-    {
-        if (collapse_top_margin())
-        {
-            pixel_t old_top = m_margins.top;
-            m_margins.top = std::max(m_line_boxes.front()->top_margin(), m_margins.top);
-            if (m_margins.top != old_top)
-            {
-                fmt_ctx->update_floats(m_margins.top - old_top, shared_from_this());
-            }
-        }
-        if (collapse_bottom_margin())
-        {
-            m_margins.bottom = std::max(m_line_boxes.back()->bottom_margin(), m_margins.bottom);
-            m_pos.height = m_line_boxes.back()->bottom() - m_line_boxes.back()->bottom_margin();
-        }
-        else
-        {
-            m_pos.height = m_line_boxes.back()->bottom();
-        }
-    }
-
-    return m_max_line_width;
-}
-
-void litehtml::render_item_inline_context::fix_line_width(element_float flt,
-														  const containing_block_context &self_size,
-														  formatting_context* fmt_ctx)
-{
-    if(!m_line_boxes.empty())
-    {
-		auto el_front = m_line_boxes.back()->get_first_text_part();
-
-        std::vector<std::shared_ptr<render_item>> els;
-        bool was_cleared = false;
-        if(el_front && el_front->src_el()->css().get_clear() != clear_none)
-        {
-            if(el_front->src_el()->css().get_clear() == clear_both)
-            {
-                was_cleared = true;
-            } else
-            {
-                if(	(flt == float_left	&& el_front->src_el()->css().get_clear() == clear_left) ||
-                       (flt == float_right	&& el_front->src_el()->css().get_clear() == clear_right) )
-                {
-                    was_cleared = true;
-                }
-            }
-        }
-
-        if(!was_cleared)
-        {
-			std::list<std::unique_ptr<line_box_item> > items = std::move(m_line_boxes.back()->items());
-            m_line_boxes.pop_back();
-
-            for(auto& item : items)
-            {
-                place_inline(std::move(item), self_size, fmt_ctx);
-            }
-        } else
-        {
-            pixel_t line_top = 0;
-            line_top = m_line_boxes.back()->top();
-
-            pixel_t line_left	= 0;
-            pixel_t line_right	= self_size.render_width;
-            fmt_ctx->get_line_left_right(line_top, self_size.render_width, line_left, line_right);
-
-            if(m_line_boxes.size() == 1)
-            {
-                if (src_el()->css().get_list_style_type() != list_style_type_none && src_el()->css().get_list_style_position() == list_style_position_inside)
-                {
-                    pixel_t sz_font = src_el()->css().get_font_size();
-                    line_left += sz_font;
-                }
-
-                if (src_el()->css().get_text_indent().val() != 0)
-                {
-                    line_left += src_el()->css().get_text_indent().calc_percent(self_size.width);
-                }
-
-            }
-
-            auto items = m_line_boxes.back()->new_width(line_left, line_right);
-            for(auto& item : items)
-            {
-                place_inline(std::move(item), self_size, fmt_ctx);
-            }
-        }
-    }
-}
-
-std::list<std::unique_ptr<litehtml::line_box_item> > litehtml::render_item_inline_context::finish_last_box(bool end_of_render, const containing_block_context &self_size)
-{
-	std::list<std::unique_ptr<line_box_item> > ret;
-
-    if(!m_line_boxes.empty())
-    {
-		ret = m_line_boxes.back()->finish(end_of_render, self_size);
-
-        if(m_line_boxes.back()->is_empty() && end_of_render)
-        {
-			// remove the last empty line
-            m_line_boxes.pop_back();
-        } else
+	// A list, so new parts of a word can join it on the way.
+	for(const auto& child : parent.children())
+	{
+		const auto& css = child->css();
+		if(css.get_display() == display_none) continue;
+		if(css.get_float() != float_none)
 		{
-			m_max_line_width = std::max(m_max_line_width, m_line_boxes.back()->min_width());
+			pieces.emplace_back(child, inline_piece::floating);
+			continue;
 		}
-    }
-    return ret;
-}
-
-litehtml::pixel_t litehtml::render_item_inline_context::new_box(const std::unique_ptr<line_box_item>& el, line_context& line_ctx, const containing_block_context &self_size, formatting_context* fmt_ctx)
-{
-	auto items = finish_last_box(false, self_size);
-	pixel_t line_top = 0;
-	if(!m_line_boxes.empty())
-	{
-		line_top = m_line_boxes.back()->bottom();
-	}
-    line_ctx.top = fmt_ctx->get_cleared_top(el->get_el(), line_top);
-
-    line_ctx.left = 0;
-    line_ctx.right = self_size.render_width;
-    line_ctx.fix_top();
-	fmt_ctx->get_line_left_right(line_ctx.top, self_size.render_width, line_ctx.left, line_ctx.right);
-
-    if(el->get_el()->src_el()->is_inline() || el->get_el()->src_el()->is_block_formatting_context())
-    {
-        if (el->get_el()->width() > line_ctx.right - line_ctx.left)
-        {
-            line_ctx.top = fmt_ctx->find_next_line_top(line_ctx.top, el->get_el()->width(), self_size.render_width);
-            line_ctx.left = 0;
-            line_ctx.right = self_size.render_width;
-            line_ctx.fix_top();
-			fmt_ctx->get_line_left_right(line_ctx.top, self_size.render_width, line_ctx.left, line_ctx.right);
-        }
-    }
-
-    pixel_t first_line_margin = 0;
-    pixel_t text_indent = 0;
-    if(m_line_boxes.empty())
-    {
-        if(src_el()->css().get_list_style_type() != list_style_type_none && src_el()->css().get_list_style_position() == list_style_position_inside)
-        {
-            pixel_t sz_font = src_el()->css().get_font_size();
-            first_line_margin = sz_font;
-        }
-        if(src_el()->css().get_text_indent().val() != 0)
-        {
-            text_indent = src_el()->css().get_text_indent().calc_percent(self_size.width);
-        }
-    }
-
-    m_line_boxes.emplace_back(std::make_unique<line_box>(
-			line_ctx.top,
-			line_ctx.left + first_line_margin + text_indent, line_ctx.right,
-			css().line_height(),
-			css().get_font_metrics(),
-			css().get_text_align()));
-
-	// Add items returned by finish_last_box function into the new line
-	for(auto& it : items)
-	{
-		m_line_boxes.back()->add_item(std::move(it));
-	}
-
-    return line_ctx.top;
-}
-
-void litehtml::render_item_inline_context::place_inline(std::unique_ptr<line_box_item> item, const containing_block_context &self_size, formatting_context* fmt_ctx)
-{
-    if(item->get_el()->src_el()->css().get_display() == display_none) return;
-
-    if(item->get_el()->src_el()->is_float())
-    {
-        pixel_t line_top = 0;
-        if(!m_line_boxes.empty())
-        {
-            line_top = m_line_boxes.back()->top();
-        }
-        pixel_t ret = place_float(item->get_el(), line_top, self_size, fmt_ctx);
-		if(ret > m_max_line_width)
+		child->skip(false);
+		if(css.get_display() == display_inline)
 		{
-			m_max_line_width = ret;
-		}
-		return;
-    }
-
-    line_context line_ctx;
-    if (!m_line_boxes.empty())
-    {
-        line_ctx.top = m_line_boxes.back().get()->top();
-    }
-    line_ctx.right = self_size.render_width;
-    line_ctx.fix_top();
-	fmt_ctx->get_line_left_right(line_ctx.top, self_size.render_width, line_ctx.left, line_ctx.right);
-
-	if(item->get_type() == line_box_item::type_text_part)
-	{
-		if(item->get_el()->src_el()->is_inline_box())
+			child->clear_inline_boxes();
+			pieces.emplace_back(child, inline_piece::inline_start);
+			pieces.back().width = child->content_offset_left();
+			collect_pieces(*child, pieces);
+			pieces.emplace_back(child, inline_piece::inline_end);
+			pieces.back().width = child->content_offset_right();
+		} else if(child->src_el()->is_break())
 		{
-			pixel_t min_rendered_width = item->get_el()->render(line_ctx.left, line_ctx.top, self_size.new_width(line_ctx.right), fmt_ctx);
-			if(min_rendered_width < item->get_el()->width() && item->get_el()->src_el()->css().get_width().is_predefined())
-			{
-				item->get_el()->render(line_ctx.left, line_ctx.top, self_size.new_width(min_rendered_width), fmt_ctx);
-			}
-			item->set_rendered_min_width(min_rendered_width);
-		} else if(item->get_el()->src_el()->css().get_display() == display_inline_text)
+			pieces.emplace_back(child, inline_piece::line_break);
+		} else if(css.get_display() == display_inline_text)
 		{
+			if(!child->src_el()->join_word()) continue;
 			litehtml::size sz;
-			item->get_el()->src_el()->get_content_size(sz, line_ctx.right);
-			item->get_el()->pos() = sz;
-			item->set_rendered_min_width(sz.width);
+			child->src_el()->get_content_size(sz, 0);
+			pieces.emplace_back(child, child->src_el()->is_white_space() ? inline_piece::space : inline_piece::text);
+			pieces.back().width = sz.width;
+		} else if(child->src_el()->is_inline_box())
+		{
+			pieces.emplace_back(child, inline_piece::box);
 		}
 	}
-
-    bool add_box = true;
-    if(!m_line_boxes.empty())
-    {
-        if(m_line_boxes.back()->can_hold(item, src_el()->css().get_white_space()))
-        {
-            add_box = false;
-        }
-    }
-    if(add_box)
-    {
-        new_box(item, line_ctx, self_size, fmt_ctx);
-    } else if(!m_line_boxes.empty())
-    {
-        line_ctx.top = m_line_boxes.back()->top();
-    }
-
-    if (line_ctx.top != line_ctx.calculatedTop)
-    {
-        line_ctx.left = 0;
-        line_ctx.right = self_size.render_width;
-        line_ctx.fix_top();
-		fmt_ctx->get_line_left_right(line_ctx.top, self_size.render_width, line_ctx.left, line_ctx.right);
-    }
-
-    if(!item->get_el()->src_el()->is_inline())
-    {
-        if(m_line_boxes.size() == 1)
-        {
-            if(collapse_top_margin())
-            {
-                pixel_t shift = item->get_el()->margin_top();
-                if(shift >= 0)
-                {
-                    line_ctx.top -= shift;
-                    m_line_boxes.back()->y_shift(-shift);
-                }
-            }
-        } else
-        {
-            pixel_t shift = 0;
-            pixel_t prev_margin = m_line_boxes[m_line_boxes.size() - 2]->bottom_margin();
-
-            if(prev_margin > item->get_el()->margin_top())
-            {
-                shift = item->get_el()->margin_top();
-            } else
-            {
-                shift = prev_margin;
-            }
-            if(shift >= 0)
-            {
-                line_ctx.top -= shift;
-                m_line_boxes.back()->y_shift(-shift);
-            }
-        }
-    }
-
-	m_line_boxes.back()->add_item(std::move(item));
 }
 
-void litehtml::render_item_inline_context::apply_vertical_align()
+pixel_t render_item_inline_context::first_line_indent(const containing_block_context& self_size) const
 {
-    if(!m_line_boxes.empty())
-    {
-        pixel_t add = 0;
-        pixel_t content_height	= m_line_boxes.back()->bottom();
-
-        if(m_pos.height > content_height)
-        {
-            switch(src_el()->css().get_vertical_align())
-            {
-                case va_middle:
-                    add = (m_pos.height - content_height) / 2;
-                    break;
-                case va_bottom:
-                    add = m_pos.height - content_height;
-                    break;
-                default:
-                    add = 0;
-                    break;
-            }
-        }
-
-        if(add != 0)
-        {
-            for(auto & box : m_line_boxes)
-            {
-                box->y_shift(add);
-            }
-        }
-    }
-}
-
-litehtml::pixel_t litehtml::render_item_inline_context::get_first_baseline()
-{
-	pixel_t bl;
-	if(!m_line_boxes.empty())
+	pixel_t ret = 0;
+	if(css().get_text_indent().val() != 0)
 	{
-		const auto &line = m_line_boxes.front();
-		bl = line->bottom() - line->baseline() + content_offset_top();
-	} else
-	{
-		bl = height() - margin_bottom();
+		ret += css().get_text_indent().calc_percent(self_size.width);
 	}
-	return bl;
+	return ret;
 }
 
-litehtml::pixel_t litehtml::render_item_inline_context::get_last_baseline()
+pixel_t render_item_inline_context::_render_content(pixel_t /*x*/, pixel_t /*y*/, bool /*second_pass*/, const containing_block_context &self_size, formatting_context* fmt_ctx)
 {
-	pixel_t bl;
-	if(!m_line_boxes.empty())
+	// Widths are sums of fractions. What is this close to fitting fits.
+	constexpr pixel_t tolerance = 1.0f / 64;
+
+	m_lines.clear();
+	std::vector<inline_piece> pieces;
+	collect_pieces(*this, pieces);
+
+	// Margins of inline elements leave a line empty in quirks mode.
+	const bool is_quirky = src_el()->get_document()->mode() == quirks_mode;
+	const bool is_strict = src_el()->get_document()->mode() == no_quirks_mode;
+	line_builder lines(css(), is_strict, is_strict || css().get_display() == display_list_item);
+	std::vector<size_t> late_floats;
+	pixel_t top = 0;
+	pixel_t widest = 0;
+	pixel_t marker = inside_marker_width();
+	for(size_t first = 0; first < pieces.size();)
 	{
-		const auto &line = m_line_boxes.back();
-		bl = line->bottom() - line->baseline() + content_offset_top();
-	} else
-	{
-		bl = height();
+		const pixel_t indent = marker + (first == 0 ? first_line_indent(self_size) : 0);
+		line_builder::line_place place{top, 0, 0, false};
+		pixel_t available = 0;
+		const auto measure_place = [&]
+		{
+			fmt_ctx->get_line_left_right(place.top, self_size.render_width, place.left, place.right);
+			place.left += indent;
+			available = place.right - place.left + tolerance;
+		};
+		measure_place();
+
+		pixel_t width = 0;						// of the line so far
+		pixel_t spaces = 0;						// at its end
+		const render_item* before = nullptr;	// the last word or box, or the space after it
+		bool has_content = false;
+		bool ends_with_space = false;
+		bool has_edges = false;					// an inline element with padding keeps an empty line open
+		std::shared_ptr<render_item> line_break;
+		size_t next_start = first;				// where the next word starts, with the elements around it
+		size_t can_end = 0;						// the last place the line can end at
+		size_t last = pieces.size();
+		late_floats.clear();
+
+		for(size_t i = first; i < last; i++)
+		{
+			auto& piece = pieces[i];
+			auto& el = *piece.el;
+			switch(piece.kind)
+			{
+			case inline_piece::floating:
+				if(piece.is_rendered) continue;
+				el.render_to_fit(0, 0, self_size, fmt_ctx);
+				// A float that does not fit beside the line goes below it.
+				if(has_content && el.width() > available - (width - spaces))
+				{
+					late_floats.push_back(i);
+					continue;
+				}
+				piece.is_rendered = true;
+				place_float(piece.el, place.top, self_size, fmt_ctx);
+				measure_place();
+				continue;
+			case inline_piece::line_break:
+				line_break = piece.el;
+				// Elements that end behind a line break end on its line.
+				for(last = i + 1; last < pieces.size() && is_one_of(pieces[last].kind, inline_piece::inline_end, inline_piece::space); last++)
+				{
+					if(pieces[last].kind == inline_piece::space) pieces[last].width = 0;
+				}
+				i = last;
+				continue;
+			case inline_piece::space:
+				{
+					// Spaces at the start of a line and after other spaces take no room.
+					const bool is_shown = has_content && !ends_with_space;
+					el.skip(!is_shown);
+					litehtml::size sz;
+					if(is_shown) el.src_el()->get_content_size(sz, 0);
+					piece.width = sz.width;
+					if(!is_shown)
+					{
+						// Behind a space that does not wrap, the line can end at this one.
+						if(has_content && before && !can_end_line(*before, el)) before = &el, next_start = i + 1;
+						continue;
+					}
+					// In front of a space that does not wrap, a line can end behind an image or box only.
+					if(!el.css().wraps_lines() && before && before->css().get_display() != display_inline_text && can_end_line(*before, el))
+					{
+						can_end = next_start;
+					}
+					spaces = sz.width;
+					ends_with_space = true;
+					width += sz.width;
+					before = &el;
+					next_start = i + 1;
+				}
+				continue;
+			case inline_piece::inline_start:
+				width += piece.width;
+				has_edges = has_edges || piece.width - (is_quirky ? el.margin_left() : 0) != 0;
+				continue;
+			case inline_piece::inline_end:
+				has_edges = has_edges || piece.width - (is_quirky ? el.margin_right() : 0) != 0;
+				if(piece.width > 0 && can_end && width - spaces + piece.width > available)
+				{
+					last = can_end;
+					continue;
+				}
+				width += piece.width;
+				next_start = i + 1;
+				continue;
+			case inline_piece::box:
+				if(!piece.is_rendered)
+				{
+					el.render_to_fit(0, 0, self_size, fmt_ctx);
+					piece.width = el.width();
+					piece.is_rendered = true;
+				}
+				break;
+			case inline_piece::text:
+				break;
+			}
+
+			if(before && can_end_line(*before, el)) can_end = next_start;
+			// Preserved spaces hang over the end of a line.
+			const bool is_text = piece.kind == inline_piece::text;
+			const bool hangs = is_text && el.src_el()->is_space() && el.css().get_white_space() != white_space_pre;
+			if(width + piece.width > available && !hangs)
+			{
+				const bool breaks_anywhere = is_text && el.css().get_word_break() == word_break_break_all;
+				if(can_end && !breaks_anywhere)
+				{
+					last = can_end;
+					continue;
+				}
+				// The first word or box moves down to where the floats leave it room.
+				while(!has_content && width + piece.width > available && place.right - place.left + indent < self_size.render_width)
+				{
+					const pixel_t below = fmt_ctx->find_next_line_top(place.top, width + piece.width + indent, self_size.render_width);
+					if(below <= place.top) break;
+					place.top = below;
+					measure_place();
+				}
+				// Or below the marker of its list item.
+				if(marker > 0 && !has_content)
+				{
+					last = first;
+					continue;
+				}
+				if(is_text && width + piece.width > available && el.css().breaks_words())
+				{
+					if(const auto rest = el.split_word(available - width, !has_content))
+					{
+						litehtml::size sz;
+						el.src_el()->get_content_size(sz, 0);
+						width += piece.width = sz.width;
+						inline_piece next(rest, inline_piece::text);
+						rest->src_el()->get_content_size(sz, 0);
+						next.width = sz.width;
+						has_content = true;
+						last = i + 1;
+						pieces.insert(pieces.begin() + (ptrdiff_t) last, std::move(next));
+						continue;
+					}
+					if(can_end)
+					{
+						last = can_end;
+						continue;
+					}
+				}
+			}
+			width += piece.width;
+			spaces = 0;
+			ends_with_space = false;
+			has_content = true;
+			before = &el;
+			next_start = i + 1;
+		}
+
+		place.is_last = line_break || last == pieces.size();
+		const line_box line = lines.place(pieces, first, last, place, self_size);
+		if(has_content || has_edges || line_break || marker > 0)
+		{
+			m_lines.push_back(line);
+			top = line.bottom();
+			widest = std::max(widest, width - spaces + indent);
+		}
+		for(const size_t late : late_floats)
+		{
+			if(late >= last) continue;
+			pieces[late].is_rendered = true;
+			place_float(pieces[late].el, top, self_size, fmt_ctx);
+		}
+		if(line_break) top = fmt_ctx->get_cleared_top(line_break, top);
+		first = last;
+		marker = 0;
 	}
-	return bl;
+	m_pos.height = top;
+	if(css().get_line_clamp() > 0 && m_lines.size() > (size_t) css().get_line_clamp())
+	{
+		m_pos.height = m_lines[css().get_line_clamp() - 1].bottom();
+	}
+	return widest;
+}
+
+void render_item_inline_context::shift_children(render_item& parent, pixel_t shift)
+{
+	for(const auto& child : parent.children())
+	{
+		child->y_shift(shift);
+		if(child->css().get_display() == display_inline) shift_children(*child, shift);
+	}
+}
+
+void render_item_inline_context::shift_content(pixel_t shift)
+{
+	for(auto& line : m_lines) line.top += shift;
+	shift_children(*this, shift);
+}
+
+pixel_t render_item_inline_context::get_first_baseline()
+{
+	if(m_lines.empty()) return height() - margin_bottom();
+	return m_lines.front().bottom() - m_lines.front().baseline + content_offset_top();
+}
+
+pixel_t render_item_inline_context::get_last_baseline()
+{
+	if(m_lines.empty()) return height();
+	return m_lines.back().bottom() - m_lines.back().baseline + content_offset_top();
 }

@@ -1,29 +1,28 @@
-//! Lay a letter out once, then draw it in tiles of fixed physical height. A letter within the
-//! raster budget draws every tile before it shows. A longer one keeps its laid-out document on
-//! the layout worker and draws tiles as they come near the viewport, dropping those far away.
+//! Lay a letter out once, then draw it in tiles of fixed physical height. Its first screen is
+//! drawn before it shows. A longer letter keeps its laid-out document on the layout worker and
+//! draws tiles as they come near the viewport, dropping those far away.
 use super::{
-    ReaderImages,
+    Picture, ReaderImages,
     source::{Role, Source},
 };
 use crate::{state::State, ui::components::label};
-use image::{
-    ExtendedColorType, ImageEncoder,
-    codecs::png::{CompressionType, FilterType, PngEncoder},
-};
 use litehtml::{Document, DrawContext, OwnedDocument, Position, pixbuf::PixbufContainer};
 use rune::{Color, El, IntersectionSpec, Pixels, SurfaceFit, TextStyle, col, el};
 use std::{
     cell::RefCell,
     collections::HashMap,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 /// Physical rows in one tile. Whole rows keep tile edges seamless at any scale.
 const TILE_ROWS: u32 = 1024;
-/// Physical pixels a letter may draw before it shows; longer letters draw tiles on demand.
-const EAGER_PIXELS: f32 = 12_000_000.;
-/// Tiles a long letter draws before it shows: its first screens.
-const FIRST_TILES: u32 = 3;
+/// How much of a letter, in points, is drawn before it shows: a tall window's first screen.
+/// The rest is drawn on demand, so a long letter opens as fast as a short one.
+const FIRST_SCREEN: f32 = 1400.;
+/// Pictures decoded at the same time before a letter shows.
+const DECODERS: usize = 8;
+/// How the renderer's HTML names a picture the letter brings along.
+const INLINE: &str = "bm-inline:";
 /// Layout area in CSS pixels beyond which a letter uses the structured reader.
 const MAX_AREA: f32 = 120_000_000.;
 /// The reader height litehtml lays out against, for media queries and viewport units.
@@ -100,11 +99,13 @@ impl Live {
         let rows = TILE_ROWS.min(self.rows - top).min(canvas.height());
         let stride = canvas.width() as usize * 4;
         // The surface is opaque, so premultiplied and straight RGBA are the same bytes.
-        Some(Pixels::from_rgba(
-            canvas.width(),
-            rows,
-            canvas.pixels()[..rows as usize * stride].to_vec(),
-        ))
+        let width = canvas.width();
+        let pixels = if rows == canvas.height() {
+            canvas.take_pixels()
+        } else {
+            canvas.pixels()[..rows as usize * stride].to_vec()
+        };
+        Some(Pixels::from_rgba(width, rows, pixels))
     }
 }
 
@@ -119,13 +120,29 @@ impl Layout {
         images: &ReaderImages,
         width: u32,
         scale: f32,
+        near: &[u32],
         current: impl Fn() -> bool,
     ) -> Option<Self> {
         // A bad message must not take down the shared layout worker for subsequent mail.
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Self::paint(source, images, width, scale, current)
+        let layout = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Self::paint(source, images, width, scale, near, &current)
         }))
-        .unwrap_or(None)
+        .unwrap_or(None);
+        if layout.is_none() && current() {
+            // The structured reader takes over.
+            images.decode();
+        }
+        layout
+    }
+
+    /// The tiles near the viewport. A new layout of the same letter draws these first, so what
+    /// the reader is looking at does not turn blank.
+    pub fn near(&self) -> Vec<u32> {
+        (0..)
+            .zip(&self.tiles)
+            .filter(|(_, tile)| tile.near)
+            .map(|(index, _)| index)
+            .collect()
     }
 
     fn paint(
@@ -133,6 +150,7 @@ impl Layout {
         images: &ReaderImages,
         width: u32,
         scale: f32,
+        near: &[u32],
         current: impl Fn() -> bool,
     ) -> Option<Self> {
         let display_scale = scale.clamp(1., 3.);
@@ -144,7 +162,7 @@ impl Layout {
         canvas.set_viewport(width as f32, VIEWPORT_HEIGHT);
         for key in &source.images {
             if let Some(image) = images.get(key) {
-                load(&mut canvas, &format!("bm-inline:{key}"), image);
+                load(&mut canvas, &format!("{INLINE}{key}"), image);
             }
         }
         // Background images requested by CSS use their original absolute URLs.
@@ -188,9 +206,11 @@ impl Layout {
         if !current() {
             return None;
         }
+        decode_shown(document.document(), images, FIRST_SCREEN / fit);
         let regions = interaction_regions(document.document(), source, fit);
         let rows = (height * scale).ceil() as u32;
-        let eager = rows as f32 * document.container().width() as f32 <= EAGER_PIXELS;
+        let count = rows.div_ceil(TILE_ROWS);
+        let first = ((FIRST_SCREEN * display_scale) as u32).div_ceil(TILE_ROWS);
         let mut live = Live {
             document,
             paper_width,
@@ -198,9 +218,9 @@ impl Layout {
             scale,
             rows,
         };
-        let tiles = (0..rows.div_ceil(TILE_ROWS))
+        let tiles: Vec<_> = (0..count)
             .map(|index| {
-                let drawn = eager || index < FIRST_TILES;
+                let drawn = index < first || near.contains(&index);
                 Tile {
                     height: TILE_ROWS.min(rows - index * TILE_ROWS) as f32 / display_scale,
                     pixels: if drawn { live.draw(index) } else { None },
@@ -218,7 +238,8 @@ impl Layout {
             .take(32)
             .collect();
         let id = NEXT_LAYOUT.fetch_add(1, Ordering::Relaxed);
-        if !eager {
+        let long = tiles.iter().any(|tile| tile.pixels.is_none());
+        if long {
             LIVE.with_borrow_mut(|kept| kept.insert(id, live));
         }
         Some(Self {
@@ -227,8 +248,23 @@ impl Layout {
             tiles,
             hosts,
             id,
-            live: !eager,
+            live: long,
         })
+    }
+
+    /// Load the installed fonts and the ones most letters name, which takes longer than any
+    /// letter, so the first one opens as fast as the rest. The check mark is in few fonts and loads
+    /// the list of those that stand in. Returns whether it drew anything.
+    pub fn warm_up() -> bool {
+        const LETTER: &str = r##"<table width="600" bgcolor="#eeeeee"
+            style="font-family:Arial,Helvetica,sans-serif"><tr><td>Hello <b>you</b>
+            <i>there</i> <span style="font-family:serif">and</span> <code>here</code></td>
+            <td bgcolor="#336699">Now ✓</td></tr></table>"##;
+        let mut images = ReaderImages::default();
+        let super::source::Parsed::Designed(source) = Source::parse(LETTER, &mut images) else {
+            return false;
+        };
+        Self::render(&source, &images, 600, 2., &[], || true).is_some()
     }
 
     /// Draw one tile of the long letter `live`, on the thread that laid it out.
@@ -365,8 +401,12 @@ fn interaction_regions(
 ) -> Vec<(Role, Position, f32)> {
     let mut regions = Vec::new();
     if let Some(root) = document.root() {
-        for (index, role) in source.regions.iter().enumerate() {
-            let Some(element) = root.select_one(&format!("[data-bm='{index}']")) else {
+        for (index, element) in root.with_attribute("data-bm") {
+            let Some(role) = index
+                .parse()
+                .ok()
+                .and_then(|i: usize| source.regions.get(i))
+            else {
                 continue;
             };
             let mut boxes = if matches!(role, Role::Link { .. }) {
@@ -391,15 +431,44 @@ fn interaction_regions(
     regions
 }
 
-fn load(canvas: &mut PixbufContainer, src: &str, pixels: &Pixels) {
-    // Feed the renderer only the bounded, decoded raster that passed the mail reader's policy.
-    let _ = pixels.with_rgba(|w, h, rgba| {
-        let mut png = Vec::new();
-        if PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::NoFilter)
-            .write_image(rgba, w, h, ExtendedColorType::Rgba8)
-            .is_ok()
+/// Decode the pictures of the first screen side by side. Drawing would decode them one by one,
+/// and they take longer than everything else about opening a letter.
+fn decode_shown(document: &Document, images: &ReaderImages, bottom: f32) {
+    let Some(root) = document.root() else {
+        return;
+    };
+    let mut shown: Vec<&Picture> = Vec::new();
+    for (src, element) in root.with_attribute("src") {
+        let place = element.placement();
+        if place.y < bottom
+            && place.height > 0.
+            && let Some(picture) = images.get(src.strip_prefix(INLINE).unwrap_or(&src))
         {
-            canvas.load_image_data(src, &png);
+            shown.push(picture);
+        }
+    }
+    let next = AtomicUsize::new(0);
+    let decode = || {
+        while let Some(picture) = shown.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let _ = picture.pixels();
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..shown.len().min(DECODERS) {
+            scope.spawn(decode);
+        }
+        decode();
+    });
+}
+
+/// Give the renderer a picture's size now and its pixels when it is drawn: only bounded rasters
+/// that passed the mail reader's policy, and only those that come into view are decoded.
+fn load(canvas: &mut PixbufContainer, src: &str, picture: &Picture) {
+    let (width, height) = picture.size();
+    let picture = picture.clone();
+    canvas.load_image_with(src, width, height, move |reader| {
+        if let Some(pixels) = picture.pixels() {
+            let _ = pixels.with_rgba(reader);
         }
     });
 }

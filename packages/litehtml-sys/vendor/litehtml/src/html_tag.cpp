@@ -12,6 +12,7 @@
 #include "render_item.h"
 #include "internal.h"
 #include "document_container.h"
+#include "el_text.h"
 
 namespace litehtml
 {
@@ -280,7 +281,7 @@ void litehtml::html_tag::apply_stylesheet( const litehtml::css& stylesheet )
 void litehtml::html_tag::get_content_size( size& sz, pixel_t max_width )
 {
 	sz.height	= 0;
-	if(m_css.get_display() == display_block)
+	if(css().get_display() == display_block)
 	{
 		sz.width	= max_width;
 	} else
@@ -297,16 +298,16 @@ void litehtml::html_tag::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position
 
 	draw_background(hdc, x, y, clip, ri);
 
-	if(m_css.get_display() == display_list_item &&
-		(m_css.get_list_style_type() != list_style_type_none || m_css.get_list_style_image() != ""))
+	if(css().get_display() == display_list_item &&
+		(css().get_list_style_type() != list_style_type_none || css().get_list_style_image() != ""))
 	{
-		if(m_css.get_overflow() > overflow_visible)
+		if(css().get_overflow() > overflow_visible)
 		{
 			position border_box = pos;
 			border_box += ri->get_paddings();
 			border_box += ri->get_borders();
 
-			border_radiuses bdr_radius = m_css.get_borders().radius.calc_percents(border_box.width, border_box.height);
+			border_radiuses bdr_radius = css().get_borders().radius.calc_percents(border_box.width, border_box.height);
 
 			bdr_radius -= ri->get_borders();
 			bdr_radius -= ri->get_paddings();
@@ -316,7 +317,7 @@ void litehtml::html_tag::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position
 
 		draw_list_marker(hdc, pos, ri);
 
-		if(m_css.get_overflow() > overflow_visible)
+		if(css().get_overflow() > overflow_visible)
 		{
 			get_document()->container()->del_clip();
 		}
@@ -346,12 +347,13 @@ void litehtml::html_tag::compute_styles(bool recursive)
 
 	if (style)
 	{
-		m_style.add(style, "", doc->container());
+		m_style.combine(doc->inline_style(style));
 	}
 
 	m_style.subst_vars(this);
 
-	m_css.compute(this, doc);
+	css_w().compute(this, doc);
+	m_text_css = nullptr;
 
 	if (recursive)
 	{
@@ -359,6 +361,21 @@ void litehtml::html_tag::compute_styles(bool recursive)
 		{
 			el->compute_styles();
 		}
+		kern_words();
+	}
+}
+
+void litehtml::html_tag::kern_words()
+{
+	el_text* last = nullptr;
+	for(const auto& el : m_children)
+	{
+		// Several spaces show as one
+		if(last && el->is_white_space() && last->is_white_space()) continue;
+		// Only el_text and what derives from it is text
+		const auto word = el->is_text() ? static_cast<el_text*>(el.get()) : nullptr;
+		if(last && word) last->kern_with(*word);
+		last = word;
 	}
 }
 
@@ -391,9 +408,9 @@ int litehtml::html_tag::select(const css_selector& selector, bool apply_pseudo)
 	{
 		return select_no_match;
 	}
-	element::ptr el_parent = parent();
 	if(selector.m_left)
 	{
+		element::ptr el_parent = parent();
 		if (!el_parent)
 		{
 			return select_no_match;
@@ -737,8 +754,79 @@ element::ptr html_tag::find_ancestor(const css_selector& selector, bool apply_ps
 	return el_parent->find_ancestor(selector, apply_pseudo, is_pseudo);
 }
 
+void litehtml::html_tag::map_align_property(string value)
+{
+	lcase(value);
+	if(value == "middle") value = "center";
+	if(value == "left" || value == "right" || value == "center") value = "-webkit-" + value;
+	else if(value == "absmiddle") value = "center";
+	m_style.add_property(_text_align_, value);
+}
+
 void litehtml::html_tag::parse_attributes()
 {
+	if(const char* dir = get_attr("dir"))
+	{
+		const string direction = lowcase(dir);
+		if(is_one_of(direction, "ltr", "rtl")) m_style.add_property(_direction_, direction);
+	}
+	// Better Mail: https://html.spec.whatwg.org/multipage/rendering.html#tables-2:the-col-element
+	if(is_one_of(m_tag, _col_, _colgroup_))
+	{
+		if(const char* width = get_attr("width")) map_to_dimension_property(_width_, width);
+	}
+	// Better Mail: other attributes of old HTML that set a style
+	if(m_tag == _br_)
+	{
+		const string clear = lowcase(get_attr("clear", ""));
+		if(is_one_of(clear, "left", "right")) m_style.add_property(_clear_, clear);
+		else if(is_one_of(clear, "all", "both")) m_style.add_property(_clear_, "both");
+	}
+	if(m_tag == _body_)
+	{
+		if(const char* text = get_attr("text")) m_style.add_property(_color_, text, "", false, get_document()->container());
+	}
+	if(m_tag == _table_)
+	{
+		if(const char* color = get_attr("bordercolor")) m_style.add_property(_border_color_, color, "", false, get_document()->container());
+	}
+	// Better Mail: elements without an alignment of their own pass it to their text.
+	if(const char* align = get_attr("align"))
+	{
+		if(!is_one_of(m_tag, _img_, _table_, _hr_, _div_, _p_, _td_, _th_, _tr_, _tbody_, _thead_, _tfoot_, _col_, _colgroup_, _caption_, _legend_, _input_, _iframe_))
+		{
+			const string value = lowcase(align);
+			m_style.add_property(_text_align_, value == "middle" ? "center" : value);
+		}
+	}
+	// Better Mail: https://html.spec.whatwg.org/multipage/rendering.html#the-hr-element-2
+	if(m_tag == _hr_)
+	{
+		if(const char* width = get_attr("width")) map_to_dimension_property(_width_, width);
+		const string align = lowcase(get_attr("align", ""));
+		if(align == "left")
+		{
+			m_style.add_property(_margin_left_, "0");
+			m_style.add_property(_margin_right_, "auto");
+		} else if(align == "right")
+		{
+			m_style.add_property(_margin_left_, "auto");
+			m_style.add_property(_margin_right_, "0");
+		}
+		const char* color = get_attr("color");
+		if(color)
+		{
+			m_style.add_property(_border_color_, color);
+			m_style.add_property(_background_color_, color);
+		}
+		if(color || get_attr("noshade")) m_style.add_property(_border_style_, "solid");
+		if(const char* size = get_attr("size"))
+		{
+			const int height = atoi(size);
+			if(height <= 1) m_style.add_property(_border_bottom_width_, "0");
+			else m_style.add_property(_height_, std::to_string(height - 2) + "px");
+		}
+	}
 	for(auto& el : m_children)
 	{
 		el->parse_attributes();
@@ -860,7 +948,7 @@ bool litehtml::html_tag::is_break() const
 void litehtml::html_tag::draw_background(uint_ptr hdc, pixel_t x, pixel_t y, const position *clip,
 										 const std::shared_ptr<render_item> &ri)
 {
-	if(m_css.get_display() != display_inline && m_css.get_display() != display_table_row)
+	if(css().get_display() != display_inline && css().get_display() != display_table_row)
 	{
 		position pos = ri->pos();
 		pos.x	+= x;
@@ -900,11 +988,11 @@ void litehtml::html_tag::draw_background(uint_ptr hdc, pixel_t x, pixel_t y, con
 				}
 			}
 
-			borders bdr = m_css.get_borders();
-			if(bdr.is_visible())
+			borders bdr = css().get_borders();
+			if(bdr.is_visible() && !ri->has_collapsed_borders())
 			{
 				border_box.round();
-				bdr.radius = m_css.get_borders().radius.calc_percents(border_box.width, border_box.height);
+				bdr.radius = css().get_borders().radius.calc_percents(border_box.width, border_box.height);
 				get_document()->container()->draw_borders(hdc, bdr, border_box, is_root());
 			}
 		}
@@ -919,6 +1007,9 @@ void litehtml::html_tag::draw_background(uint_ptr hdc, pixel_t x, pixel_t y, con
 
 		for(auto box = boxes.begin(); box != boxes.end(); box++)
 		{
+			// Better Mail: a part of an element that a block splits is open on that side.
+			const bool has_left	 = box == boxes.begin() && ri->has_left_side();
+			const bool has_right = box == boxes.end() - 1 && ri->has_right_side();
 			box->x	+= x;
 			box->y	+= y;
 
@@ -931,33 +1022,33 @@ void litehtml::html_tag::draw_background(uint_ptr hdc, pixel_t x, pixel_t y, con
 				css_borders bdr;
 
 				// set left borders radius for the first box
-				if(box == boxes.begin())
+				if(has_left)
 				{
-					bdr.radius.bottom_left_x	= m_css.get_borders().radius.bottom_left_x;
-					bdr.radius.bottom_left_y	= m_css.get_borders().radius.bottom_left_y;
-					bdr.radius.top_left_x		= m_css.get_borders().radius.top_left_x;
-					bdr.radius.top_left_y		= m_css.get_borders().radius.top_left_y;
+					bdr.radius.bottom_left_x	= css().get_borders().radius.bottom_left_x;
+					bdr.radius.bottom_left_y	= css().get_borders().radius.bottom_left_y;
+					bdr.radius.top_left_x		= css().get_borders().radius.top_left_x;
+					bdr.radius.top_left_y		= css().get_borders().radius.top_left_y;
 				}
 
 				// set right borders radius for the last box
-				if(box == boxes.end() - 1)
+				if(has_right)
 				{
-					bdr.radius.bottom_right_x	= m_css.get_borders().radius.bottom_right_x;
-					bdr.radius.bottom_right_y	= m_css.get_borders().radius.bottom_right_y;
-					bdr.radius.top_right_x		= m_css.get_borders().radius.top_right_x;
-					bdr.radius.top_right_y		= m_css.get_borders().radius.top_right_y;
+					bdr.radius.bottom_right_x	= css().get_borders().radius.bottom_right_x;
+					bdr.radius.bottom_right_y	= css().get_borders().radius.bottom_right_y;
+					bdr.radius.top_right_x		= css().get_borders().radius.top_right_x;
+					bdr.radius.top_right_y		= css().get_borders().radius.top_right_y;
 				}
 
 
-				bdr.top		= m_css.get_borders().top;
-				bdr.bottom	= m_css.get_borders().bottom;
-				if(box == boxes.begin())
+				bdr.top		= css().get_borders().top;
+				bdr.bottom	= css().get_borders().bottom;
+				if(has_left)
 				{
-					bdr.left	= m_css.get_borders().left;
+					bdr.left	= css().get_borders().left;
 				}
-				if(box == boxes.end() - 1)
+				if(has_right)
 				{
-					bdr.right	= m_css.get_borders().right;
+					bdr.right	= css().get_borders().right;
 				}
 
 				if(bg)
@@ -978,7 +1069,9 @@ void litehtml::html_tag::draw_background(uint_ptr hdc, pixel_t x, pixel_t y, con
 						bg->draw_layer(hdc, i, layer, get_document()->container());
 					}
 				}
-				if(bdr.is_visible())
+				// Better Mail: the cells show the borders of their row where borders collapse, and
+				// otherwise it has none.
+				if(bdr.is_visible() && css().get_display() != display_table_row)
 				{
 					borders b = bdr;
 					b.radius = bdr.radius.calc_percents(box->width, box->height);
@@ -1063,6 +1156,28 @@ bool litehtml::html_tag::is_replaced() const
 	return false;
 }
 
+litehtml::pixel_t litehtml::html_tag::inside_marker_width()
+{
+	const auto& style = css();
+	if(style.get_display() != display_list_item || style.get_list_style_position() != list_style_position_inside) return 0;
+	const auto container = get_document()->container();
+	if(!style.get_list_style_image().empty())
+	{
+		size picture;
+		container->get_image_size(style.get_list_style_image().c_str(), style.get_list_style_image_baseurl().c_str(), picture);
+		if(picture.width > 0) return picture.width + 7;
+	}
+	if(style.get_list_style_type() == list_style_type_none) return 0;
+	if(style.get_list_style_type() >= list_style_type_armenian)
+	{
+		const string text = get_list_marker_text(atoi(get_attr("list_index", "0"))) + ". ";
+		return container->text_width(text.c_str(), style.get_font());
+	}
+	// The size of a bullet in Chromium, and the room around it
+	const int bullet = ((int) style.get_font_metrics().ascent * 2 / 3 + 1) / 2;
+	return (pixel_t) bullet + style.get_font_size() + 1;
+}
+
 void litehtml::html_tag::draw_list_marker( uint_ptr hdc, const position& pos, const std::shared_ptr<render_item> &ri )
 {
 	list_marker lm;
@@ -1116,9 +1231,9 @@ void litehtml::html_tag::draw_list_marker( uint_ptr hdc, const position& pos, co
 		lm.pos.height	= img_size.height;
 	}
 
-	if (m_css.get_list_style_position() == list_style_position_outside)
+	if (css().get_list_style_position() == list_style_position_outside)
 	{
-		if (m_css.get_list_style_type() >= list_style_type_armenian)
+		if (css().get_list_style_type() >= list_style_type_armenian)
 		{
 			if(lm.font)
 			{
@@ -1136,7 +1251,7 @@ void litehtml::html_tag::draw_list_marker( uint_ptr hdc, const position& pos, co
 		}
 	}
 
-	if (m_css.get_list_style_type() >= list_style_type_armenian)
+	if (css().get_list_style_type() >= list_style_type_armenian)
 	{
 		auto marker_text = get_list_marker_text(lm.index);
 		if (marker_text.empty())
@@ -1150,7 +1265,8 @@ void litehtml::html_tag::draw_list_marker( uint_ptr hdc, const position& pos, co
 				marker_text += ".";
 				auto tw = get_document()->container()->text_width(marker_text.c_str(), lm.font);
 				auto text_pos = lm.pos;
-				text_pos.move_to(text_pos.right() - tw, text_pos.y);
+				const bool is_outside = css().get_list_style_position() == list_style_position_outside;
+				text_pos.move_to(is_outside ? text_pos.right() - tw : pos.x, text_pos.y);
 				text_pos.width = tw;
 				text_pos.round();
 				get_document()->container()->draw_text(hdc, marker_text.c_str(), lm.font, lm.color, text_pos);
@@ -1165,7 +1281,7 @@ void litehtml::html_tag::draw_list_marker( uint_ptr hdc, const position& pos, co
 
 litehtml::string litehtml::html_tag::get_list_marker_text(int index)
 {
-	switch (m_css.get_list_style_type())
+	switch (css().get_list_style_type())
 	{
 	case litehtml::list_style_type_decimal:
 		return std::to_string(index);
@@ -1502,14 +1618,14 @@ const litehtml::background* litehtml::html_tag::get_background(bool own_only)
 	if(own_only)
 	{
 		// return own background with check for empty one
-		if(m_css.get_bg().is_empty())
+		if(css().get_bg().is_empty())
 		{
 			return nullptr;
 		}
-		return &m_css.get_bg();
+		return &css().get_bg();
 	}
 
-	if(m_css.get_bg().is_empty())
+	if(css().get_bg().is_empty())
 	{
 		// if this is root element (<html>) try to get background from body
 		if (is_root())
@@ -1539,7 +1655,7 @@ const litehtml::background* litehtml::html_tag::get_background(bool own_only)
 		}
 	}
 
-	return &m_css.get_bg();
+	return &css().get_bg();
 }
 
 string html_tag::dump_get_name()

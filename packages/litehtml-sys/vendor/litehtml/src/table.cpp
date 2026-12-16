@@ -2,7 +2,9 @@
 #include "table.h"
 #include "element.h"
 #include "render_item.h"
+#include "document.h"
 #include "types.h"
+#include <algorithm>
 
 void litehtml::table_grid::add_cell(const std::shared_ptr<render_item>& el)
 {
@@ -10,7 +12,10 @@ void litehtml::table_grid::add_cell(const std::shared_ptr<render_item>& el)
 	cell.el = el;
 	cell.colspan	= atoi(el->src_el()->get_attr("colspan", "1"));
 	cell.rowspan	= atoi(el->src_el()->get_attr("rowspan", "1"));
-	cell.borders	= el->get_borders();
+	// https://html.spec.whatwg.org/#algorithm-for-processing-rows
+	if(cell.colspan < 1 || cell.colspan > 1000) cell.colspan = 1;
+	if(cell.rowspan < 0) cell.rowspan = 1;
+	if(cell.rowspan == 0 || cell.rowspan > 65534) cell.rowspan = 65534;
 
 	while( is_rowspanned( (int) m_cells.size() - 1, (int) m_cells.back().size() ) )
 	{
@@ -31,13 +36,19 @@ void litehtml::table_grid::begin_row(const std::shared_ptr<render_item>& row)
 	std::vector<table_cell> r;
 	m_cells.push_back(r);
 	
-	m_rows.emplace_back(0, row);
+	m_rows.emplace_back(row);
+	const element* section = row->src_el()->parent().get();
+	if(m_sections.empty() || m_sections.back().el != section)
+	{
+		m_sections.push_back({section, (int) m_rows.size() - 1, 0});
+	}
+	m_sections.back().end = (int) m_rows.size();
 }
 
 
 bool litehtml::table_grid::is_rowspanned( int r, int c )
 {
-	for(int row = r - 1; row >= 0; row--)
+	for(int row = r - 1; row >= m_sections.back().first; row--)
 	{
 		if(c < (int) m_cells[row].size())
 		{
@@ -53,10 +64,17 @@ bool litehtml::table_grid::is_rowspanned( int r, int c )
 	return false;
 }
 
+int litehtml::table_grid::column_span(const element& column)
+{
+	return std::max(1, std::min(1000, atoi(column.get_attr("span", "1"))));
+}
+
 void litehtml::table_grid::finish()
 {
 	m_rows_count	= (int) m_cells.size();
+	// Better Mail: column elements make columns even where no cell follows.
 	m_cols_count	= 0;
+	for(const auto& el : m_column_elements) m_cols_count += column_span(*el);
 	for(auto& cell : m_cells)
 	{
 		m_cols_count = std::max(m_cols_count, (int) cell.size());
@@ -70,69 +88,26 @@ void litehtml::table_grid::finish()
 		}
 	}
 
-	m_columns.clear();
-	for(int i = 0; i < m_cols_count; i++)
-	{
-		m_columns.emplace_back(0, 0);
-	}
+	m_columns.assign(m_cols_count, table_column());
 
-	for(int col = 0; col < m_cols_count; col++)
+	// Better Mail: the heights that rows get from their own style and their cells'
+	const auto constrain = [](table_row& row, const css_length& height)
 	{
-		for(int row = 0; row < m_rows_count; row++)
+		if(height.is_predefined()) return;
+		if(height.units() == css_units_percentage) row.percent = std::max(row.percent.value_or(0), height.val());
+		else row.is_constrained = true;
+	};
+	for(const auto& section : m_sections)
+	{
+		for(int row = section.first; row < section.end; row++)
 		{
-			if(cell(col, row)->el)
+			constrain(m_rows[row], m_rows[row].el_row->css().get_height());
+			for(auto& own : m_cells[row])
 			{
-				// find minimum left border width
-				if(m_columns[col].border_left != 0)
-				{
-					m_columns[col].border_left = std::min(m_columns[col].border_left, cell(col, row)->borders.left);
-				} else
-				{
-					m_columns[col].border_left = cell(col, row)->borders.left;
-				}
-				// find minimum right border width
-				if(m_columns[col].border_right != 0)
-				{
-					m_columns[col].border_right = std::min(m_columns[col].border_right, cell(col, row)->borders.right);
-				} else
-				{
-					m_columns[col].border_right = cell(col, row)->borders.right;
-				}
-				// find minimum top border width
-				if(m_rows[row].border_top != 0)
-				{
-					m_rows[row].border_top = std::min(m_rows[row].border_top, cell(col, row)->borders.top);
-				} else
-				{
-					m_rows[row].border_top = cell(col, row)->borders.top;
-				}
-				// find minimum bottom border width
-				if(m_rows[row].border_bottom != 0)
-				{
-					m_rows[row].border_bottom = std::min(m_rows[row].border_bottom, cell(col, row)->borders.bottom);
-				} else
-				{
-					m_rows[row].border_bottom = cell(col, row)->borders.bottom;
-				}
-			}
-
-			if(cell(col, row)->el && cell(col, row)->colspan <= 1)
-			{
-				if (!cell(col, row)->el->src_el()->css().get_width().is_predefined() && m_columns[col].css_width.is_predefined())
-				{
-					m_columns[col].css_width = cell(col, row)->el->src_el()->css().get_width();
-				}
-			}
-		}
-	}
-
-	for(int col = 0; col < m_cols_count; col++)
-	{
-		for(int row = 0; row < m_rows_count; row++)
-		{
-			if(cell(col, row)->el && cell(col, row)->colspan == 1)
-			{
-				cell(col, row)->el->src_el()->css_w().set_width(m_columns[col].css_width);
+				if(!own.el) continue;
+				own.rowspan = std::min(own.rowspan, section.end - row);
+				if(own.rowspan <= 1) constrain(m_rows[row], own.el->css().get_height());
+				else m_rows[row].starts_rowspan = true;
 			}
 		}
 	}
@@ -147,267 +122,6 @@ litehtml::table_cell* litehtml::table_grid::cell( int t_col, int t_row )
 	return nullptr;
 }
 
-void litehtml::table_grid::distribute_max_width( pixel_t width, int start, int end )
-{
-	table_column_accessor_max_width selector;
-	distribute_width(width, start, end, &selector);
-}
-
-void litehtml::table_grid::distribute_min_width( pixel_t width, int start, int end )
-{
-	table_column_accessor_min_width selector;
-	distribute_width(width, start, end, &selector);
-}
-
-void litehtml::table_grid::distribute_width( pixel_t width, int start, int end, table_column_accessor* acc )
-{
-	if(!(start >= 0 && start < m_cols_count && end >= 0 && end < m_cols_count))
-	{
-		return;
-	}
-
-	pixel_t cols_width = 0;
-	for(int col = start; col <= end; col++)
-	{
-		cols_width += m_columns[col].max_width;
-	}
-
-	pixel_t add = width / (end - start + 1);
-	pixel_t added_width = 0;
-	for(int col = start; col <= end; col++)
-	{
-		if(cols_width != 0)
-		{
-			add = width * (m_columns[col].max_width / cols_width);
-		}
-		added_width += add;
-		acc->get(m_columns[col]) += add;
-	}
-	if(added_width < width)
-	{
-		acc->get(m_columns[start]) += width - added_width;
-	}
-}
-
-void litehtml::table_grid::distribute_width( pixel_t width, int start, int end )
-{
-	if(!(start >= 0 && start < m_cols_count && end >= 0 && end < m_cols_count))
-	{
-		return;
-	}
-
-	std::vector<table_column*> distribute_columns;
-
-	for(int step = 0; step < 3; step++)
-	{
-		distribute_columns.clear();
-
-		switch(step)
-		{
-		case 0:
-			{
-				// distribute between the columns with width == auto
-				for(int col = start; col <= end; col++)
-				{
-					if(m_columns[col].css_width.is_predefined())
-					{
-						distribute_columns.push_back(&m_columns[col]);
-					}
-				}
-			}
-			break;
-		case 1:
-			{
-				// distribute between the columns with percents
-				for(int col = start; col <= end; col++)
-				{
-					if(!m_columns[col].css_width.is_predefined() && m_columns[col].css_width.units() == css_units_percentage)
-					{
-						distribute_columns.push_back(&m_columns[col]);
-					}
-				}
-			}
-			break;
-		case 2:
-			{
-				//well distribute between all columns
-				for(int col = start; col <= end; col++)
-				{
-					distribute_columns.push_back(&m_columns[col]);
-				}
-			}
-			break;
-		}
-
-		pixel_t added_width = 0;
-
-		if(!distribute_columns.empty() || step == 2)
-		{
-			pixel_t cols_width = 0;
-			for(const auto& column : distribute_columns)
-			{
-				cols_width += column->max_width - column->min_width;
-			}
-
-			if(cols_width != 0)
-			{
-				pixel_t add = width / (pixel_t) distribute_columns.size();
-				for(const auto& column : distribute_columns)
-				{
-					add = width * ((column->max_width - column->min_width) / cols_width);
-					if(column->width + add >= column->min_width)
-					{
-						column->width	+= add;
-						added_width		+= add;
-					} else
-					{
-						added_width	+= (column->width - column->min_width) * (add / abs(add));
-						column->width = column->min_width;
-					}
-				}
-				if(added_width < width && step)
-				{
-					distribute_columns.front()->width += width - added_width;
-					added_width = width;
-				}
-			} else
-			{
-				distribute_columns.back()->width += width;
-				added_width = width;
-			}
-		}
-
-		if(added_width == width)
-		{
-			break;
-		} else
-		{
-			width -= added_width;
-		}
-	}
-}
-
-litehtml::pixel_t litehtml::table_grid::calc_table_width(pixel_t block_width, bool is_auto, pixel_t& min_table_width, pixel_t& max_table_width)
-{
-	//pixel_t table_width = 0;
-
-	min_table_width = 0; // MIN
-	max_table_width = 0; // MAX
-
-	pixel_t cur_width = 0;
-	pixel_t max_w = 0;
-	pixel_t min_w = 0;
-
-	for(int col = 0; col < m_cols_count; col++)
-	{
-		min_table_width += m_columns[col].min_width;
-		max_table_width += m_columns[col].max_width;
-
-		if(!m_columns[col].css_width.is_predefined())
-		{
-			m_columns[col].width = m_columns[col].css_width.calc_percent(block_width);
-			m_columns[col].width = std::max(m_columns[col].width, m_columns[col].min_width);
-		} else
-		{
-			m_columns[col].width = m_columns[col].min_width;
-			max_w += m_columns[col].max_width;
-			min_w += m_columns[col].min_width;
-		}
-
-		cur_width += m_columns[col].width;
-	}
-
-	if(cur_width == block_width)
-	{
-		return cur_width;
-	}
-
-	if(cur_width < block_width)
-	{
-		if(cur_width - min_w + max_w <= block_width)
-		{
-			cur_width = 0;
-			for(int col = 0; col < m_cols_count; col++)
-			{
-				if(m_columns[col].css_width.is_predefined())
-				{
-					m_columns[col].width = m_columns[col].max_width;
-				}
-				cur_width += m_columns[col].width;
-			}
-			if(cur_width == block_width || is_auto)
-			{
-				return cur_width;
-			}
-		}
-		distribute_width(block_width - cur_width, 0, m_cols_count - 1);
-		cur_width = 0;
-		for(int col = 0; col < m_cols_count; col++)
-		{
-			cur_width += m_columns[col].width;
-		}
-	} else
-	{
-		pixel_t fixed_width = 0;
-		float percent = 0;
-		for(int col = 0; col < m_cols_count; col++)
-		{
-			if(!m_columns[col].css_width.is_predefined() && m_columns[col].css_width.units() == css_units_percentage)
-			{
-				percent += m_columns[col].css_width.val();
-			} else
-			{
-				fixed_width += m_columns[col].width;
-			}
-		}
-		auto scale = (float) (100.0 / percent);
-		cur_width = 0;
-		for(int col = 0; col < m_cols_count; col++)
-		{
-			if(!m_columns[col].css_width.is_predefined() && m_columns[col].css_width.units() == css_units_percentage)
-			{
-				css_length w;
-				w.set_value(m_columns[col].css_width.val() * scale, css_units_percentage);
-				m_columns[col].width = w.calc_percent(block_width - fixed_width);
-				if(m_columns[col].width < m_columns[col].min_width)
-				{
-					m_columns[col].width = m_columns[col].min_width;
-				}
-			}
-			cur_width += m_columns[col].width;
-		}
-		// If the table is still too wide shrink columns with % widths
-		if(cur_width > block_width)
-		{
-			while(true)
-			{
-				bool shrunk = false;
-				for(int col = 0; col < m_cols_count; col++)
-				{
-					if(!m_columns[col].css_width.is_predefined() && m_columns[col].css_width.units() == css_units_percentage)
-					{
-						if(m_columns[col].width > m_columns[col].min_width)
-						{
-							m_columns[col].width--;
-							cur_width--;
-							shrunk = true;
-							if(cur_width == block_width)
-							{
-								break;
-							}
-						}
-					}
-				}
-				if(cur_width == block_width || !shrunk)
-				{
-					break;
-				}
-			}
-		}
-	}
-	return cur_width;
-}
-
 void litehtml::table_grid::clear()
 {
 	m_rows_count	= 0;
@@ -415,196 +129,186 @@ void litehtml::table_grid::clear()
 	m_cells.clear();
 	m_columns.clear();
 	m_rows.clear();
+	m_sections.clear();
 }
 
-void litehtml::table_grid::calc_horizontal_positions( const margins& table_borders, border_collapse bc, pixel_t bdr_space_x)
+void litehtml::table_grid::calc_horizontal_positions(pixel_t bdr_space_x, bool is_rtl)
 {
-	if(bc == border_collapse_separate)
+	pixel_t left = bdr_space_x;
+	for(int i = 0; i < m_cols_count; i++)
 	{
-		pixel_t left = bdr_space_x;
-		for(int i = 0; i < m_cols_count; i++)
-		{
-			m_columns[i].left	= left;
-			m_columns[i].right	= m_columns[i].left + m_columns[i].width;
-			left = m_columns[i].right + bdr_space_x;
-		}
-	} else
+		m_columns[i].left	= left;
+		m_columns[i].right	= m_columns[i].left + m_columns[i].width;
+		// Better Mail: a column without cells of its own has no spacing either.
+		left = m_columns[i].right;
+		if(i + 1 < m_cols_count && !m_columns[i + 1].is_merged) left += bdr_space_x;
+	}
+	if(!is_rtl) return;
+	// Better Mail: the first column is on the right.
+	const pixel_t width = left + bdr_space_x;
+	for(auto& column : m_columns)
 	{
-		pixel_t left = 0;
-		if(m_cols_count)
-		{
-			left -= std::min(table_borders.left, m_columns[0].border_left);
-		}
-		for(int i = 0; i < m_cols_count; i++)
-		{
-			if(i > 0)
-			{
-				left -= std::min(m_columns[i - 1].border_right, m_columns[i].border_left);
-			}
-
-			m_columns[i].left	= left;
-			m_columns[i].right	= m_columns[i].left + m_columns[i].width;
-			left = m_columns[i].right;
-		}
+		column.left = width - column.left - column.width;
+		column.right = column.left + column.width;
 	}
 }
 
-void litehtml::table_grid::calc_vertical_positions( const margins& table_borders, border_collapse bc, pixel_t bdr_space_y )
+void litehtml::table_grid::calc_vertical_positions(pixel_t bdr_space_y)
 {
-	if(bc == border_collapse_separate)
+	pixel_t top = bdr_space_y;
+	for(auto& row : m_rows)
 	{
-		pixel_t top = bdr_space_y;
-		for(int i = 0; i < m_rows_count; i++)
-		{
-			m_rows[i].top		= top;
-			m_rows[i].bottom	= m_rows[i].top + m_rows[i].height;
-			top = m_rows[i].bottom + bdr_space_y;
-		}
-	} else
-	{
-		pixel_t top = 0;
-		if(m_rows_count)
-		{
-			top -= std::min(table_borders.top, m_rows[0].border_top);
-		}
-		for(int i = 0; i < m_rows_count; i++)
-		{
-			if(i > 0)
-			{
-				top -= std::min(m_rows[i - 1].border_bottom, m_rows[i].border_top);
-			}
-
-			m_rows[i].top		= top;
-			m_rows[i].bottom	= m_rows[i].top + m_rows[i].height;
-			top = m_rows[i].bottom;
-		}
+		row.top		= top;
+		row.bottom	= row.top + row.height;
+		top = row.bottom + bdr_space_y;
 	}
 }
 
-void litehtml::table_grid::calc_rows_height(pixel_t blockHeight, pixel_t /*borderSpacingY*/)
+bool litehtml::table_grid::is_body(const table_section& section) const
 {
-	pixel_t min_table_height = 0;
+	return !section.el || !is_one_of(section.el->css().get_display(), display_table_header_group, display_table_footer_group);
+}
 
-	// compute vertical size inferred by cells
-	for (auto& row : m_rows)
+// No specification says how, so this follows Chromium.
+void litehtml::table_grid::grow_rows(int first, int end, pixel_t height, const row_growth& how)
+{
+	if(first >= end) return;
+	pixel_t rest = height;
+	for(int i = first; i < end; i++)
 	{
-		if (!row.css_height.is_predefined())
-		{
-			if (row.css_height.units() != css_units_percentage)
-			{
-				if (row.height < (pixel_t)row.css_height.val())
-				{
-					row.height = (pixel_t)row.css_height.val();
-				}
-			}
-		}
-		row.min_height = row.height;
-		min_table_height += row.height;
+		rest -= m_rows[i].height;
+		if(i > first) rest -= how.spacing;
+	}
+	if(rest <= 0) return;
+
+	// Rows with a percentage come first.
+	float percent_left = 100;
+	pixel_t missing = 0;
+	std::vector<pixel_t> asked(end - first, 0);
+	for(int i = first; i < end && how.percent_base > 0; i++)
+	{
+		if(!m_rows[i].percent) continue;
+		const float percent = std::min(*m_rows[i].percent, percent_left);
+		percent_left -= percent;
+		asked[i - first] = std::max((pixel_t) 0, how.percent_base * percent / 100 - m_rows[i].height);
+		missing += asked[i - first];
+	}
+	if(missing > 0)
+	{
+		const pixel_t share = std::min((pixel_t) 1, rest / missing);
+		for(int i = first; i < end; i++) m_rows[i].height += asked[i - first] * share;
+		rest -= missing * share;
+		if(rest <= 0) return;
 	}
 
-	//min_table_height += borderSpacingY * ((int) m_rows.size() + 1);
-
-	if (blockHeight > min_table_height)
+	const auto grow_evenly = [&](auto takes)
 	{
-		pixel_t extra_height = blockHeight - min_table_height;
-		int auto_count = 0; // number of rows with height=auto
-		for (auto& row : m_rows)
+		int count = 0;
+		for(int i = first; i < end; i++) count += takes(i) ? 1 : 0;
+		for(int i = first; i < end && count; i++)
 		{
-			if (!row.css_height.is_predefined() && row.css_height.units() == css_units_percentage)
-			{
-				row.height = row.css_height.calc_percent(blockHeight);
-				if (row.height < row.min_height)
-				{
-					row.height = row.min_height;
-				}
-
-				extra_height -= row.height - row.min_height;
-
-				if (extra_height <= 0) break;
-			}
-			else if (row.css_height.is_predefined())
-			{
-				auto_count++;
-			}
+			if(takes(i)) m_rows[i].height += rest / (pixel_t) count;
 		}
-		if (extra_height > 0)
+		return count > 0;
+	};
+	const auto grow_by_height = [&](auto takes)
+	{
+		pixel_t sum = 0;
+		for(int i = first; i < end; i++) sum += takes(i) ? m_rows[i].height : 0;
+		for(int i = first; i < end && sum > 0; i++)
 		{
-			if (auto_count)
-			{
-				// distribute height to the rows with height=auto
-				pixel_t extra_row_height = extra_height / (pixel_t) auto_count;
-				for (auto& row : m_rows)
-				{
-					if (row.css_height.is_predefined())
-					{
-						row.height += extra_row_height;
-					}
-				}
-			}
-			else
-			{
-				// We don't have rows with height=auto, so distribute height to all rows
-				if (!m_rows.empty())
-				{
-					pixel_t extra_row_height = extra_height / (pixel_t) m_rows.size();
-					for (auto& row : m_rows)
-					{
-						row.height += extra_row_height;
-					}
-				}
-			}
+			if(takes(i)) m_rows[i].height += rest * (m_rows[i].height / sum);
 		}
-		else if (extra_height < 0)
+		return sum > 0;
+	};
+	const auto is_empty = [&](int i) { return m_rows[i].height <= 0; };
+	const auto is_constrained = [&](int i) { return m_rows[i].is_constrained || (m_rows[i].percent && how.percent_base > 0); };
+
+	if(how.is_for_cell && grow_evenly([&](int i) { return i > first && m_rows[i].starts_rowspan; })) return;
+	if(grow_by_height([&](int i) { return !is_empty(i) && !is_constrained(i); })) return;
+	if(how.is_for_cell)
+	{
+		if(!grow_by_height([&](int i) { return !is_empty(i); })) m_rows[end - 1].height += rest;
+		return;
+	}
+	if(grow_evenly([&](int i) { return is_empty(i) && !is_constrained(i); })) return;
+	if(grow_evenly(is_empty)) return;
+	grow_by_height([](int) { return true; });
+}
+
+void litehtml::table_grid::calc_rows_height(pixel_t height, pixel_t spacing)
+{
+	row_growth how{0, true, spacing};
+
+	// What the cells need, the shortest spans first
+	struct spanning { int first; int end; pixel_t height; };
+	std::vector<spanning> spans;
+	for(int row = 0; row < m_rows_count; row++)
+	{
+		auto& own = m_rows[row];
+		own.height = 0;
+		const css_length& own_height = own.el_row->css().get_height();
+		if(!own_height.is_predefined() && own_height.units() != css_units_percentage)
 		{
-			extra_height = -extra_height;
-			for (auto row = m_rows.rbegin(); row < m_rows.rend() && extra_height > 0; row++)
-			{
-				if (row->height > row->min_height)
-				{
-					if (row->height - extra_height >= row->min_height)
-					{
-						row->height -= extra_height;
-						extra_height = 0;
-					}
-					else
-					{
-						extra_height -= row->height - row->min_height;
-						row->height = row->min_height;
-					}
-				}
-			}
+			own.height = own.el_row->src_el()->get_document()->to_pixels(own_height, own.el_row->css().get_font_metrics(), 0);
+		}
+		own.baseline = 0;
+		for(const auto& cell : m_cells[row])
+		{
+			if(cell.el && cell.el->is_baseline_cell()) own.baseline = std::max(own.baseline, cell.el->cell_baseline());
+		}
+		for(const auto& cell : m_cells[row])
+		{
+			if(!cell.el) continue;
+			const pixel_t lowered = cell.el->is_baseline_cell() ? own.baseline - cell.el->cell_baseline() : 0;
+			if(cell.rowspan <= 1) own.height = std::max(own.height, cell.el->height() + lowered);
+			else spans.push_back({row, row + cell.rowspan, cell.el->height() + lowered});
 		}
 	}
-}
+	std::stable_sort(spans.begin(), spans.end(), [](const spanning& a, const spanning& b) { return a.end - a.first < b.end - b.first; });
+	for(const auto& span : spans) grow_rows(span.first, span.end, span.height, how);
 
-//////////////////////////////////////////////////////////////////////////
-
-litehtml::pixel_t& litehtml::table_column_accessor_max_width::get( table_column& col )
-{
-	return col.max_width;
-}
-
-litehtml::pixel_t& litehtml::table_column_accessor_min_width::get( table_column& col )
-{
-	return col.min_width;
-}
-
-litehtml::pixel_t& litehtml::table_column_accessor_width::get( table_column& col )
-{
-	return col.width;
-}
-
-litehtml::table_row::table_row(pixel_t h, const std::shared_ptr<render_item>& row)
-{
-	min_height		= 0;
-	height			= h;
-	el_row			= row;
-	border_bottom	= 0;
-	border_top		= 0;
-	top				= 0;
-	bottom			= 0;
-	if (row)
+	// What the sections and the table add to that
+	how.is_for_cell = false;
+	const auto section_height = [&](const table_section& section)
 	{
-		css_height = row->src_el()->css().get_height();
+		pixel_t ret = 0;
+		for(int i = section.first; i < section.end; i++) ret += m_rows[i].height + (i > section.first ? spacing : 0);
+		return ret;
+	};
+	pixel_t rest = height;
+	pixel_t bodies = 0;
+	int bodies_count = 0;
+	bool has_bodies = false;
+	for(const auto& section : m_sections)
+	{
+		if(section.el)
+		{
+			const css_length& own_height = section.el->css().get_height();
+			if(!own_height.is_predefined() && own_height.units() != css_units_percentage)
+			{
+				grow_rows(section.first, section.end, section.el->get_document()->to_pixels(own_height, section.el->css().get_font_metrics(), 0), how);
+			}
+		}
+		has_bodies = has_bodies || is_body(section);
+		rest -= section_height(section) + (section.first > 0 ? spacing : 0);
+	}
+	if(m_rows_count)
+	{
+		rest -= spacing * 2;
+		how.percent_base = height - spacing * 2;
+	}
+	if(rest <= 0) return;
+	for(const auto& section : m_sections)
+	{
+		if(has_bodies && !is_body(section)) continue;
+		bodies += section_height(section);
+		bodies_count++;
+	}
+	for(const auto& section : m_sections)
+	{
+		if(has_bodies && !is_body(section)) continue;
+		const pixel_t own = section_height(section);
+		grow_rows(section.first, section.end, own + (bodies > 0 ? rest * (own / bodies) : rest / (pixel_t) bodies_count), how);
 	}
 }

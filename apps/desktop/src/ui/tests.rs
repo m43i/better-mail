@@ -923,7 +923,8 @@ fn newsletter_logo_and_lists_fit_the_centered_content_column() {
     let logo = bounds("Newsletter logo");
     let list = bounds("This list item");
     let ([x, _, w, _], _) = rt.presented("html-message").unwrap();
-    let left = f64::from(x + (w - 320.) / 2.);
+    // Behind the spacing and padding a table has unless it says otherwise.
+    let left = f64::from(x + (w - 320.) / 2.) + 3.;
     assert!(
         (logo.width() - 96.).abs() <= 1. && (logo.height() - 24.).abs() <= 1.,
         "logo {logo:?}"
@@ -933,7 +934,7 @@ fn newsletter_logo_and_lists_fit_the_centered_content_column() {
         "logo {logo:?} content starts at {left}"
     );
     assert!(
-        list.x1 <= left + 321. && list.height() > 25.,
+        list.x1 <= left + 315. && list.height() > 25.,
         "list {list:?}"
     );
 }

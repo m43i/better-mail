@@ -319,7 +319,7 @@ void litehtml::flex_line::init(pixel_t container_main_size, bool fit_container, 
 {
 	if(!fit_container)
 	{
-		distribute_free_space(container_main_size);
+		distribute_free_space(container_main_size - gaps());
 	}
 
 	cross_size = 0;
@@ -424,12 +424,10 @@ void litehtml::flex_line::init(pixel_t container_main_size, bool fit_container, 
 
 		for (auto &item: items)
 		{
-			pixel_t el_ret_width = item->el->render(0,
-												0,
-												self_size, fmt_ctx, false);
+			item->el->render_to_fit(0, 0, self_size, fmt_ctx);
 			item->el->render(0,
 							 0,
-							 self_size.new_width_height(el_ret_width - item->el->content_offset_width(),
+							 self_size.new_width_height(item->el->width() - item->el->content_offset_width(),
 														item->main_size - item->el->content_offset_height(),
 														containing_block_context::size_mode_exact_width |
 														containing_block_context::size_mode_exact_height),
@@ -450,6 +448,8 @@ litehtml::pixel_t litehtml::flex_line::calculate_items_position(pixel_t containe
 												  const containing_block_context &self_size,
 												  formatting_context *fmt_ctx)
 {
+	// Better Mail: the gaps are part of what the items take.
+	main_size += gaps();
 	/// Distribute main axis free space for auto-margins
 	pixel_t free_main_size = container_main_size - main_size;
 	distribute_main_auto_margins(free_main_size);
@@ -542,7 +542,7 @@ litehtml::pixel_t litehtml::flex_line::calculate_items_position(pixel_t containe
 			item_remainder -= distribute_step;
 		}
 		item->place(*this, main_pos, self_size, fmt_ctx);
-		main_pos += item->get_el_main_size() + add_after_item;
+		main_pos += item->get_el_main_size() + add_after_item + gap;
 		if(add_after_item > 0 && item_remainder > 0)
 		{
 			main_pos += distribute_step;

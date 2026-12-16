@@ -21,11 +21,33 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr& 
 	m_appearance	 = (appearance)			el->get_property<int>( _appearance_,		false,	appearance_none,			 offset(m_appearance));
 	m_box_sizing	 = (box_sizing)			el->get_property<int>( _box_sizing_,		false,	box_sizing_content_box,	 offset(m_box_sizing));
 	m_overflow		 = (overflow)			el->get_property<int>( _overflow_,		false,	overflow_visible,		 offset(m_overflow));
-	m_text_align	 = (text_align)			el->get_property<int>( _text_align_,		true,	text_align_left,			offset(m_text_align));
+	m_direction		 = (text_direction)		el->get_property<int>( _direction_,			true,	direction_ltr,			offset(m_direction));
+	m_text_align	 = (text_align)			el->get_property<int>( _text_align_,		true,	text_align_start,		offset(m_text_align));
+	if(m_text_align == text_align_header)
+	{
+		const auto parent = el->parent();
+		const auto inherited = parent ? parent->css().get_text_align() : text_align_start;
+		m_text_align = inherited == text_align_start ? text_align_center : inherited;
+	} else if(el->tag() == _table_ && m_text_align >= text_align_legacy_left)
+	{
+		m_text_align = text_align_start;
+	}
 	m_vertical_align = (vertical_align)		el->get_property<int>( _vertical_align_,	false,	va_baseline,				 offset(m_vertical_align));
 	m_text_transform = (text_transform)		el->get_property<int>( _text_transform_,	true,	text_transform_none,		 offset(m_text_transform));
 	m_white_space	 = (white_space)		el->get_property<int>( _white_space_,		true,	white_space_normal,		 offset(m_white_space));
 	m_caption_side	 = (caption_side)		el->get_property<int>( _caption_side_,	true,	caption_side_top,		 offset(m_caption_side));
+	m_table_layout	 = (table_layout)		el->get_property<int>( _table_layout_,	false,	table_layout_auto,		 offset(m_table_layout));
+	m_word_break	 = (word_break)			el->get_property<int>( _word_break_,		true,	word_break_normal,		 offset(m_word_break));
+	m_overflow_wrap	 = (overflow_wrap)		el->get_property<int>( _overflow_wrap_,	true,	overflow_wrap_normal,	 offset(m_overflow_wrap));
+
+	// Better Mail: the flex boxes of 2009 survive as the way to cut text off after some lines. One that
+	// stacks its children is a block.
+	if(is_one_of(m_display, display_flex, display_inline_flex) && el->get_property<int>(_is_legacy_flex_, false, 0, offset(m_line_clamp)) &&
+		el->get_property<int>(__webkit_box_orient_, false, 0, offset(m_line_clamp)))
+	{
+		m_display = m_display == display_flex ? display_block : display_inline_block;
+		m_line_clamp = el->get_property<int>(__webkit_line_clamp_, false, 0, offset(m_line_clamp));
+	}
 
 	// https://www.w3.org/TR/CSS22/visuren.html#dis-pos-flo
 	if (m_display == display_none)
@@ -104,6 +126,10 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr& 
 		} else if(el->is_replaced() && m_display == display_inline)
 		{
 			m_display = display_inline_block;
+		} else if(el->is_replaced() && m_display >= display_table_caption && m_display <= display_table_row_group)
+		{
+			// Better Mail: a picture is no part of a table.
+			m_display = display_block;
 		}
 	}
 	// 5. Otherwise, the remaining 'display' property values apply as specified.
@@ -136,16 +162,30 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr& 
 	m_css_margins.right  = el->get_property<css_length>(_margin_right_,  false, 0, offset(m_css_margins.right));
 	m_css_margins.top    = el->get_property<css_length>(_margin_top_,    false, 0, offset(m_css_margins.top));
 	m_css_margins.bottom = el->get_property<css_length>(_margin_bottom_, false, 0, offset(m_css_margins.bottom));
+	// Better Mail: only tables and captions have margins, what is inside a table does not.
+	if(is_one_of(m_display, display_table_cell, display_table_row, display_table_row_group, display_table_header_group, display_table_footer_group))
+	{
+		m_css_margins = css_margins();
+	}
+
+	m_is_top_margin_quirky    = m_css_margins.top.units() == css_units_quirky_em;
+	m_is_bottom_margin_quirky = m_css_margins.bottom.units() == css_units_quirky_em;
 
 	doc->cvt_units(m_css_margins.left,	 m_font_metrics, 0);
 	doc->cvt_units(m_css_margins.right,	 m_font_metrics, 0);
 	doc->cvt_units(m_css_margins.top,	 m_font_metrics, 0);
 	doc->cvt_units(m_css_margins.bottom, m_font_metrics, 0);
 
+	m_border_collapse = (border_collapse) el->get_property<int>(_border_collapse_, true, border_collapse_separate, offset(m_border_collapse));
 	m_css_padding.left   = el->get_property<css_length>(_padding_left_,   false, 0, offset(m_css_padding.left));
 	m_css_padding.right  = el->get_property<css_length>(_padding_right_,  false, 0, offset(m_css_padding.right));
 	m_css_padding.top    = el->get_property<css_length>(_padding_top_,    false, 0, offset(m_css_padding.top));
 	m_css_padding.bottom = el->get_property<css_length>(_padding_bottom_, false, 0, offset(m_css_padding.bottom));
+	if(m_border_collapse == border_collapse_collapse && is_one_of(m_display, display_table, display_inline_table))
+	{
+		// A table whose cells share its border has no padding (CSS 2.2, 17.6.2)
+		m_css_padding.left = m_css_padding.right = m_css_padding.top = m_css_padding.bottom = css_length(0);
+	}
 
 	doc->cvt_units(m_css_padding.left,	 m_font_metrics, 0);
 	doc->cvt_units(m_css_padding.right,	 m_font_metrics, 0);
@@ -161,6 +201,22 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr& 
 	m_css_borders.right.style  = (border_style) el->get_property<int>(_border_right_style_,  false, border_style_none, offset(m_css_borders.right.style));
 	m_css_borders.top.style    = (border_style) el->get_property<int>(_border_top_style_,    false, border_style_none, offset(m_css_borders.top.style));
 	m_css_borders.bottom.style = (border_style) el->get_property<int>(_border_bottom_style_, false, border_style_none, offset(m_css_borders.bottom.style));
+
+	// Better Mail: a shaded border without a colour of its own (that of `<hr>`) is light grey, except
+	// on tables, which shade the text's colour.
+	if(!is_one_of(m_display, display_table, display_inline_table, display_table_cell))
+	{
+		const auto shade = [&](css_border& side, string_id name, uint_ptr member_offset)
+		{
+			if(!is_one_of(side.style, border_style_inset, border_style_outset, border_style_groove, border_style_ridge)) return;
+			const auto own = el->get_property<web_color>(name, false, web_color::current_color, member_offset);
+			if(own.is_current_color) side.color = web_color(0xee, 0xee, 0xee);
+		};
+		shade(m_css_borders.left, _border_left_color_, offset(m_css_borders.left.color));
+		shade(m_css_borders.right, _border_right_color_, offset(m_css_borders.right.color));
+		shade(m_css_borders.top, _border_top_color_, offset(m_css_borders.top.color));
+		shade(m_css_borders.bottom, _border_bottom_color_, offset(m_css_borders.bottom.color));
+	}
 
 	m_css_borders.left.width   = el->get_property<css_length>(_border_left_width_,   false, border_width_medium_value, offset(m_css_borders.left.width));
 	m_css_borders.right.width  = el->get_property<css_length>(_border_right_width_,  false, border_width_medium_value, offset(m_css_borders.right.width));
@@ -202,7 +258,6 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr& 
 	doc->cvt_units( m_css_borders.radius.bottom_right_x,		m_font_metrics, 0);
 	doc->cvt_units( m_css_borders.radius.bottom_right_y,		m_font_metrics, 0);
 
-	m_border_collapse = (border_collapse) el->get_property<int>(_border_collapse_, true, border_collapse_separate, offset(m_border_collapse));
 
 	m_css_border_spacing_x = el->get_property<css_length>(__litehtml_border_spacing_x_, true, 0, offset(m_css_border_spacing_x));
 	m_css_border_spacing_y = el->get_property<css_length>(__litehtml_border_spacing_y_, true, 0, offset(m_css_border_spacing_y));
@@ -242,6 +297,13 @@ void litehtml::css_properties::compute(const html_tag* el, const document::ptr& 
 
 	m_list_style_type     = (list_style_type)     el->get_property<int>(_list_style_type_,     true, list_style_type_disc,        offset(m_list_style_type));
 	m_list_style_position = (list_style_position) el->get_property<int>(_list_style_position_, true, list_style_position_outside, offset(m_list_style_position));
+	// Better Mail: an item without a list has its marker inside, as browsers do for old pages.
+	if(m_display == display_list_item && doc->mode() == quirks_mode && el->tag() == _li_)
+	{
+		element::ptr list = el->parent();
+		while(list && !is_one_of(list->tag(), _ul_, _ol_)) list = list->parent();
+		if(!list) m_list_style_position = list_style_position_inside;
+	}
 
 	m_list_style_image = el->get_property<string>(_list_style_image_, true, "", offset(m_list_style_image));
 	if (!m_list_style_image.empty())
@@ -264,17 +326,15 @@ litehtml::web_color litehtml::css_properties::get_color_property(const html_tag*
 	return color;
 }
 
-static const litehtml::pixel_t font_size_table[8][7] =
+// Better Mail: the sizes behind the keywords, the way browsers have them. Monospace text is smaller.
+static litehtml::pixel_t keyword_font_size(int keyword, litehtml::pixel_t medium, bool is_monospace, bool is_quirks_mode)
 {
-		{ 9,    9,     9,     9,    11,    14,    18},
-		{ 9,    9,     9,    10,    12,    15,    20},
-		{ 9,    9,     9,    11,    13,    17,    22},
-		{ 9,    9,    10,    12,    14,    18,    24},
-		{ 9,    9,    10,    13,    16,    20,    26},
-		{ 9,    9,    11,    14,    17,    21,    28},
-		{ 9,   10,    12,    15,    17,    23,    30},
-		{ 9,   10,    13,    16,    18,    24,    32}
-};
+	using litehtml::pixel_t;
+	static constexpr pixel_t proportional[]		= {9, 10, 13, 16, 18, 24, 32, 48};
+	static constexpr pixel_t monospace[]		= {9, 10, 12, 13, 16, 20, 26, 39};
+	static constexpr pixel_t quirky_monospace[]	= {9, 9, 10, 13, 16, 20, 26, 40};
+	return (is_monospace ? is_quirks_mode ? quirky_monospace : monospace : proportional)[keyword] * medium / 16;
+}
 
 void litehtml::css_properties::compute_font(const html_tag* el, const document::ptr& doc)
 {
@@ -294,74 +354,46 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
 
 	pixel_t font_size = parent_sz;
 
-	if(sz.is_predefined())
+	m_font_family = el->get_property<string>(_font_family_, true, doc->container()->get_default_font_name(), offset(m_font_family));
+
+	// A size that goes back to a keyword depends on the font: monospace text is smaller.
+	const bool is_monospace = m_font_family == "monospace";
+	const bool was_monospace = el_parent && el_parent->css().m_font_family == "monospace";
+	const css_length none = css_length::predef_value(-1);
+	const css_length own = el->get_property<css_length>(_font_size_, false, none, offset(m_font_size));
+	const bool is_inherited = own.is_predefined() && own.predef() < 0;
+	const bool is_relative = own.is_predefined() ? is_one_of(own.predef(), font_size_smaller, font_size_larger) :
+			is_one_of(own.units(), css_units_percentage, css_units_em);
+	m_font_size_origin = is_inherited || is_relative ? (el_parent ? el_parent->css().m_font_size_origin : (int) font_size_medium) :
+			own.is_predefined() ? own.predef() : (int) font_size_is_given;
+	if(is_relative && m_font_size_origin != font_size_is_given)
 	{
-		int idx_in_table = round_f(doc_font_size - 9);
-		if(idx_in_table >= 0 && idx_in_table <= 7)
-		{
-			if(sz.predef() >= font_size_xx_small && sz.predef() <= font_size_xx_large)
-			{
-				font_size = font_size_table[idx_in_table][sz.predef()];
-			} else if(sz.predef() == font_size_smaller)
-			{
-				font_size = parent_sz / (pixel_t) 1.2;
-			}  else if(sz.predef() == font_size_larger)
-			{
-				font_size = parent_sz * (pixel_t) 1.2;
-			} else
-			{
-				font_size = parent_sz;
-			}
-		} else
-		{
-			switch(sz.predef())
-			{
-				case font_size_xx_small:
-					font_size = doc_font_size * 3 / 5;
-					break;
-				case font_size_x_small:
-					font_size = doc_font_size * 3 / 4;
-					break;
-				case font_size_small:
-					font_size = doc_font_size * 8 / 9;
-					break;
-				case font_size_large:
-					font_size = doc_font_size * 6 / 5;
-					break;
-				case font_size_x_large:
-					font_size = doc_font_size * 3 / 2;
-					break;
-				case font_size_xx_large:
-					font_size = doc_font_size * 2;
-					break;
-				case font_size_smaller:
-					font_size = parent_sz / (pixel_t) 1.2;
-					break;
-				case font_size_larger:
-					font_size = parent_sz * (pixel_t) 1.2;
-					break;
-				default:
-					font_size = parent_sz;
-					break;
-			}
-		}
+		m_font_size_origin = font_size_is_scaled;
+	}
+
+	if(m_font_size_origin >= 0)
+	{
+		font_size = keyword_font_size(m_font_size_origin, doc_font_size, is_monospace, doc->mode() == quirks_mode);
+	} else if(sz.is_predefined())
+	{
+		font_size = sz.predef() == font_size_smaller ? parent_sz / (pixel_t) 1.2 : parent_sz * (pixel_t) 1.2;
+	} else if(sz.units() == css_units_percentage)
+	{
+		font_size = sz.calc_percent(parent_sz);
 	} else
 	{
-		if(sz.units() == css_units_percentage)
-		{
-			font_size = sz.calc_percent(parent_sz);
-		} else
-		{
-			font_metrics fm;
-			fm.x_height = fm.font_size = parent_sz;
-			font_size = doc->to_pixels(sz, fm, 0);
-		}
+		font_metrics fm;
+		fm.x_height = fm.font_size = parent_sz;
+		font_size = doc->to_pixels(sz, fm, 0);
+	}
+	if(m_font_size_origin == font_size_is_scaled && is_monospace != was_monospace)
+	{
+		font_size *= is_monospace ? 13 / (pixel_t) 16 : 16 / (pixel_t) 13;
 	}
 
 	m_font_size = (float)font_size;
 
 	// initialize font
-	m_font_family		=              el->get_property<string>(    _font_family_,		true, doc->container()->get_default_font_name(),	offset(m_font_family));
 	m_font_weight		=              el->get_property<css_length>(_font_weight_,		true, css_length::predef_value(font_weight_normal), offset(m_font_weight));
 	m_font_style		= (font_style) el->get_property<int>(       _font_style_,		true, font_style_normal,							offset(m_font_style));
 	bool propagate_decoration = !is_one_of(m_display, display_inline_block, display_inline_table, display_inline_flex) &&
@@ -435,7 +467,8 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
 
 	font_description descr;
 	descr.family 				= m_font_family;
-	descr.size					= std::round(font_size);
+	// Better Mail: browsers do not round font sizes.
+	descr.size					= font_size;
 	descr.style					= m_font_style;
 	descr.weight				= (int) m_font_weight.val();
 	descr.decoration_line		= m_text_decoration_line;
@@ -461,6 +494,9 @@ void litehtml::css_properties::compute_font(const html_tag* el, const document::
 	doc->cvt_units(m_word_spacing, metrics, 0);
 	descr.letter_spacing = m_letter_spacing.val();
 	m_font = doc->get_font(descr, &m_font_metrics);
+
+	m_vertical_align_by = el->get_property<css_length>(_vertical_align_by_, false, css_length::predef_value(), offset(m_vertical_align_by));
+	doc->cvt_units(m_vertical_align_by, m_font_metrics, 0);
 }
 
 void litehtml::css_properties::compute_background(const html_tag* el, const document::ptr& doc)
@@ -518,6 +554,11 @@ void litehtml::css_properties::compute_flex(const html_tag* el, const document::
 	{
 		m_flex_direction = (flex_direction) el->get_property<int>(_flex_direction_, false, flex_direction_row, offset(m_flex_direction));
 		m_flex_wrap = (flex_wrap) el->get_property<int>(_flex_wrap_, false, flex_wrap_nowrap, offset(m_flex_wrap));
+
+		m_row_gap = el->get_property<css_length>(_row_gap_, false, 0, offset(m_row_gap));
+		m_column_gap = el->get_property<css_length>(_column_gap_, false, 0, offset(m_column_gap));
+		doc->cvt_units(m_row_gap, m_font_metrics, 0);
+		doc->cvt_units(m_column_gap, m_font_metrics, 0);
 
 		m_flex_justify_content = (flex_justify_content) el->get_property<int>(_justify_content_, false, flex_justify_content_flex_start, offset(m_flex_justify_content));
 		m_flex_align_items = (flex_align_items) el->get_property<int>(_align_items_, false, flex_align_items_normal, offset(m_flex_align_items));

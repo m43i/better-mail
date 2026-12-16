@@ -65,6 +65,7 @@ namespace litehtml
 		bool				set_class(const char* pclass, bool add) override;
 		bool				is_replaced() const override;
 		void				compute_styles(bool recursive = true) override;
+		void				kern_words();
 		void				draw(uint_ptr hdc, pixel_t x, pixel_t y, const position *clip, const std::shared_ptr<render_item> &ri) override;
 		void				draw_background(uint_ptr hdc, pixel_t x, pixel_t y, const position *clip,
 									const std::shared_ptr<render_item> &ri) override;
@@ -101,6 +102,7 @@ namespace litehtml
 		bool				is_nth_last_child(const element::ptr& el, int num, int off, bool of_type, const css_selector::vector& selector_list) const override;
 		bool				is_only_child(const element::ptr& el, bool of_type) const override;
 		const background*	get_background(bool own_only = false) override;
+		pixel_t				inside_marker_width() override;
 
 		string				dump_get_name() override;
 
@@ -112,6 +114,8 @@ namespace litehtml
 
 		void map_to_pixel_length_property(string_id prop_name, string attr_value);
 		void map_to_pixel_length_property_with_default_value(string_id prop_name, string attr_value, int default_value);
+		// Better Mail: the align attribute of elements that hold blocks.
+		void map_align_property(string value);
 		void map_to_dimension_property(string_id prop_name, string attr_value);
 		void map_to_dimension_property_ignoring_zero(string_id prop_name, string attr_value);
 
@@ -138,7 +142,7 @@ namespace litehtml
 		{
 			return value.get<Type>();
 		}
-		else if (inherited || value.is<inherit>())
+		else if ((inherited && !value.is<initial>()) || value.is<inherit>())
 		{
 			if (auto _parent = parent())
 			{

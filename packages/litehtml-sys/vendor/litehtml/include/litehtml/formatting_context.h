@@ -30,8 +30,12 @@ namespace litehtml
 			m_current_top -= y;
 		}
 
-		void add_float(const std::shared_ptr<render_item> &el, pixel_t min_width, int context);
-		void clear_floats(int context);
+		void add_float(const std::shared_ptr<render_item> &el);
+		// Better Mail: the top of the lowest float so far
+		pixel_t last_float_top() const;
+		bool has_floats() const { return !m_floats_left.empty() || !m_floats_right.empty(); }
+		// Better Mail: the bottom of the next float that ends below `top`.
+		bool next_float_bottom(pixel_t top, pixel_t& bottom) const;
 		pixel_t find_next_line_top( pixel_t top, pixel_t width, pixel_t def_right );
 		pixel_t get_floats_height(element_float el_float = float_none) const;
 		pixel_t get_left_floats_height() const;
@@ -44,10 +48,7 @@ namespace litehtml
 		}
 		pixel_t get_line_right( pixel_t y, pixel_t def_right );
 		pixel_t get_cleared_top(const std::shared_ptr<render_item> &el, pixel_t line_top) const;
-		void update_floats(pixel_t dy, const std::shared_ptr<render_item> &parent);
 		void apply_relative_shift(const containing_block_context &containing_block_size);
-		pixel_t find_min_left(pixel_t y, int context_idx);
-		pixel_t find_min_right(pixel_t y, pixel_t right, int context_idx);
 	};
 }
 

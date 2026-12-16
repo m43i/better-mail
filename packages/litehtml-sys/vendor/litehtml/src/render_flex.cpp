@@ -71,16 +71,19 @@ litehtml::pixel_t litehtml::render_item_flex::_render_content(pixel_t x, pixel_t
 	{
 		if(is_row_direction)
 		{
-			ret_width += ln.base_size;
+			ret_width += ln.base_size + ln.gaps();
 		}
 		ln.init(container_main_size, fit_container, is_row_direction, self_size, fmt_ctx);
 		sum_cross_size += ln.cross_size;
-		sum_main_size = std::max(sum_main_size, ln.main_size);
+		sum_main_size = std::max(sum_main_size, ln.main_size + ln.gaps());
 		if(reverse)
 		{
 			ln.items.reverse();
 		}
 	}
+
+	const pixel_t cross_gap = is_row_direction ? css().get_row_gap().calc_percent(0) : css().get_column_gap().calc_percent(self_size.render_width);
+	if(!m_lines.empty()) sum_cross_size += cross_gap * (pixel_t) (m_lines.size() - 1);
 
 	pixel_t free_cross_size = 0;
 	bool is_wrap_reverse = css().get_flex_wrap() == flex_wrap_wrap_reverse;
@@ -199,7 +202,7 @@ litehtml::pixel_t litehtml::render_item_flex::_render_content(pixel_t x, pixel_t
 	{
 		line_pos += add_before_line;
 		ln.cross_start = line_pos;
-		line_pos += ln.cross_size + add_after_line;
+		line_pos += ln.cross_size + add_after_line + cross_gap;
 	}
 
 	/// Fix justify-content property
@@ -246,8 +249,10 @@ std::list<litehtml::flex_line> litehtml::render_item_flex::get_lines(const liteh
 		reverse_main = css().get_flex_direction() == flex_direction_column_reverse;
 	}
 
+	const pixel_t gap = is_row_direction ? css().get_column_gap().calc_percent(self_size.render_width) : css().get_row_gap().calc_percent(0);
 	std::list<flex_line> lines;
 	flex_line line(reverse_main, reverse_cross);
+	line.gap = gap;
 	std::list<std::shared_ptr<flex_item>> items;
 	int src_order = 0;
 	bool sort_required = false;
@@ -255,6 +260,12 @@ std::list<litehtml::flex_line> litehtml::render_item_flex::get_lines(const liteh
 
 	for( auto& el : m_children)
 	{
+		// Better Mail: what is taken out of the flow takes no part.
+		if(is_one_of(el->css().get_position(), element_position_absolute, element_position_fixed))
+		{
+			el->render_to_fit(0, 0, self_size, fmt_ctx);
+			continue;
+		}
 		std::shared_ptr<flex_item> item = nullptr;
 		if(is_row_direction)
 		{
@@ -293,10 +304,11 @@ std::list<litehtml::flex_line> litehtml::render_item_flex::get_lines(const liteh
 	// Add flex items to lines
 	for(auto& item : items)
 	{
-		if(!line.items.empty() && !single_line && line.main_size + item->main_size > container_main_size)
+		if(!line.items.empty() && !single_line && line.main_size + line.gaps() + gap + item->main_size > container_main_size)
 		{
 			lines.emplace_back(line);
 			line = flex_line(reverse_main, reverse_cross);
+			line.gap = gap;
 		}
 		line.base_size += item->base_size;
 		line.main_size += item->main_size;
@@ -348,7 +360,8 @@ std::shared_ptr<litehtml::render_item> litehtml::render_item_flex::init()
 
     for (const auto& el : m_children)
     {
-        if(el->src_el()->css().get_display() == display_inline_text)
+        // Better Mail: line breaks belong to the text around them.
+        if(el->src_el()->css().get_display() == display_inline_text || el->src_el()->is_break())
         {
             if(!inlines.empty())
             {
@@ -381,6 +394,7 @@ std::shared_ptr<litehtml::render_item> litehtml::render_item_flex::init()
     }
     convert_inlines();
     children() = new_children;
+    src_el()->add_render(shared_from_this());
 
     return shared_from_this();
 }

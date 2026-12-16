@@ -38,17 +38,17 @@ body {
 
 p {
 	display:block; 
-	margin-top:1em; 
-	margin-bottom:1em;
+	margin-top:1__qem; 
+	margin-bottom:1__qem;
 }
 
 b, strong {
 	display:inline; 
-	font-weight:bold;
+	font-weight:bolder;
 }
 
-i, em, cite {
-	display:inline; 
+i, em, cite, var, dfn, address {
+
 	font-style:italic;
 }
 
@@ -62,7 +62,7 @@ del, s, strike {
 
 center 
 {
-	text-align:center;
+	text-align:-webkit-center;
 	display:block;
 }
 
@@ -73,48 +73,60 @@ a:link
 	cursor: pointer;
 }
 
-h1, h2, h3, h4, h5, h6, div {
+h1, h2, h3, h4, h5, h6, div, address, main, search, details, summary, fieldset {
 	display:block;
+}
+
+nobr {
+	white-space: nowrap;
+}
+
+small {
+	font-size: smaller;
+}
+
+big {
+	font-size: larger;
 }
 
 h1 {
 	font-weight:bold; 
-	margin-top:0.67em; 
-	margin-bottom:0.67em; 
+	margin-top:0.67__qem; 
+	margin-bottom:0.67__qem; 
 	font-size: 2em;
 }
 
 h2 {
 	font-weight:bold; 
-	margin-top:0.83em; 
-	margin-bottom:0.83em; 
+	margin-top:0.83__qem; 
+	margin-bottom:0.83__qem; 
 	font-size: 1.5em;
 }
 
 h3 {
 	font-weight:bold; 
-	margin-top:1em; 
-	margin-bottom:1em; 
+	margin-top:1__qem; 
+	margin-bottom:1__qem; 
 	font-size:1.17em;
 }
 
 h4 {
 	font-weight:bold; 
-	margin-top:1.33em; 
-	margin-bottom:1.33em
+	margin-top:1.33__qem; 
+	margin-bottom:1.33__qem
 }
 
 h5 {
 	font-weight:bold; 
-	margin-top:1.67em; 
-	margin-bottom:1.67em;
+	margin-top:1.67__qem; 
+	margin-bottom:1.67__qem;
 	font-size:.83em;
 }
 
 h6 {
 	font-weight:bold; 
-	margin-top:2.33em; 
-	margin-bottom:2.33em;
+	margin-top:2.33__qem; 
+	margin-bottom:2.33__qem;
 	font-size:.67em;
 } 
 
@@ -157,12 +169,14 @@ img[align="left"]
 
 hr {
 	display: block;
+	color: gray;
 	margin-top: 0.5em;
 	margin-bottom: 0.5em;
 	margin-left: auto;
 	margin-right: auto;
 	border-style: inset;
-	border-width: 1px
+	border-width: 1px;
+	overflow: hidden;
 }
 
 
@@ -172,18 +186,30 @@ table {
 	display: table;
 	border-collapse: separate;
 	border-spacing: 2px;
-	border-top-color:gray;
-	border-left-color:gray;
-	border-bottom-color:black;
-	border-right-color:black;
-	font-size: medium;
-	font-weight: normal;
-	font-style: normal;
+	box-sizing: border-box;
+	text-indent: 0;
 }
 
 tbody, tfoot, thead {
 	display:table-row-group;
 	vertical-align:middle;
+	border-color: inherit;
+}
+
+thead {
+	display:table-header-group;
+}
+
+tfoot {
+	display:table-footer-group;
+}
+
+colgroup {
+	display: table-column-group;
+}
+
+col {
+	display: table-column;
 }
 
 tr {
@@ -195,31 +221,56 @@ tr {
 td, th {
 	display: table-cell;
 	vertical-align: inherit;
-	border-width:1px;
 	padding:1px;
 }
 
 th {
 	font-weight: bold;
+	text-align: -internal-center;
 }
 
 table[border] {
-	border-style:solid;
+	border-style:outset;
 }
 
 table[border^="0"] {
 	border-style:none;
 }
 
-table[border] td, table[border] th {
-	border-style:solid;
-	border-top-color:black;
-	border-left-color:black;
-	border-bottom-color:gray;
-	border-right-color:gray;
+table[border] > tr > td,
+table[border] > tr > th,
+table[border] > tbody > tr > td,
+table[border] > tbody > tr > th,
+table[border] > thead > tr > td,
+table[border] > thead > tr > th,
+table[border] > tfoot > tr > td,
+table[border] > tfoot > tr > th {
+	border-width:1px;
+	border-style:inset;
+	border-color:inherit;
 }
 
-table[border^="0"] td, table[border^="0"] th {
+table[bordercolor],
+table[bordercolor] > tr > td,
+table[bordercolor] > tr > th,
+table[bordercolor] > tbody > tr > td,
+table[bordercolor] > tbody > tr > th,
+table[bordercolor] > thead > tr > td,
+table[bordercolor] > thead > tr > th,
+table[bordercolor] > tfoot > tr > td,
+table[bordercolor] > tfoot > tr > th {
+	border-style:solid;
+}
+
+table[border^="0"] > tr > td,
+table[border^="0"] > tr > th,
+table[border^="0"] > tbody > tr > td,
+table[border^="0"] > tbody > tr > th,
+table[border^="0"] > thead > tr > td,
+table[border^="0"] > thead > tr > th,
+table[border^="0"] > tfoot > tr > td,
+table[border^="0"] > tfoot > tr > th {
+	border-width:medium;
 	border-style:none;
 }
 
@@ -252,7 +303,7 @@ pre, xmp, plaintext, listing {
 	display: block;
 	font-family: monospace;
 	white-space: pre;
-	margin: 1em 0
+	margin: 1__qem 0
 }
 
 /***************** LISTS ********************/
@@ -260,8 +311,8 @@ pre, xmp, plaintext, listing {
 ul, menu, dir {
 	display: block;
 	list-style-type: disc;
-	margin-top: 1em;
-	margin-bottom: 1em;
+	margin-top: 1__qem;
+	margin-bottom: 1__qem;
 	margin-left: 0;
 	margin-right: 0;
 	padding-left: 40px
@@ -270,8 +321,8 @@ ul, menu, dir {
 ol {
 	display: block;
 	list-style-type: decimal;
-	margin-top: 1em;
-	margin-bottom: 1em;
+	margin-top: 1__qem;
+	margin-bottom: 1__qem;
 	margin-left: 0;
 	margin-right: 0;
 	padding-left: 40px
@@ -296,8 +347,8 @@ dd {
 
 dl {
 	display: block;
-	margin-top: 1em;
-	margin-bottom: 1em;
+	margin-top: 1__qem;
+	margin-bottom: 1__qem;
 	margin-left: 0;
 	margin-right: 0;
 }
@@ -313,8 +364,8 @@ ol ul, ul ol, ul ul, ol ol {
 
 blockquote {
 	display: block;
-	margin-top: 1em;
-	margin-bottom: 1em;
+	margin-top: 1__qem;
+	margin-bottom: 1__qem;
 	margin-left: 40px;
 	margin-right: 40px;
 }
@@ -323,7 +374,7 @@ blockquote {
 
 form {
 	display: block;
-	margin-top: 0em;
+	margin-top: 0__qem;
 }
 
 option {
@@ -361,14 +412,37 @@ sup {
 
 figure {
 	display: block;
-	margin-top: 1em;
-	margin-bottom: 1em;
+	margin-top: 1__qem;
+	margin-bottom: 1__qem;
 	margin-left: 40px;
 	margin-right: 40px;
 }
 
 figcaption {
 	display: block;
+}
+
+)##";
+
+// Better Mail: what a page without a proper document type gets on top, as most old newsletters do.
+// https://html.spec.whatwg.org/multipage/rendering.html#tables-2
+const char* const quirks_css = R"##(
+
+table {
+	font-size: medium;
+	font-weight: normal;
+	font-style: normal;
+	line-height: normal;
+	white-space: normal;
+	text-align: start;
+}
+
+img[align="left"] {
+	margin-right: 3px;
+}
+
+img[align="right"] {
+	margin-left: 3px;
 }
 
 )##"; }

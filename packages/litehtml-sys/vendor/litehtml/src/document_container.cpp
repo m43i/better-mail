@@ -1,5 +1,6 @@
 #include "utf8_strings.h"
 #include "document_container.h"
+#include "line_break.h"
 
 void litehtml::document_container::split_text(const char* text, const std::function<void(const char*)>& on_word, const std::function<void(const char*)>& on_space)
 {
@@ -18,17 +19,12 @@ void litehtml::document_container::split_text(const char* text, const std::funct
 			on_space(utf32_to_utf8(str));
 			str.clear();
 		}
-		// CJK character range
-		else if (c >= 0x4E00 && c <= 0x9FCC)
+		// Better Mail: a word ends wherever a browser can end the line, not only at spaces.
+		else if (!str.empty() && can_break_between(str.size() > 1 ? str[str.size() - 2] : 0, str.back(), c))
 		{
-			if (!str.empty())
-			{
-				on_word(utf32_to_utf8(str));
-				str.clear();
-			}
-			str += c;
 			on_word(utf32_to_utf8(str));
 			str.clear();
+			str += c;
 		}
 		else
 		{

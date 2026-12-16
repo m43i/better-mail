@@ -108,6 +108,42 @@ struct css_token
 		}
 	}
 
+	// Better Mail: blocks nest whole rule sets, so moving a token must not copy them.
+	css_token(css_token&& token) noexcept : type(token.type), str(std::move(token.str)), repr(std::move(token.repr))
+	{
+		switch (type)
+		{
+		case HASH:
+			hash_type = token.hash_type;
+			break;
+
+		case NUMBER:
+		case PERCENTAGE:
+		case DIMENSION:
+			n = token.n;
+			break;
+
+		case CV_FUNCTION:
+		case CURLY_BLOCK:
+		case ROUND_BLOCK:
+		case SQUARE_BLOCK:
+			new(&value) vector(std::move(token.value));
+			break;
+
+		default:;
+		}
+	}
+
+	css_token& operator=(css_token&& token) noexcept
+	{
+		if (this != &token)
+		{
+			this->~css_token();
+			new(this) css_token(std::move(token));
+		}
+		return *this;
+	}
+
 	css_token& operator=(const css_token& token)
 	{
 		this->~css_token();

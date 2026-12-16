@@ -4,889 +4,385 @@
 #include "render_item.h"
 #include "types.h"
 #include <algorithm>
+#include <cmath>
 
-//////////////////////////////////////////////////////////////////////////////////////////
+using namespace litehtml;
 
-litehtml::line_box_item::~line_box_item() = default;
-
-void litehtml::line_box_item::place_to(pixel_t x, pixel_t y)
+namespace
 {
-	m_element->pos().x = x + m_element->content_offset_left();
-	m_element->pos().y = y + m_element->content_offset_top();
-}
-
-litehtml::position& litehtml::line_box_item::pos()
-{
-	return m_element->pos();
-}
-
-
-litehtml::pixel_t litehtml::line_box_item::width() const
-{
-	return m_element->width();
-}
-
-litehtml::pixel_t litehtml::line_box_item::top() const
-{
-	return m_element->top();
-}
-
-litehtml::pixel_t litehtml::line_box_item::bottom() const
-{
-	return m_element->bottom();
-}
-
-litehtml::pixel_t litehtml::line_box_item::right() const
-{
-	return m_element->right();
-}
-
-litehtml::pixel_t litehtml::line_box_item::left() const
-{
-	return m_element->left();
-}
-
-litehtml::pixel_t litehtml::line_box_item::height() const
-{
-	return m_element->height();
-}
-
-void litehtml::line_box_item::y_shift(pixel_t shift)
-{
-	m_element->y_shift(shift);
-}
-
-//////////////////////////////////////////////////////////////////////////////////////////
-
-litehtml::lbi_start::lbi_start(const std::shared_ptr<render_item>& element) : line_box_item(element)
-{
-	m_pos.height = m_element->src_el()->css().get_font_metrics().height;
-	m_pos.width = m_element->content_offset_left();
-}
-
-litehtml::lbi_start::~lbi_start() = default;
-
-void litehtml::lbi_start::place_to(pixel_t x, pixel_t y)
-{
-	m_pos.x = x + m_element->content_offset_left();
-	m_pos.y = y;
-}
-
-litehtml::pixel_t litehtml::lbi_start::width() const
-{
-	return m_pos.width;
-}
-
-litehtml::pixel_t litehtml::lbi_start::top() const
-{
-	return m_pos.y;
-}
-
-litehtml::pixel_t litehtml::lbi_start::bottom() const
-{
-	return m_pos.y + m_pos.height;
-}
-
-litehtml::pixel_t litehtml::lbi_start::right() const
-{
-	return m_pos.x;
-}
-
-litehtml::pixel_t litehtml::lbi_start::left() const
-{
-	return m_pos.x - m_element->content_offset_left();
-}
-
-litehtml::pixel_t litehtml::lbi_start::height() const
-{
-	return m_pos.height;
-}
-
-//////////////////////////////////////////////////////////////////////////////////////////
-
-litehtml::lbi_end::lbi_end(const std::shared_ptr<render_item>& element) : lbi_start(element)
-{
-	m_pos.height = m_element->src_el()->css().get_font_metrics().height;
-	m_pos.width = m_element->content_offset_right();
-}
-
-litehtml::lbi_end::~lbi_end() = default;
-
-void litehtml::lbi_end::place_to(pixel_t x, pixel_t y)
-{
-	m_pos.x = x;
-	m_pos.y = y;
-}
-
-litehtml::pixel_t litehtml::lbi_end::right() const
-{
-	return m_pos.x + m_pos.width;
-}
-
-litehtml::pixel_t litehtml::lbi_end::left() const
-{
-	return m_pos.x;
-}
-
-//////////////////////////////////////////////////////////////////////////////////////////
-
-litehtml::lbi_continue::lbi_continue(const std::shared_ptr<render_item>& element) : lbi_start(element)
-{
-	m_pos.height = m_element->src_el()->css().get_font_metrics().height;
-	m_pos.width = 0;
-}
-
-litehtml::lbi_continue::~lbi_continue() = default;
-
-void litehtml::lbi_continue::place_to(pixel_t x, pixel_t y)
-{
-	m_pos.x = x;
-	m_pos.y = y;
-}
-
-litehtml::pixel_t litehtml::lbi_continue::right() const
-{
-	return m_pos.x;
-}
-
-litehtml::pixel_t litehtml::lbi_continue::left() const
-{
-	return m_pos.x;
-}
-
-litehtml::pixel_t litehtml::lbi_continue::width() const
-{
-	return 0;
-}
-
-//////////////////////////////////////////////////////////////////////////////////////////
-
-void litehtml::line_box::add_item(std::unique_ptr<line_box_item> item)
-{
-    item->get_el()->skip(false);
-    bool add	= true;
-	switch (item->get_type())
+	/**
+	 * How far something on a line reaches above and below a baseline.
+	 */
+	struct extent
 	{
-		case line_box_item::type_text_part:
-			if(item->get_el()->src_el()->is_white_space())
+		pixel_t above = 0;
+		pixel_t below = 0;
+
+		pixel_t height() const { return above + below; }
+	};
+
+	struct maybe_extent
+	{
+		extent value;
+		bool is_empty = true;
+
+		void include(const extent& other, pixel_t baseline = 0)
+		{
+			const extent moved{other.above - baseline, other.below + baseline};
+			value.above = is_empty ? moved.above : std::max(value.above, moved.above);
+			value.below = is_empty ? moved.below : std::max(value.below, moved.below);
+			is_empty = false;
+		}
+	};
+
+	pixel_t line_height_of(const css_properties& css)
+	{
+		return css.line_height().css_value.is_predefined() ? css.get_font_metrics().height : css.line_height().computed_value;
+	}
+
+	// A line-height spreads evenly around the glyphs, a whole number of pixels above them.
+	extent line_extent(const css_properties& css, const css_properties& line)
+	{
+		const auto& fm = css.get_font_metrics();
+		const pixel_t height = line_height_of(line.line_height().css_value.is_predefined() ? css : line);
+		const pixel_t above = fm.ascent + std::floor((height - fm.ascent - fm.descent) / 2);
+		return {above, height - above};
+	}
+
+	// An inline element, or the block itself, while its part of the line is aligned (CSS 2.2, 10.8).
+	struct inline_level
+	{
+		const css_properties* css;
+		size_t first = 0;			// its first piece on the line
+		maybe_extent size;			// around its own baseline
+		// Parts aligned with the top or the bottom of the line wait until its height is known.
+		struct waiting { size_t first; size_t last; extent size; bool is_top; };
+		std::vector<waiting> waiting_parts;
+
+		inline_level(const css_properties& _css, size_t _first) : css(&_css), first(_first) {}
+
+		void add_line() { size.include(line_extent(*css, *css)); }
+	};
+
+	bool is_aligned_with_line(const css_properties& css)
+	{
+		return is_one_of(css.get_vertical_align(), va_top, va_bottom) && css.get_vertical_align_by().is_predefined();
+	}
+
+	// The baseline of an inline block that clips its content is its bottom edge.
+	pixel_t baseline_of(render_item& el)
+	{
+		const bool clips = el.css().get_overflow() != overflow_visible && el.css().get_display() == display_inline_block;
+		return clips ? el.height() : el.get_last_baseline();
+	}
+
+	// The baseline of a part on the baseline of the element around it.
+	pixel_t align_baseline(const css_properties& css, const extent& size, const font_metrics& parent)
+	{
+		const auto& by = css.get_vertical_align_by();
+		if(!by.is_predefined()) return -by.calc_percent(line_height_of(css));
+		switch(css.get_vertical_align())
+		{
+			case va_sub:			return parent.sub_shift;
+			case va_super:			return -parent.super_shift;
+			case va_middle:			return (size.above - size.below - parent.x_height) / 2;
+			case va_baseline_middle: return (size.above - size.below) / 2;
+			case va_text_top:		return size.above - parent.ascent;
+			case va_text_bottom:	return parent.descent - size.below;
+			default:				return 0;
+		}
+	}
+}
+
+// Spaces at the end of a line take no room, wherever the elements around them end. Returns the
+// distance from the left edge of the line to its first piece.
+pixel_t line_builder::place_horizontally(std::vector<inline_piece>& pieces, size_t first, size_t last, const line_place& place)
+{
+	for(size_t i = last; i-- > first && !pieces[i].is_content();)
+	{
+		if(pieces[i].kind == inline_piece::space)
+		{
+			pieces[i].width = 0;
+			pieces[i].el->skip(true);
+		}
+	}
+	pixel_t width = 0;
+	int spaces = 0;
+	for(size_t i = first; i < last; i++)
+	{
+		if(pieces[i].kind == inline_piece::floating) continue;
+		width += pieces[i].width;
+		if(pieces[i].kind == inline_piece::space && pieces[i].width > 0) spaces++;
+	}
+	const pixel_t rest = std::max((pixel_t) 0, place.right - place.left - width);
+	auto align = m_css.get_text_align();
+	if(m_css.is_rtl())
+	{
+		if(align == text_align_start || (align == text_align_justify && (place.is_last || !spaces))) align = text_align_right;
+		else if(align == text_align_end) align = text_align_left;
+	}
+	switch(align)
+	{
+		case text_align_right:
+		case text_align_end:
+		case text_align_legacy_right:	return rest;
+		case text_align_center:
+		case text_align_legacy_center:	return rest / 2;
+		case text_align_justify:
+			if(!place.is_last && spaces)
 			{
-				add = !is_empty() && !have_last_space();
+				for(size_t i = first; i < last; i++)
+				{
+					if(pieces[i].kind == inline_piece::space && pieces[i].width > 0) pieces[i].width += rest / (pixel_t) spaces;
+				}
+			}
+			return 0;
+		default:					return 0;
+	}
+}
+
+// Text, boxes and inline elements stand on the baseline of the element around them, the line reaches
+// from the highest to the lowest of them, and what is aligned with the top or the bottom of the line
+// is placed last. Fills m_baselines, measured from the baseline of the block.
+line_box line_builder::place_vertically(const std::vector<inline_piece>& pieces, size_t first, size_t last, const line_place& place)
+{
+	m_baselines.assign(last - first, 0);
+	std::vector<inline_level> levels;
+	levels.reserve(m_open.size() + 4);
+	levels.emplace_back(m_css, first);
+	if(m_has_strut) levels.back().add_line();
+
+	const auto move = [&](size_t from, size_t to, pixel_t by)
+	{
+		for(size_t i = from; i < to; i++) m_baselines[i - first] += by;
+	};
+	const auto open_level = [&](const render_item& el, size_t at)
+	{
+		levels.emplace_back(el.css(), at);
+		// Standards mode gives every inline element a line of its own font. Otherwise only text does.
+		if(m_is_strict || el.content_offset_width() != 0) levels.back().add_line();
+	};
+	const auto close_level = [&](size_t end)
+	{
+		inline_level level = std::move(levels.back());
+		levels.pop_back();
+		inline_level& parent = levels.back();
+		if(is_aligned_with_line(*level.css))
+		{
+			if(!level.size.is_empty)
+				parent.waiting_parts.push_back({level.first, end, level.size.value, level.css->get_vertical_align() == va_top});
+		} else
+		{
+			const pixel_t baseline = align_baseline(*level.css, level.size.value, parent.css->get_font_metrics());
+			move(level.first, end, baseline);
+			if(!level.size.is_empty) parent.size.include(level.size.value, baseline);
+		}
+		parent.waiting_parts.insert(parent.waiting_parts.end(), level.waiting_parts.begin(), level.waiting_parts.end());
+	};
+
+	for(const auto& el : m_open) open_level(*el, first);
+	for(size_t i = first; i < last; i++)
+	{
+		auto& el = *pieces[i].el;
+		const auto& css = el.css();
+		switch(pieces[i].kind)
+		{
+		case inline_piece::inline_start:
+			open_level(el, i);
+			break;
+		case inline_piece::inline_end:
+			if(levels.size() > 1) close_level(i + 1);
+			break;
+		case inline_piece::text:
+			{
+				if(!m_is_strict) levels.back().add_line();
+				extent fallback;
+				if(el.src_el()->fallback_extent(fallback.above, fallback.below)) levels.back().size.include(fallback);
 			}
 			break;
-		case line_box_item::type_inline_start:
-		case line_box_item::type_inline_end:
-		case line_box_item::type_inline_continue:
-			add = true;
+		case inline_piece::line_break:
+			// https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk
+			if(!m_has_strut && levels.back().size.is_empty) levels.back().size.include(line_extent(*levels.back().css, css));
 			break;
-	}
-	if(add)
-	{
-		item->place_to(m_left + m_width, m_top);
-		m_width += item->width();
-		m_height = std::max(m_height, item->get_el()->height());
-		m_items.emplace_back(std::move(item));
-	} else
-	{
-		item->get_el()->skip(true);
-	}
-}
-
-litehtml::pixel_t litehtml::line_box::calc_va_baseline(const va_context& current, vertical_align va, const font_metrics& new_font, pixel_t top, pixel_t bottom)
-{
-	switch(va)
-	{
-		case va_super:
-			return current.baseline - current.fm.super_shift;
-		case va_sub:
-			return current.baseline + current.fm.sub_shift;
-		case va_middle:
-			return current.baseline - current.fm.x_height / 2;
-		case va_text_top:
-			return current.baseline - (current.fm.height - current.fm.base_line()) +
-										new_font.height - new_font.base_line();
-		case va_text_bottom:
-			return current.baseline + current.fm.base_line() - new_font.base_line();
-		case va_bottom:
-			return bottom - new_font.base_line();
-		case va_top:
-			return top + new_font.height - new_font.base_line();
+		case inline_piece::space:
+			// Spaces that show are text, those at the end of the line are gone.
+			if(!m_is_strict && !el.skip()) levels.back().add_line();
+			break;
+		case inline_piece::box:
+			{
+				const pixel_t above = baseline_of(el);
+				const extent size{above, el.height() - above};
+				if(is_aligned_with_line(css))
+				{
+					levels.back().waiting_parts.push_back({i, i + 1, size, css.get_vertical_align() == va_top});
+				} else
+				{
+					m_baselines[i - first] = align_baseline(css, size, levels.back().css->get_font_metrics());
+					levels.back().size.include(size, m_baselines[i - first]);
+				}
+			}
+			break;
 		default:
-			return current.baseline;
+			break;
+		}
 	}
+	while(levels.size() > 1) close_level(last);
+
+	extent line = levels.back().size.value;
+	const auto& waiting_parts = levels.back().waiting_parts;
+	for(const auto& part : waiting_parts)
+	{
+		if(part.is_top) line.below = std::max(line.below, part.size.height() - line.above);
+		else line.above = std::max(line.above, part.size.height() - line.below);
+	}
+	for(const auto& part : waiting_parts)
+	{
+		move(part.first, part.last, part.is_top ? part.size.above - line.above : line.below - part.size.below);
+	}
+	line_box ret;
+	ret.top = place.top;
+	ret.height = line.height();
+	ret.baseline = line.below;
+	return ret;
 }
 
-std::list< std::unique_ptr<litehtml::line_box_item> > litehtml::line_box::finish(bool last_box, const containing_block_context &containing_block_size)
+// Where the pieces of a line go when some run from right to left: a simple form of the Unicode
+// bidirectional algorithm that works on whole words. Empty when all run from left to right.
+static std::vector<pixel_t> bidi_positions(const std::vector<inline_piece>& pieces, size_t first, size_t last, pixel_t left, bool is_rtl)
 {
-	std::list< std::unique_ptr<line_box_item> > ret_items;
-
-	if(!last_box)
+	const auto direction_of = [&](size_t i) { return pieces[i].kind == inline_piece::text ? pieces[i].el->src_el()->direction() : 0; };
+	// What has no direction sees a number as right-to-left, unless the number follows other text.
+	const auto side_of = [](int direction, int before)
 	{
-		while(!m_items.empty())
-		{
-			if (m_items.back()->get_type() == line_box_item::type_text_part)
-			{
-				// remove trailing spaces
-				if (m_items.back()->get_el()->src_el()->is_break() ||
-					m_items.back()->get_el()->src_el()->is_white_space())
-				{
-					m_width -= m_items.back()->width();
-					m_items.back()->get_el()->skip(true);
-					m_items.pop_back();
-				} else
-				{
-					break;
-				}
-			} else if (m_items.back()->get_type() == line_box_item::type_inline_start)
-			{
-				// remove trailing empty inline_start markers
-				// these markers will be added at the beginning of the next line box
-				m_width -= m_items.back()->width();
-				ret_items.emplace_back(std::move(m_items.back()));
-				m_items.pop_back();
-			} else
-			{
-				break;
-			}
-		}
-	} else
-	{
-		// remove trailing spaces
-		auto iter = m_items.rbegin();
-		while(iter != m_items.rend())
-		{
-			if ((*iter)->get_type() == line_box_item::type_text_part)
-			{
-				if((*iter)->get_el()->src_el()->is_white_space())
-				{
-					(*iter)->get_el()->skip(true);
-					m_width -= (*iter)->width();
-					// Space can be between text and inline_end marker
-					// We have to shift all items on the right side
-					if(iter != m_items.rbegin())
-					{
-						auto r_iter = iter;
-						r_iter--;
-						while (true)
-						{
-							(*r_iter)->pos().x -= (*iter)->width();
-							if (r_iter == m_items.rbegin())
-							{
-								break;
-							}
-							r_iter--;
-						}
-					}
-					// erase white space element
-					iter = decltype(iter) (m_items.erase( std::next(iter).base() ));
-				} else
-				{
-					break;
-				}
-			} else
-			{
-				iter++;
-			}
-		}
-	}
-
-    if( is_empty() || (!is_empty() && last_box && is_break_only()) )
-    {
-        m_height = m_default_line_height.computed_value;
-		m_baseline = m_font_metrics.base_line();
-        return ret_items;
-    }
-
-    pixel_t spacing_x = 0;	// Number of pixels to distribute between elements
-    pixel_t shift_x = 0;	// Shift elements by X to apply the text-align
-
-    switch(m_text_align)
-    {
-        case text_align_right:
-            if(m_width < (m_right - m_left))
-            {
-				shift_x = (m_right - m_left) - m_width;
-            }
-            break;
-        case text_align_center:
-            if(m_width < (m_right - m_left))
-            {
-				shift_x = ((m_right - m_left) - m_width) / 2;
-            }
-            break;
-        case text_align_justify:
-            if (m_width < (m_right - m_left))
-            {
-				shift_x = 0;
-				spacing_x = (m_right - m_left) - m_width;
-				// don't justify for small lines
-                if (spacing_x > m_width / 4)
-					spacing_x = 0;
-            }
-            break;
-        default:
-			shift_x = 0;
-    }
-
-    int counter = 0;
-    float offj  = float(spacing_x) / std::max(1.f, float(m_items.size()) - 1.f);
-    float cixx  = 0.0f;
-
-	std::optional<pixel_t> line_height;
-
-	if(!m_default_line_height.css_value.is_predefined())
-	{
-		line_height = m_default_line_height.computed_value;
-	}
-
-	va_context current_context;
-	std::list<va_context> contexts;
-
-	current_context.baseline = 0;
-	current_context.fm = m_font_metrics;
-	current_context.start_lbi = nullptr;
-	current_context.line_height = m_default_line_height.computed_value;
-
-	m_min_width = 0;
-
-	struct items_dimensions
-	{
-		pixel_t top = 0;
-		pixel_t bottom = 0;
-		int count = 0;
-		pixel_t max_height = 0;
-
-		void add_item(const line_box_item* item)
-		{
-			top = std::min(top, item->top());
-			bottom = std::max(bottom, item->bottom());
-			max_height = std::max(max_height, item->height());
-			count++;
-		}
-		pixel_t height() const { return bottom - top; }
+		if(direction != element::direction_number) return direction;
+		return before > 0 ? 1 : -1;
 	};
+	bool has_rtl = is_rtl;
+	for(size_t i = first; i < last && !has_rtl; i++) has_rtl = direction_of(i) < 0;
+	if(!has_rtl) return {};
 
-	items_dimensions line_max_height;
-	items_dimensions top_aligned_max_height;
-	items_dimensions bottom_aligned_max_height;
-	items_dimensions inline_boxes_dims;
-
-	// First pass
-	// 1. Apply text-align-justify
-	// 1. Align all items by baseline
-	// 2. top/button aligned items are aligned by baseline
-	// 3. Calculate top and button of the linebox separately for items in baseline
-	//    and for top and bottom aligned items
-    for (const auto& lbi : m_items)
+	// 0 and 2 run from left to right, 1 from right to left
+	const int base = is_rtl ? 1 : 0;
+	std::vector<int> levels(last - first, base);
+	int before = is_rtl ? -1 : 1;
+	for(size_t i = first; i < last;)
 	{
-		// Apply text-align-justify
-		m_min_width += lbi->get_rendered_min_width();
-		if (spacing_x != 0 && counter)
+		const int own = direction_of(i);
+		if(own)
 		{
-			cixx += offj;
-			if ((counter + 1) == int(m_items.size()))
-				cixx += 0.99f;
-			lbi->pos().x += (pixel_t) cixx;
-		}
-		counter++;
-		if ((m_text_align == text_align_right || spacing_x != 0) && counter == int(m_items.size()))
-		{
-			// Forcible justify the last element to the right side for text align right and justify;
-			lbi->pos().x = m_right - lbi->pos().width;
-		} else if (shift_x != 0)
-		{
-			lbi->pos().x += shift_x;
-		}
-
-		// Calculate new baseline for inline start/continue
-		// Inline start/continue elements are inline containers like <span>
-		if (lbi->get_type() == line_box_item::type_inline_start || lbi->get_type() == line_box_item::type_inline_continue)
-		{
-			contexts.push_back(current_context);
-			if(is_one_of(lbi->get_el()->css().get_vertical_align(), va_top, va_bottom))
-			{
-				// top/bottom aligned inline boxes are aligned by baseline == 0
-				current_context.baseline = 0;
-				current_context.start_lbi = lbi.get();
-				current_context.start_lbi->reset_items_height();
-			} else if(current_context.start_lbi)
-			{
-				current_context.baseline = calc_va_baseline(current_context,
-					lbi->get_el()->css().get_vertical_align(),
-					lbi->get_el()->css().get_font_metrics(),
-					current_context.start_lbi->top(), current_context.start_lbi->bottom());
-			} else
-			{
-				current_context.start_lbi = nullptr;
-				current_context.baseline = calc_va_baseline(current_context,
-															lbi->get_el()->css().get_vertical_align(),
-															lbi->get_el()->css().get_font_metrics(),
-															line_max_height.top, line_max_height.bottom);
-			}
-			current_context.fm = lbi->get_el()->css().get_font_metrics();
-			current_context.line_height = lbi->get_el()->css().line_height().computed_value;
-		}
-
-		pixel_t bl = current_context.baseline;
-		pixel_t content_offset = 0;
-		bool is_top_bottom_box = false;
-		bool ignore = false;
-
-		// Align element by baseline
-		if(!is_one_of(lbi->get_el()->src_el()->css().get_display(), display_inline_text, display_inline))
-		{
-			// Apply margins, paddings and border for inline boxes
-			content_offset = lbi->get_el()->content_offset_top();
-			switch (lbi->get_el()->css().get_vertical_align())
-			{
-			case va_bottom:
-			case va_top:
-				// Align by base line 0 all inline boxes with top and bottom vertical align
-				bl = 0;
-				is_top_bottom_box = true;
-				break;
-
-			case va_text_bottom:
-				lbi->pos().y = bl + current_context.fm.base_line() - lbi->get_el()->height() + content_offset;
-				ignore = true;
-				break;
-
-			case va_text_top:
-				lbi->pos().y = bl - current_context.fm.ascent + content_offset;
-				ignore = true;
-				break;
-
-			case va_middle:
-				lbi->pos().y = bl - current_context.fm.x_height / 2 - lbi->get_el()->height() / 2 + content_offset;
-				ignore = true;
-				break;
-
-			default:
-				bl = calc_va_baseline(current_context,
-									  lbi->get_el()->css().get_vertical_align(),
-									  lbi->get_el()->css().get_font_metrics(),
-									  line_max_height.top, line_max_height.bottom);
-				break;
-			}
-		}
-		if(!ignore)
-		{
-			lbi->pos().y = bl - lbi->get_el()->get_last_baseline() + content_offset;
-		}
-
-		if(is_top_bottom_box)
-		{
-			switch (lbi->get_el()->css().get_vertical_align())
-			{
-				case va_top:
-					top_aligned_max_height.add_item(lbi.get());
-					break;
-				case va_bottom:
-					bottom_aligned_max_height.add_item(lbi.get());
-					break;
-				default:
-					break;
-			}
-		} else if(current_context.start_lbi)
-		{
-			current_context.start_lbi->add_item_height(lbi->top(), lbi->bottom());
-			switch (current_context.start_lbi->get_el()->css().get_vertical_align())
-			{
-				case va_top:
-					top_aligned_max_height.add_item(lbi.get());
-					break;
-				case va_bottom:
-					bottom_aligned_max_height.add_item(lbi.get());
-					break;
-				default:
-					break;
-			}
-		} else
-		{
-			if(!lbi->get_el()->src_el()->is_inline_box())
-			{
-				line_max_height.add_item(lbi.get());
-			} else
-			{
-				inline_boxes_dims.add_item(lbi.get());
-			}
-		}
-
-		if(!lbi->get_el()->src_el()->is_inline_box() && !lbi->get_el()->css().line_height().css_value.is_predefined())
-		{
-			if(line_height.has_value())
-			{
-				line_height = std::max(line_height.value(), lbi->get_el()->css().line_height().computed_value);
-			} else
-			{
-				line_height = lbi->get_el()->css().line_height().computed_value;
-			}
-		}
-
-		if (lbi->get_type() == line_box_item::type_inline_end)
-		{
-			if(!contexts.empty())
-			{
-				current_context = contexts.back();
-				contexts.pop_back();
-			}
-		}
-	}
-
-	pixel_t top_shift = 0;
-	if(line_height.has_value())
-	{
-		m_height = line_height.value();
-		if(line_max_height.count != 0)
-		{
-			// We have inline items
-			top_shift = std::abs(line_max_height.top);
-			const pixel_t top_shift_correction = (line_height.value() - line_max_height.height()) / 2;
-			// We have to calculate the baseline from the top of the line box due to possible round errors.
-			// The top_shift_correction is actually text offset from the top of the line box.
-			// The (top_shift_correction + line_max_height.height()): is the bottom of the text with shift (text_bottom).
-			// The line_max_height.bottom is the text baseline here.
-			// So the formula is:
-			// baseline = line_height - text_bottom + text_baseline
-			// The linebox baseline is the length from the bottom of the line box to the text baseline.
-			m_baseline = line_height.value() - (top_shift_correction + line_max_height.height()) + line_max_height.bottom;
-			top_shift += top_shift_correction;
-			if(inline_boxes_dims.count)
-			{
-				const pixel_t diff2 = std::abs(inline_boxes_dims.top) - std::abs(top_shift);
-				if(diff2 > 0)
-				{
-					m_height += diff2;
-					top_shift += diff2;
-					m_baseline += diff2;
-				}
-				const pixel_t diff1 = inline_boxes_dims.bottom - (line_max_height.bottom + top_shift_correction);
-				if(diff1 > 0)
-				{
-					m_height += diff1;
-				}
-			}
-		} else if(inline_boxes_dims.count != 0)
-		{
-			// We have inline boxes only
-			m_height = inline_boxes_dims.height();
-			top_shift = std::abs(inline_boxes_dims.top);
-			m_baseline = inline_boxes_dims.bottom;
-		} else
-		{
-			// We don't have inline items and inline boxes
-			top_shift = 0;
-		}
-
-
-		const pixel_t top_down_height = std::max(top_aligned_max_height.max_height, bottom_aligned_max_height.max_height);
-		if(top_down_height > m_height)
-		{
-			if(bottom_aligned_max_height.count)
-			{
-				top_shift += bottom_aligned_max_height.height() - m_height;
-			}
-			m_height = top_down_height;
-		}
-	} else
-	{
-		// Add inline boxes dimensions
-		line_max_height.top = std::min(line_max_height.top, inline_boxes_dims.top);
-		line_max_height.bottom = std::max(line_max_height.bottom, inline_boxes_dims.bottom);
-
-		// Height is maximum from inline elements height and top/bottom aligned elements height
-		m_height = std::max({line_max_height.height(), top_aligned_max_height.height(), bottom_aligned_max_height.height()});
-
-		top_shift = -std::min(line_max_height.top, line_max_height.bottom - bottom_aligned_max_height.height());
-		m_baseline = line_max_height.bottom;
-	}
-
-	struct inline_item_box
-	{
-		std::shared_ptr<render_item> element;
-		position box;
-
-		inline_item_box() = default;
-		explicit inline_item_box(const std::shared_ptr<render_item>& el) : element(el) {}
-	};
-
-	std::list<inline_item_box> inlines;
-
-	contexts.clear();
-
-	current_context.baseline = 0;
-	current_context.fm = m_font_metrics;
-	current_context.start_lbi = nullptr;
-	//int va_top_bottom = 0;
-
-	// Second pass:
-	// 1. Vertical align top/bottom
-	// 2. Apply relative shift
-	// 3. Calculate inline boxes
-    for (const auto& lbi : m_items)
-    {
-		if(is_one_of(lbi->get_type(), line_box_item::type_inline_start, line_box_item::type_inline_continue))
-		{
-			contexts.push_back(current_context);
-			current_context.fm = lbi->get_el()->css().get_font_metrics();
-
-			if(lbi->get_el()->css().get_vertical_align() == va_top)
-			{
-				current_context.baseline = m_top - lbi->get_items_top();
-				current_context.start_lbi = lbi.get();
-			} else if(lbi->get_el()->css().get_vertical_align() == va_bottom)
-			{
-				current_context.baseline = m_top + m_height - lbi->get_items_bottom();
-				current_context.start_lbi = lbi.get();
-			}
-		} else if(lbi->get_type() == line_box_item::type_inline_end)
-		{
-			if(!contexts.empty())
-			{
-				current_context = contexts.back();
-				contexts.pop_back();
-			}
-		}
-
-		if(current_context.start_lbi)
-		{
-			lbi->pos().y = current_context.baseline - lbi->get_el()->get_last_baseline() +
-						   lbi->get_el()->content_offset_top();
-		} else if(is_one_of(lbi->get_el()->css().get_vertical_align(), va_top, va_bottom) && lbi->get_type() == line_box_item::type_text_part)
-		{
-			if(lbi->get_el()->css().get_vertical_align() == va_top)
-			{
-				lbi->pos().y = m_top + lbi->get_el()->content_offset_top();
-			} else
-			{
-				lbi->pos().y = m_top + m_height - (lbi->bottom() - lbi->top()) + lbi->get_el()->content_offset_bottom();
-			}
-		} else
-		{
-			// move element to the correct position
-			lbi->pos().y += m_top + top_shift;
-		}
-
-        lbi->get_el()->apply_relative_shift(containing_block_size);
-
-		// Calculate and push inline box into the render item element
-		if(lbi->get_type() == line_box_item::type_inline_start || lbi->get_type() == line_box_item::type_inline_continue)
-		{
-			if(lbi->get_type() == line_box_item::type_inline_start)
-			{
-				lbi->get_el()->clear_inline_boxes();
-			}
-			inlines.emplace_back(lbi->get_el());
-			inlines.back().box.x = lbi->left();
-			inlines.back().box.y = lbi->top() - lbi->get_el()->content_offset_top();
-			inlines.back().box.height = lbi->bottom() - lbi->top() + lbi->get_el()->content_offset_height();
-		} else if(lbi->get_type() == line_box_item::type_inline_end)
-		{
-			if(!inlines.empty())
-			{
-				inlines.back().box.width = lbi->right() - inlines.back().box.x;
-				inlines.back().element->add_inline_box(inlines.back().box);
-				inlines.pop_back();
-			}
-		}
-    }
-
-	for(auto iter = inlines.rbegin(); iter != inlines.rend(); ++iter)
-	{
-		iter->box.width =  m_items.back()->right() - iter->box.x;
-		iter->element->add_inline_box(iter->box);
-
-		ret_items.emplace_front(std::unique_ptr<line_box_item>(new lbi_continue(iter->element)));
-	}
-
-	return ret_items;
-}
-
-std::shared_ptr<litehtml::render_item> litehtml::line_box::get_first_text_part() const
-{
-	for(const auto & item : m_items)
-	{
-		if(item->get_type() == line_box_item::type_text_part)
-		{
-			return item->get_el();
-		}
-	}
-	return nullptr;
-}
-
-
-std::shared_ptr<litehtml::render_item> litehtml::line_box::get_last_text_part() const
-{
-	for(auto iter = m_items.rbegin(); iter != m_items.rend(); iter++)
-	{
-		if((*iter)->get_type() == line_box_item::type_text_part)
-		{
-			return (*iter)->get_el();
-		}
-	}
-	return nullptr;
-}
-
-
-bool litehtml::line_box::can_hold(const std::unique_ptr<line_box_item>& item, white_space ws) const
-{
-    if(!item->get_el()->src_el()->is_inline()) return false;
-
-	if(item->get_type() == line_box_item::type_text_part)
-	{
-		// force new line on floats clearing
-		if (item->get_el()->src_el()->is_break() && item->get_el()->css().get_clear() != clear_none)
-		{
-			return false;
-		}
-
-		auto last_el = get_last_text_part();
-
-		// the first word is always can be hold
-		if(!last_el)
-		{
-			return true;
-		}
-
-		// force new line if the last placed element was line break
-		// Skip If the break item is float clearing
-		if (last_el && last_el->src_el()->is_break() && last_el->css().get_clear() == clear_none)
-		{
-			return false;
-		}
-
-		// line break should stay in current line box
-		if (item->get_el()->src_el()->is_break())
-		{
-			return true;
-		}
-
-		if (ws == white_space_nowrap || ws == white_space_pre ||
-			(ws == white_space_pre_wrap && item->get_el()->src_el()->is_space()))
-		{
-			return true;
-		}
-
-		if (m_left + m_width + item->width() > m_right)
-		{
-			return false;
-		}
-	}
-
-    return true;
-}
-
-bool litehtml::line_box::have_last_space()  const
-{
-	auto last_el = get_last_text_part();
-	if(last_el)
-	{
-		return last_el->src_el()->is_white_space() || last_el->src_el()->is_break();
-	}
-	return false;
-}
-
-bool litehtml::line_box::is_empty() const
-{
-    if(m_items.empty()) return true;
-	if(m_items.size() == 1 &&
-		m_items.front()->get_el()->src_el()->is_break() &&
-		m_items.front()->get_el()->src_el()->css().get_clear() != clear_none)
-	{
-		return true;
-	}
-    for (const auto& el : m_items)
-    {
-		if(el->get_type() == line_box_item::type_text_part)
-		{
-			if (!el->get_el()->skip() || el->get_el()->src_el()->is_break())
-			{
-				return false;
-			}
-		}
-    }
-    return true;
-}
-
-litehtml::pixel_t litehtml::line_box::baseline() const
-{
-    return m_baseline;
-}
-
-litehtml::pixel_t litehtml::line_box::top_margin() const
-{
-    return 0;
-}
-
-litehtml::pixel_t litehtml::line_box::bottom_margin() const
-{
-    return 0;
-}
-
-void litehtml::line_box::y_shift( pixel_t shift )
-{
-	m_top += shift;
-	for (auto& el : m_items)
-	{
-		el->y_shift(shift);
-	}
-}
-
-bool litehtml::line_box::is_break_only() const
-{
-    if(m_items.empty()) return false;
-
-	bool break_found = false;
-
-	for (auto iter = m_items.rbegin(); iter != m_items.rend(); iter++)
-	{
-		if((*iter)->get_type() == line_box_item::type_text_part)
-		{
-			if((*iter)->get_el()->src_el()->is_break())
-			{
-				break_found = true;
-			} else if(!(*iter)->get_el()->skip())
-			{
-				return false;
-			}
-		}
-	}
-	return break_found;
-}
-
-std::list< std::unique_ptr<litehtml::line_box_item> > litehtml::line_box::new_width( pixel_t left, pixel_t right)
-{
-	std::list< std::unique_ptr<line_box_item> > ret_items;
-    pixel_t add = left - m_left;
-    if(add != 0)
-    {
-		m_left	= left;
-		m_right	= right;
-        m_width = 0;
-        auto remove_begin = m_items.end();
-		auto i = m_items.begin();
-		i++;
-		while (i != m_items.end())
-        {
-            if(!(*i)->get_el()->skip())
-            {
-                if(m_left + m_width + (*i)->width() > m_right)
-                {
-                    remove_begin = i;
-                    break;
-                }
-				(*i)->pos().x += add;
-				m_width += (*i)->get_el()->width();
-            }
+			before = side_of(own, before);
+			// A number runs from left to right in either.
+			if(own == element::direction_number && before < 0) levels[i - first] = 2;
+			else levels[i - first] = before < 0 ? 1 : is_rtl ? 2 : 0;
 			i++;
-        }
-        if(remove_begin != m_items.end())
-        {
-			while(remove_begin != m_items.end())
+			continue;
+		}
+		// What has no direction goes with its neighbours if they agree.
+		size_t end = i;
+		while(end < last && !direction_of(end)) end++;
+		const bool agrees = end < last && side_of(direction_of(end), before) == before;
+		for(; i < end; i++)
+		{
+			if(agrees) levels[i - first] = before < 0 ? 1 : is_rtl ? 2 : 0;
+		}
+	}
+	std::vector<size_t> order(last - first);
+	for(size_t i = 0; i < order.size(); i++) order[i] = i;
+	for(int level = 2; level > 0; level--)
+	{
+		for(size_t i = 0; i < order.size();)
+		{
+			size_t end = i;
+			while(end < order.size() && levels[order[end]] >= level) end++;
+			std::reverse(order.begin() + (ptrdiff_t) i, order.begin() + (ptrdiff_t) end);
+			i = end + 1;
+		}
+	}
+	std::vector<pixel_t> ret(order.size());
+	for(const size_t i : order)
+	{
+		ret[i] = left;
+		if(pieces[first + i].kind != inline_piece::floating) left += pieces[first + i].width;
+	}
+	return ret;
+}
+
+line_box line_builder::place(std::vector<inline_piece>& pieces, size_t first, size_t last, const line_place& place, const containing_block_context& container)
+{
+	pixel_t x = place.left + place_horizontally(pieces, first, last, place);
+	const line_box line = place_vertically(pieces, first, last, place);
+	const pixel_t baseline = line.bottom() - line.baseline;
+
+	// The part of each open inline element that is on this line
+	struct open_box
+	{
+		std::shared_ptr<render_item> el;
+		position box;
+		pixel_t right;
+	};
+	const auto positions = bidi_positions(pieces, first, last, x, m_css.is_rtl());
+	std::vector<open_box> boxes;
+	boxes.reserve(m_open.size() + 4);
+	const auto start_box = [&](const std::shared_ptr<render_item>& el, pixel_t left, pixel_t text_baseline)
+	{
+		const auto& fm = el->css().get_font_metrics();
+		const pixel_t above = el->padding_top() + el->border_top();
+		const pixel_t below = el->padding_bottom() + el->border_bottom();
+		const auto offset = el->relative_offset(container);
+		boxes.push_back({el, position(left + offset.x, text_baseline - fm.ascent - above + offset.y, 0, fm.text_height() + above + below), left + offset.x});
+	};
+	const auto end_box = [&](pixel_t right)
+	{
+		auto& last_box = boxes.back();
+		if(positions.empty()) last_box.right = right + last_box.el->relative_offset(container).x;
+		last_box.box.width = last_box.right - last_box.box.x;
+		last_box.el->add_inline_box(last_box.box);
+		boxes.pop_back();
+	};
+
+	for(const auto& el : m_open) start_box(el, x, baseline);
+	for(size_t i = first; i < last; i++)
+	{
+		const auto& piece = pieces[i];
+		if(!positions.empty() && piece.kind != inline_piece::floating)
+		{
+			x = positions[i - first];
+			for(auto& open : boxes)
 			{
-				ret_items.emplace_back(std::move(*remove_begin));
+				const bool is_first = open.box.x == open.right;
+				open.box.x = is_first ? x : std::min(open.box.x, x);
+				open.right = is_first ? x + piece.width : std::max(open.right, x + piece.width);
 			}
-            m_items.erase(remove_begin, m_items.end());
-        }
-    }
-	return ret_items;
+		}
+		const pixel_t at = baseline + m_baselines[i - first];
+		auto& el = *piece.el;
+		switch(piece.kind)
+		{
+		case inline_piece::inline_start:
+			start_box(piece.el, x + el.margin_left(), at);
+			break;
+		case inline_piece::inline_end:
+			if(!boxes.empty()) end_box(x + piece.width - el.margin_right());
+			break;
+		case inline_piece::floating:
+			continue;
+		case inline_piece::box:
+			el.pos().x = x + el.content_offset_left();
+			el.pos().y = at - baseline_of(el) + el.content_offset_top();
+			el.apply_relative_shift(container);
+			break;
+		default:
+			{
+				const auto& fm = el.css().get_font_metrics();
+				el.pos() = position(x, at - fm.ascent, piece.width, piece.kind == inline_piece::line_break ? 0 : fm.text_height());
+				el.apply_relative_shift(container);
+			}
+			break;
+		}
+		x += piece.width;
+	}
+	m_open.clear();
+	for(const auto& open : boxes) m_open.push_back(open.el);
+	while(!boxes.empty()) end_box(x);
+	return line;
 }

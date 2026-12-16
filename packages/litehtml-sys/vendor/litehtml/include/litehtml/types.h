@@ -274,6 +274,31 @@ namespace litehtml
 		}
 	};
 
+	/**
+	 * Better Mail: adjoining vertical margins. They overlap instead of adding up: the space between
+	 * two boxes is the largest positive margin less the largest negative one (CSS 2.2, 8.3.1).
+	 */
+	struct margin_strut
+	{
+		pixel_t positive = 0;
+		pixel_t negative = 0;
+		pixel_t quirky = 0;		// positive, and only from the default stylesheet
+
+		void add(pixel_t margin, bool is_quirky = false)
+		{
+			if(margin < 0) negative = std::min(negative, margin);
+			else if(is_quirky) quirky = std::max(quirky, margin);
+			else positive = std::max(positive, margin);
+		}
+		void add(const margin_strut& other)
+		{
+			positive = std::max(positive, other.positive);
+			negative = std::min(negative, other.negative);
+			quirky = std::max(quirky, other.quirky);
+		}
+		pixel_t sum() const { return std::max(positive, quirky) + negative; }
+	};
+
 	struct font_metrics
 	{
 		pixel_t 	font_size = 0;		// Font size in pixels. The same as size argument of the create_font function
@@ -286,7 +311,8 @@ namespace litehtml
 		pixel_t		sub_shift = 0;		// The baseline shift for subscripts.
 		pixel_t		super_shift = 0;	// The baseline shift for superscripts.
 
-		pixel_t base_line() const	{ return descent; }
+		// Better Mail: `height` is the height of a line and can be more than what the glyphs take.
+		pixel_t text_height() const	{ return ascent + descent; }
 	};
 
 	struct font_item
@@ -321,7 +347,6 @@ namespace litehtml
 			size_mode_normal = 0x00,
 			size_mode_exact_width = 0x01,
 			size_mode_exact_height = 0x02,
-			size_mode_content = 0x04,
 		};
 
 		struct typed_pixel
@@ -360,6 +385,14 @@ namespace litehtml
 		typed_pixel min_height;
 		typed_pixel max_height;
 
+		// Better Mail: whether percentage heights of children resolve against `height`. An auto
+		// height still carries the space its ancestors left, which is no base for percentages.
+		bool definite_height;
+
+		// Better Mail: the width of the content box for a box of auto width that shrinks to fit its
+		// content. Percentages still resolve against `width`.
+		std::optional<pixel_t> fit_width;
+
 		int context_idx;
 		uint32_t size_mode;
 
@@ -371,9 +404,19 @@ namespace litehtml
 				height(0, cbc_value_type_auto),
 				min_height(0, cbc_value_type_none),
 				max_height(0, cbc_value_type_none),
+				definite_height(false),
 				context_idx(0),
 				size_mode(size_mode_normal)
 		{}
+
+		// Better Mail: the width of the content, within its least and greatest width.
+		pixel_t limited_width() const
+		{
+			pixel_t ret = render_width.value;
+			if(max_width.type != cbc_value_type_none) ret = std::min(ret, max_width.value);
+			if(min_width.type != cbc_value_type_none) ret = std::max(ret, min_width.value);
+			return std::max((pixel_t) 0, ret);
+		}
 
 		containing_block_context new_width(pixel_t w, uint32_t _size_mode = size_mode_normal) const
 		{
@@ -419,7 +462,7 @@ namespace litehtml
 		display_inline_flex,
 	};
 
-#define  font_size_strings		"xx-small;x-small;small;medium;large;x-large;xx-large;smaller;larger"
+#define  font_size_strings		"xx-small;x-small;small;medium;large;x-large;xx-large;xxx-large;smaller;larger"
 
 	enum font_size
 	{
@@ -430,6 +473,7 @@ namespace litehtml
 		font_size_large,
 		font_size_x_large,
 		font_size_xx_large,
+		font_size_xxx_large,
 		font_size_smaller,
 		font_size_larger,
 	};
@@ -504,7 +548,7 @@ namespace litehtml
 		list_style_position_outside
 	};
 
-#define  vertical_align_strings	"baseline;sub;super;top;text-top;middle;bottom;text-bottom"
+#define  vertical_align_strings	"baseline;sub;super;top;text-top;middle;bottom;text-bottom;-webkit-baseline-middle"
 
 	enum vertical_align
 	{
@@ -515,7 +559,19 @@ namespace litehtml
 		va_text_top,
 		va_middle,
 		va_bottom,
-		va_text_bottom
+		va_text_bottom,
+		va_baseline_middle	// Better Mail: the middle of the box is on the baseline, as for <img align="middle">
+	};
+
+// Better Mail: widths that follow the content
+#define  width_keywords			";min-content;max-content;fit-content"
+
+	enum width_keyword
+	{
+		width_auto,		// or none
+		width_min_content,
+		width_max_content,
+		width_fit_content
 	};
 
 #define  border_width_strings	"thin;medium;thick"
@@ -567,7 +623,7 @@ namespace litehtml
 		clear_both
 	};
 
-#define  css_units_strings	"none;%;in;cm;mm;em;ex;pt;pc;px;vw;vh;vmin;vmax;rem;ch"
+#define  css_units_strings	"none;%;in;cm;mm;em;ex;pt;pc;px;vw;vh;vmin;vmax;rem;ch;__qem"
 
 	enum css_units : byte // see css_length
 	{
@@ -587,6 +643,7 @@ namespace litehtml
 		css_units_vmax,
 		css_units_rem,
 		css_units_ch,
+		css_units_quirky_em,	// Better Mail: em, for default margins that the edges of a cell swallow in quirks mode
 	};
 
 #define  background_attachment_strings	"scroll;fixed"
@@ -639,14 +696,30 @@ namespace litehtml
 		element_position_fixed,
 	};
 
-#define text_align_strings		"left;right;center;justify"
+// Better Mail: the -webkit- values are what the align attribute of old HTML means: they also align the
+// blocks inside, however deep, up to the next table. -internal-center is the alignment of header cells.
+#define text_align_strings		"left;right;center;justify;start;end;-webkit-left;-webkit-right;-webkit-center;-internal-center"
 
 	enum text_align
 	{
 		text_align_left,
 		text_align_right,
 		text_align_center,
-		text_align_justify
+		text_align_justify,
+		text_align_start,
+		text_align_end,
+		text_align_legacy_left,
+		text_align_legacy_right,
+		text_align_legacy_center,
+		text_align_header
+	};
+
+#define direction_strings		"ltr;rtl"
+
+	enum text_direction
+	{
+		direction_ltr,
+		direction_rtl
 	};
 
 #define text_transform_strings		"none;capitalize;uppercase;lowercase"
@@ -728,8 +801,6 @@ namespace litehtml
 		element_float	                float_side;
 		element_clear	                clear_floats;
 		std::shared_ptr<render_item>	el;
-		int								context;
-		pixel_t							min_width;
 
 		floated_box() = default;
 		floated_box(const floated_box& val)
@@ -738,8 +809,6 @@ namespace litehtml
 			float_side = val.float_side;
 			clear_floats = val.clear_floats;
 			el = val.el;
-			context = val.context;
-			min_width = val.min_width;
 		}
 
 		floated_box& operator=(const floated_box& val) = default;
@@ -750,8 +819,6 @@ namespace litehtml
 			float_side = val.float_side;
 			clear_floats = val.clear_floats;
 			el = std::move(val.el);
-			context = val.context;
-			min_width = val.min_width;
 		}
 		void operator=(floated_box&& val)
 		{
@@ -759,8 +826,6 @@ namespace litehtml
 			float_side = val.float_side;
 			clear_floats = val.clear_floats;
 			el = std::move(val.el);
-			context = val.context;
-			min_width = val.min_width;
 		}
 	};
 
@@ -1077,6 +1142,34 @@ namespace litehtml
 	{
 		caption_side_top,
 		caption_side_bottom
+	};
+
+	// Better Mail: how tables size their columns and where long words can break.
+#define table_layout_strings		"auto;fixed"
+
+	enum table_layout
+	{
+		table_layout_auto,
+		table_layout_fixed
+	};
+
+#define word_break_strings		"normal;break-all;keep-all;break-word"
+
+	enum word_break
+	{
+		word_break_normal,
+		word_break_break_all,
+		word_break_keep_all,
+		word_break_break_word
+	};
+
+#define overflow_wrap_strings		"normal;break-word;anywhere"
+
+	enum overflow_wrap
+	{
+		overflow_wrap_normal,
+		overflow_wrap_break_word,
+		overflow_wrap_anywhere
 	};
 }
 

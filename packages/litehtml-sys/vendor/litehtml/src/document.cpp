@@ -1,5 +1,6 @@
 #include "html.h"
 #include "document.h"
+#include "master_css.h"
 #include "stylesheet.h"
 #include "html_tag.h"
 #include "el_text.h"
@@ -48,6 +49,35 @@ document::~document()
 	}
 }
 
+// Better Mail: whether some style or element in a letter could show spaces and line ends as they
+// are. Wrong guesses cost time only.
+static bool may_preserve_spaces(const char* html)
+{
+	const auto starts_with = [](const char* text, const char* lower)
+	{
+		for(; *lower; text++, lower++)
+		{
+			if((*text | 0x20) != *lower) return false;
+		}
+		return true;
+	};
+	for(const char* at = strpbrk(html, "<wW"); at; at = strpbrk(at + 1, "<wW"))
+	{
+		if(*at == '<')
+		{
+			if(starts_with(at + 1, "pre") || starts_with(at + 1, "textarea") || starts_with(at + 1, "xmp") || starts_with(at + 1, "listing")) return true;
+		} else if(starts_with(at, "white-space"))
+		{
+			// The value follows within the declaration; anything but the two that collapse spaces counts.
+			const char* value = at + strlen("white-space");
+			value += strspn(value, " \t\r\n:");
+			if(!starts_with(value, "normal") && !starts_with(value, "nowrap") && !starts_with(value, "initial") &&
+				!starts_with(value, "inherit") && !starts_with(value, "unset")) return true;
+		}
+	}
+	return false;
+}
+
 document::ptr document::createFromString(
 	const estring& str,
 	document_container* container,
@@ -59,6 +89,7 @@ document::ptr document::createFromString(
 
 	// Parse document into GumboOutput
 	GumboOutput* output = doc->parse_html(str);
+	doc->m_may_preserve_spaces = may_preserve_spaces(doc->m_text.c_str());
 
 	// mode must be set before doc->create_node because it is used in html_tag::set_attr
 	switch (output->document->v.document.doc_type_quirks_mode)
@@ -81,8 +112,25 @@ document::ptr document::createFromString(
 
 	if (master_styles != "")
 	{
-		doc->m_master_css.parse_css_stylesheet(master_styles, "", doc);
-		doc->m_master_css.sort_selectors();
+		// Better Mail: every document gets the same master stylesheet, so each thread parses it
+		// once. Media queries belong to one document, so a stylesheet with any is not kept.
+		struct parsed_css { string text; document_mode mode; css styles; };
+		thread_local std::unique_ptr<parsed_css> last;
+		if (last && last->mode == doc->m_mode && last->text == master_styles)
+		{
+			doc->m_master_css = last->styles;
+		} else
+		{
+			doc->m_master_css.parse_css_stylesheet(master_styles, "", doc);
+			if (doc->m_mode == quirks_mode)
+				doc->m_master_css.parse_css_stylesheet(string(quirks_css), "", doc);
+			doc->m_master_css.sort_selectors();
+			const auto& selectors = doc->m_master_css.selectors();
+			if (std::none_of(selectors.begin(), selectors.end(), [](const auto& sel) { return sel->m_media_query != nullptr; }))
+			{
+				last.reset(new parsed_css{master_styles, doc->m_mode, doc->m_master_css});
+			}
+		}
 	}
 	if (user_styles != "")
 	{
@@ -259,6 +307,26 @@ GumboOutput* document::parse_html(estring str)
 	return output;
 }
 
+// Better Mail: a line end next to a zero width space is not a space (CSS Text 3, 4.1.3).
+static string join_at_zero_width_spaces(string text)
+{
+	static const string mark = "\xe2\x80\x8b";
+	for(size_t at = text.find(mark); at != string::npos; at = text.find(mark, at + mark.size()))
+	{
+		const size_t end = at + mark.size();
+		const size_t after = std::min(text.find_first_not_of(" \t\r\n", end), text.size());
+		if(text.find('\n', end) < after) text.erase(end, after - end);
+		const size_t last = at ? text.find_last_not_of(" \t\r\n", at - 1) : string::npos;
+		const size_t before = last == string::npos ? 0 : last + 1;
+		if(text.find('\n', before) < at)
+		{
+			text.erase(before, at - before);
+			at = before;
+		}
+	}
+	return text;
+}
+
 void document::create_node(void* gnode, elements_list& elements, bool parseTextNode, bool process_root)
 {
 	auto* node = (GumboNode*)gnode;
@@ -293,7 +361,8 @@ void document::create_node(void* gnode, elements_list& elements, bool parseTextN
 					ret = create_element(str.c_str(), attrs);
 				}
 			}
-			if (!strcmp(tag, "script"))
+			// Better Mail: a stylesheet is one text; splitting it made an element of every word.
+			if (!strcmp(tag, "script") || !strcmp(tag, "style"))
 			{
 				parseTextNode = false;
 			}
@@ -330,9 +399,23 @@ void document::create_node(void* gnode, elements_list& elements, bool parseTextN
 		}
 		else
 		{
-			m_container->split_text(node->v.text.text,
-				[this, &elements](const char* text) { elements.push_back(std::make_shared<el_text>(text, shared_from_this())); },
-				[this, &elements](const char* text) { elements.push_back(std::make_shared<el_space>(text, shared_from_this())); });
+			auto doc = shared_from_this();
+			const string text = join_at_zero_width_spaces(node->v.text.text);
+			// Better Mail: spaces in a row that show as one are one element. Indented letters have
+			// more of them than words.
+			bool is_after_space = false;
+			m_container->split_text(text.c_str(),
+				[&](const char* text)
+				{
+					is_after_space = false;
+					elements.push_back(std::make_shared<el_text>(text, doc));
+				},
+				[&](const char* text)
+				{
+					if(is_after_space && !m_may_preserve_spaces) return;
+					is_after_space = true;
+					elements.push_back(std::make_shared<el_space>(text, doc));
+				});
 		}
 	}
 	break;
@@ -353,7 +436,8 @@ void document::create_node(void* gnode, elements_list& elements, bool parseTextN
 	case GUMBO_NODE_WHITESPACE:
 	{
 		string str = node->v.text.text;
-		for (size_t i = 0; i < str.length(); i++)
+		const size_t count = m_may_preserve_spaces ? str.length() : std::min(str.length(), (size_t) 1);
+		for (size_t i = 0; i < count; i++)
 		{
 			elements.push_back(std::make_shared<el_space>(str.substr(i, 1).c_str(), shared_from_this()));
 		}
@@ -473,6 +557,53 @@ uint_ptr document::add_font( const font_description& descr, font_metrics* fm )
 	return ret;
 }
 
+const style& document::inline_style(const char* text)
+{
+	auto found = m_inline_styles.try_emplace(text);
+	if(found.second)
+	{
+		found.first->second.set_quirky(mode() == quirks_mode);
+		found.first->second.add(text, "", m_container);
+	}
+	return found.first->second;
+}
+
+pixel_t document::letter_width(uint_ptr font, const string& letter)
+{
+	uint32_t key = 0;
+	for(const char byte : letter) key = key << 8 | (unsigned char) byte;
+	const auto found = m_letter_widths[font].try_emplace(key, 0);
+	if(found.second) found.first->second = container()->text_width(letter.c_str(), font);
+	return found.first->second;
+}
+
+pixel_t document::kerning(uint_ptr font, const string& letter, const string& next)
+{
+	const auto code = [](const string& utf8) -> uint64_t
+	{
+		const auto byte = [&](size_t i) { return (uint64_t) (unsigned char) utf8[i]; };
+		switch(utf8.size())
+		{
+			case 1:		return byte(0);
+			case 2:		return (byte(0) & 0x1F) << 6 | (byte(1) & 0x3F);
+			case 3:		return (byte(0) & 0x0F) << 12 | (byte(1) & 0x3F) << 6 | (byte(2) & 0x3F);
+			default:	return 0;
+		}
+	};
+	const uint64_t first = code(letter);
+	const uint64_t second = code(next);
+	// Fonts kern letters and punctuation, not ideographs or symbols.
+	const auto is_kerned = [](uint64_t c) { return c != 0 && (c < 0x0590 || (c >= 0x1E00 && c < 0x2070)); };
+	if(!is_kerned(first) || !is_kerned(second)) return 0;
+	const auto found = m_kerning.try_emplace((uint64_t) font << 32 | first << 16 | second, 0);
+	if(found.second)
+	{
+		const pixel_t together = container()->text_width((letter + next).c_str(), font);
+		found.first->second = together - letter_width(font, letter) - letter_width(font, next);
+	}
+	return found.first->second;
+}
+
 uint_ptr document::get_font( const font_description& descr, font_metrics* fm )
 {
 	if(descr.size == 0)
@@ -500,6 +631,7 @@ pixel_t document::render( pixel_t max_width, render_type rt )
 	pixel_t ret = 0;
 	if(m_root && m_root_render)
 	{
+		m_layout_pass++;
 		position viewport;
 		m_container->get_viewport(viewport);
 		containing_block_context cb_context;
@@ -507,6 +639,7 @@ pixel_t document::render( pixel_t max_width, render_type rt )
 		cb_context.width.type = containing_block_context::cbc_value_type_absolute;
 		cb_context.height = viewport.height;
 		cb_context.height.type = containing_block_context::cbc_value_type_absolute;
+		cb_context.definite_height = true;
 
 		if(rt == render_fixed_only)
 		{
@@ -550,7 +683,8 @@ pixel_t document::to_pixels( const css_length& val, const font_metrics& metrics,
 		ret = val.calc_percent(size);
 		break;
 	case css_units_em:
-		ret = val.val() * metrics.font_size;
+	case css_units_quirky_em:
+		ret = val.val() * metrics.font_size + val.more_px();
 		break;
 
 	// https://drafts.csswg.org/css-values-4/#absolute-lengths
@@ -604,6 +738,7 @@ void document::cvt_units( css_length& val, const font_metrics& metrics, pixel_t 
 	{
 		return;
 	}
+	val.resolve_em((float) metrics.font_size);
 	if(val.units() != css_units_percentage)
 	{
 		val.set_value((float)to_pixels(val, metrics, size), css_units_px);
@@ -886,6 +1021,22 @@ void document::add_media_list(media_query_list_list::ptr list)
 		m_media_lists.push_back(list);
 }
 
+namespace
+{
+	// Better Mail: a thead and a tfoot hold rows like a tbody.
+	bool has_table_display(const render_item& el, style_display disp)
+	{
+		const style_display own = el.css().get_display();
+		return own == disp || (disp == display_table_row_group && is_one_of(own, display_table_header_group, display_table_footer_group));
+	}
+
+	bool is_part_of_table(const render_item& el)
+	{
+		return is_one_of(el.css().get_display(), display_table, display_inline_table, display_table_row_group,
+				display_table_header_group, display_table_footer_group, display_table_row);
+	}
+}
+
 void document::fix_tables_layout()
 {
 	for (const auto& el_ptr : m_tabular_elements)
@@ -910,11 +1061,12 @@ void document::fix_tables_layout()
 			}
 			break;
 		case display_table_row:
-			fix_table_parent(el_ptr, display_table_row_group, "table-row-group");
+			// Better Mail: a table or row above wraps all its loose children together.
+			if(!el_ptr->parent() || !is_part_of_table(*el_ptr->parent())) fix_table_parent(el_ptr, display_table_row_group, "table-row-group");
 			fix_table_children(el_ptr, display_table_cell, "table-cell");
 			break;
 		case display_table_cell:
-			fix_table_parent(el_ptr, display_table_row, "table-row");
+			if(!el_ptr->parent() || !is_part_of_table(*el_ptr->parent())) fix_table_parent(el_ptr, display_table_row, "table-row");
 			break;
 		// TODO: make table layout fix for table-caption, table-column etc. elements
 		case display_table_caption:
@@ -928,6 +1080,9 @@ void document::fix_tables_layout()
 
 void document::fix_table_children(const std::shared_ptr<render_item>& el_ptr, style_display disp, const char* disp_str)
 {
+	// Better Mail: white space between the parts of a table shows nowhere.
+	el_ptr->children().remove_if([](const std::shared_ptr<render_item>& el) { return el->src_el()->is_white_space(); });
+
 	std::list<std::shared_ptr<render_item>> tmp;
 	auto first_iter = el_ptr->children().begin();
 	auto cur_iter = el_ptr->children().begin();
@@ -966,11 +1121,12 @@ void document::fix_table_children(const std::shared_ptr<render_item>& el_ptr, st
 
 	while (cur_iter != el_ptr->children().end())
 	{
-		if ((*cur_iter)->src_el()->css().get_display() != disp)
+		if (!has_table_display(**cur_iter, disp))
 		{
 			if (!(*cur_iter)->src_el()->is_table_skip() || ((*cur_iter)->src_el()->is_table_skip() && !tmp.empty()))
 			{
-				if (disp != display_table_row_group || (*cur_iter)->src_el()->css().get_display() != display_table_caption)
+				if (disp != display_table_row_group || !is_one_of((*cur_iter)->src_el()->css().get_display(),
+					display_table_caption, display_table_column, display_table_column_group))
 				{
 					if (tmp.empty())
 					{
@@ -1000,7 +1156,7 @@ void document::fix_table_parent(const std::shared_ptr<render_item>& el_ptr, styl
 {
 	auto parent = el_ptr->parent();
 
-	if (parent->src_el()->css().get_display() != disp)
+	if (!has_table_display(*parent, disp))
 	{
 		auto this_element = std::find_if(parent->children().begin(), parent->children().end(),
 			[&](const std::shared_ptr<render_item>& el)
@@ -1092,6 +1248,7 @@ void document::append_children_from_string(element& parent, const char* str, boo
 	opts.fragment_context = GUMBO_TAG_BODY;
 	// parse document into GumboOutput
 	GumboOutput* output = gumbo_parse_with_options(&opts, str, strlen(str));
+	m_may_preserve_spaces = m_may_preserve_spaces || may_preserve_spaces(str);
 
 	// Create litehtml::elements.
 	elements_list child_elements;

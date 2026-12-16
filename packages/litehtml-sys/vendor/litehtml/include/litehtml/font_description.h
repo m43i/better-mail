@@ -26,19 +26,30 @@ namespace litehtml
 
 		std::string	hash() const
 		{
-			std::string out;
-			out += family;
-			out += ":sz=" + std::to_string(size);
-			out += ":ls=" + std::to_string(letter_spacing);
-			out += ":st=" + std::to_string(style);
-			out += ":w=" + std::to_string(weight);
-			out += ":dl=" + std::to_string(decoration_line);
-			out += ":dt=" + decoration_thickness.to_string();
-			out += ":ds=" + std::to_string(decoration_style);
-			out += ":dc=" + decoration_color.to_string();
-			out += ":ephs=" + emphasis_style;
-			out += ":ephc=" + emphasis_color.to_string();
-			out += ":ephp=" + std::to_string(emphasis_position);
+			// Better Mail: looked up for every element, so numbers go in as their bytes.
+			std::string out = family;
+			auto add = [&out](const auto& value)
+				{
+					out.append(reinterpret_cast<const char*>(&value), sizeof(value));
+				};
+			add(size);
+			add(letter_spacing);
+			add(style);
+			add(weight);
+			add(decoration_line);
+			add(decoration_style);
+			add(emphasis_position);
+			add(decoration_thickness.is_predefined());
+			add(decoration_thickness.is_predefined() ? (float)decoration_thickness.predef() : (float)decoration_thickness.val());
+			add(decoration_thickness.units());
+			for(const auto& color : {decoration_color, emphasis_color})
+			{
+				add(color.red);
+				add(color.green);
+				add(color.blue);
+				add(color.alpha);
+			}
+			out += emphasis_style;
 
 			return out;
 		}

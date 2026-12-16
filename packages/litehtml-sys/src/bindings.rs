@@ -651,10 +651,19 @@ pub struct lh_container_vtable {
             ctx: *mut ::std::os::raw::c_void,
         ),
     >,
+    pub fallback_extent: ::std::option::Option<
+        unsafe extern "C" fn(
+            user_data: *mut ::std::os::raw::c_void,
+            text: *const ::std::os::raw::c_char,
+            hFont: usize,
+            above: *mut f32,
+            below: *mut f32,
+        ) -> ::std::os::raw::c_int,
+    >,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of lh_container_vtable"][::std::mem::size_of::<lh_container_vtable>() - 232usize];
+    ["Size of lh_container_vtable"][::std::mem::size_of::<lh_container_vtable>() - 240usize];
     ["Alignment of lh_container_vtable"][::std::mem::align_of::<lh_container_vtable>() - 8usize];
     ["Offset of field: lh_container_vtable::create_font"]
         [::std::mem::offset_of!(lh_container_vtable, create_font) - 0usize];
@@ -714,6 +723,8 @@ const _: () = {
         [::std::mem::offset_of!(lh_container_vtable, get_media_features) - 216usize];
     ["Offset of field: lh_container_vtable::get_language"]
         [::std::mem::offset_of!(lh_container_vtable, get_language) - 224usize];
+    ["Offset of field: lh_container_vtable::fallback_extent"]
+        [::std::mem::offset_of!(lh_container_vtable, fallback_extent) - 232usize];
 };
 pub type lh_container_vtable_t = lh_container_vtable;
 #[repr(C)]
@@ -833,6 +844,21 @@ unsafe extern "C" {
         el: *mut lh_element_t,
         selector: *const ::std::os::raw::c_char,
     ) -> *mut lh_element_t;
+}
+pub type lh_attribute_callback = ::std::option::Option<
+    unsafe extern "C" fn(
+        el: *mut lh_element_t,
+        value: *const ::std::os::raw::c_char,
+        ctx: *mut ::std::os::raw::c_void,
+    ),
+>;
+unsafe extern "C" {
+    pub fn lh_element_visit_attribute(
+        el: *mut lh_element_t,
+        name: *const ::std::os::raw::c_char,
+        cb: lh_attribute_callback,
+        ctx: *mut ::std::os::raw::c_void,
+    );
 }
 unsafe extern "C" {
     pub fn lh_element_get_text_align(el: *mut lh_element_t) -> ::std::os::raw::c_int;

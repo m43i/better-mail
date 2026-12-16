@@ -2,6 +2,7 @@
 #define LITEHTML_RENDER_TABLE_H
 
 #include "render_item.h"
+#include "table.h"
 
 namespace litehtml
 {
@@ -10,9 +11,14 @@ namespace litehtml
 	protected:
 		// data for table rendering
 		std::unique_ptr<table_grid>	m_grid;
+		// Better Mail: only when the borders collapse
+		std::unique_ptr<table_borders> m_shared_borders;
 		pixel_t						m_border_spacing_x;
 		pixel_t						m_border_spacing_y;
 
+		intrinsic_width measure_content() override;
+		// The width that the spacing between columns takes from the table.
+		pixel_t column_spacing() const;
 		pixel_t _render(pixel_t x, pixel_t y, const containing_block_context &containing_block_size, formatting_context* fmt_ctx, bool second_pass) override;
 
 	public:
@@ -25,6 +31,8 @@ namespace litehtml
 		void draw_children(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, draw_flag flag, int zindex) override;
 		pixel_t get_draw_vertical_offset() override;
 		std::shared_ptr<render_item> init() override;
+		pixel_t get_first_baseline() override;
+		pixel_t get_last_baseline() override { return get_first_baseline(); }
 	};
 
 	class render_item_table_part : public render_item

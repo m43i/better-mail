@@ -57,13 +57,36 @@ litehtml::pixel_t litehtml::render_item::render(pixel_t x, pixel_t y, const cont
 	return ret;
 }
 
+bool litehtml::render_item::has_percentage_height() const
+{
+	auto is_percentage = [](const css_length& len) { return !len.is_predefined() && len.units() == css_units_percentage; };
+	for(const auto& child : m_children)
+	{
+		const auto& css = child->css();
+		if(is_percentage(css.get_height()) || is_percentage(css.get_min_height()))
+		{
+			return true;
+		}
+		// Percentages look through the anonymous blocks around inline content.
+		if(child->src_el()->tag() == empty_id && css.get_display() == display_block && child->has_percentage_height())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 void litehtml::render_item::calc_outlines( pixel_t parent_width )
 {
+	parent_width = m_outlines_base.value_or(parent_width);
     m_padding.left	= m_element->css().get_padding().left.calc_percent(parent_width);
     m_padding.right	= m_element->css().get_padding().right.calc_percent(parent_width);
 
-    m_borders.left	= m_element->css().get_borders().left.width.calc_percent(parent_width);
-    m_borders.right	= m_element->css().get_borders().right.width.calc_percent(parent_width);
+	if(!m_has_collapsed_borders)
+	{
+		m_borders.left	= m_element->css().get_borders().left.width.calc_percent(parent_width);
+		m_borders.right	= m_element->css().get_borders().right.width.calc_percent(parent_width);
+	}
 
     m_margins.left	= m_element->css().get_margins().left.calc_percent(parent_width);
     m_margins.right	= m_element->css().get_margins().right.calc_percent(parent_width);
@@ -73,6 +96,9 @@ void litehtml::render_item::calc_outlines( pixel_t parent_width )
 
     m_padding.top		= m_element->css().get_padding().top.calc_percent(parent_width);
     m_padding.bottom	= m_element->css().get_padding().bottom.calc_percent(parent_width);
+
+	if(!m_has_left_side) m_margins.left = m_borders.left = m_padding.left = 0;
+	if(!m_has_right_side) m_margins.right = m_borders.right = m_padding.right = 0;
 }
 
 litehtml::pixel_t litehtml::render_item::calc_auto_margins(pixel_t parent_width)
@@ -113,28 +139,33 @@ litehtml::pixel_t litehtml::render_item::calc_auto_margins(pixel_t parent_width)
 	return 0;
 }
 
+litehtml::pointF litehtml::render_item::relative_offset(const containing_block_context &containing_block_size) const
+{
+	pointF ret;
+	if(css().get_position() != element_position_relative) return ret;
+	const auto& offsets = css().get_offsets();
+	if(!offsets.left.is_predefined())
+	{
+		ret.x = offsets.left.calc_percent(containing_block_size.width);
+	} else if(!offsets.right.is_predefined())
+	{
+		ret.x = -offsets.right.calc_percent(containing_block_size.width);
+	}
+	if(!offsets.top.is_predefined())
+	{
+		ret.y = offsets.top.calc_percent(containing_block_size.height);
+	} else if(!offsets.bottom.is_predefined())
+	{
+		ret.y = -offsets.bottom.calc_percent(containing_block_size.height);
+	}
+	return ret;
+}
+
 void litehtml::render_item::apply_relative_shift(const containing_block_context &containing_block_size)
 {
-    if (src_el()->css().get_position() == element_position_relative)
-    {
-        css_offsets offsets = src_el()->css().get_offsets();
-        if (!offsets.left.is_predefined())
-        {
-            m_pos.x += offsets.left.calc_percent(containing_block_size.width);
-        }
-        else if (!offsets.right.is_predefined())
-        {
-            m_pos.x -= offsets.right.calc_percent(containing_block_size.width);
-        }
-        if (!offsets.top.is_predefined())
-        {
-            m_pos.y += offsets.top.calc_percent(containing_block_size.height);
-        }
-        else if (!offsets.bottom.is_predefined())
-        {
-            m_pos.y -= offsets.bottom.calc_percent(containing_block_size.height);
-        }
-    }
+	const auto offset = relative_offset(containing_block_size);
+	m_pos.x += offset.x;
+	m_pos.y += offset.y;
 }
 
 std::tuple<
@@ -177,7 +208,8 @@ std::tuple<
             }
             break;
         }
-        if(!child->children().empty())
+        // Better Mail: blocks inside an inline block stay there.
+        if(!child->children().empty() && child->css().get_display() == display_inline)
         {
             auto child_split = child->split_inlines();
             if(std::get<0>(child_split))
@@ -188,12 +220,15 @@ std::tuple<
 
                 std::get<2>(ret)->parent(std::get<0>(ret));
 
+                // Better Mail: what follows stays behind the rest of the child, litehtml put it in front.
                 bool found = false;
                 for(const auto& ch: m_children)
                 {
                     if(ch == child)
                     {
                         found = true;
+                        std::get<0>(ret)->add_child(std::get<0>(child_split));
+                        std::get<2>(ret)->add_child(std::get<2>(child_split));
                         continue;
                     }
                     if(!found)
@@ -204,11 +239,17 @@ std::tuple<
                         std::get<2>(ret)->add_child(ch);
                     }
                 }
-                std::get<0>(ret)->add_child(std::get<0>(child_split));
-                std::get<2>(ret)->add_child(std::get<2>(child_split));
                 break;
             }
         }
+    }
+    if(std::get<0>(ret))
+    {
+        std::get<0>(ret)->m_has_left_side = m_has_left_side;
+        std::get<0>(ret)->m_has_right_side = false;
+        std::get<2>(ret)->m_has_left_side = false;
+        std::get<2>(ret)->m_has_right_side = m_has_right_side;
+        for(const auto& part : {std::get<0>(ret), std::get<2>(ret)}) part->calc_outlines(0);
     }
     return ret;
 }
@@ -295,7 +336,7 @@ void litehtml::render_item::render_positioned(render_type rt)
 			auto fix_height_min_max = [&] (pixel_t height)
 			{
 				auto max_height = el->css().get_max_height();
-				auto min_height = el->css().get_max_height();
+				auto min_height = el->css().get_min_height();
 				if(!max_height.is_predefined())
 				{
 					pixel_t max_height_value = max_height.calc_percent(containing_block_size.height);
@@ -312,8 +353,8 @@ void litehtml::render_item::render_positioned(render_type rt)
 						height = min_height_value;
 					}
 				}
-				height += el->content_offset_height();
-				return height;
+				// Better Mail: a border box has its edges inside.
+				return std::max((pixel_t) 0, height - el->box_sizing_height()) + el->content_offset_height();
 			};
 
 			auto fix_width_min_max = [&] (pixel_t width)
@@ -336,8 +377,8 @@ void litehtml::render_item::render_positioned(render_type rt)
 						width = min_width_value;
 					}
 				}
-				width += el->content_offset_width();
-				return width;
+				// Better Mail: a border box has its edges inside.
+				return std::max((pixel_t) 0, width - el->box_sizing_width()) + el->content_offset_width();
 			};
 
 			pixel_t bottom = 0;
@@ -414,7 +455,7 @@ void litehtml::render_item::render_positioned(render_type rt)
 				}
 				if(!el->css().get_max_height().is_predefined())
 				{
-					pixel_t max_height = el->css().get_max_height().calc_percent(containing_block_size.height);
+					const pixel_t max_height = el->css().get_max_height().calc_percent(containing_block_size.height) - el->box_sizing_height();
 					if(height - el->content_offset_height() > max_height)
 					{
 						pixel_t reminded = height - el->content_offset_height() - max_height;
@@ -552,7 +593,7 @@ void litehtml::render_item::render_positioned(render_type rt)
 				}
 				if(!el->css().get_max_width().is_predefined())
 				{
-					pixel_t max_width = el->css().get_max_width().calc_percent(containing_block_size.height);
+					const pixel_t max_width = el->css().get_max_width().calc_percent(containing_block_size.width) - el->box_sizing_width();
 					if(width - el->content_offset_width() > max_width)
 					{
 						pixel_t reminded = width - el->content_offset_width() - max_width;
@@ -1298,6 +1339,23 @@ std::shared_ptr<litehtml::render_item> litehtml::render_item::init()
     return shared_from_this();
 }
 
+std::shared_ptr<litehtml::render_item> litehtml::render_item::split_word(pixel_t available, bool takes_one)
+{
+	const auto rest = src_el()->split_word(available, takes_one);
+	const auto around = parent();
+	if(!rest || !around) return nullptr;
+	if(const auto item = rest->get_render_item()) return item;
+	const auto item = rest->create_render_item(around);
+	if(!item) return nullptr;
+	item->parent(around);
+	rest->add_render(item);
+	auto& siblings = around->children();
+	auto at = std::find(siblings.begin(), siblings.end(), shared_from_this());
+	if(at != siblings.end()) ++at;
+	siblings.insert(at, item);
+	return item;
+}
+
 void litehtml::render_item::calc_cb_length(const css_length& len, pixel_t percent_base, containing_block_context::typed_pixel& out_value) const
 {
 	if (!len.is_predefined())
@@ -1319,7 +1377,8 @@ litehtml::containing_block_context litehtml::render_item::calculate_containing_b
 	containing_block_context ret;
 	ret.context_idx = cb_context.context_idx + 1;
 	ret.width.value = ret.max_width.value = cb_context.width.value - content_offset_width();
-	if(src_el()->css().get_position() != element_position_absolute && src_el()->css().get_position() != element_position_fixed)
+	const bool is_out_of_flow = src_el()->css().get_position() == element_position_absolute || src_el()->css().get_position() == element_position_fixed;
+	if(!is_out_of_flow)
 	{
 		ret.height.value = cb_context.height.value - content_offset_height();
 	}
@@ -1372,27 +1431,67 @@ litehtml::containing_block_context litehtml::render_item::calculate_containing_b
 					}
 				}
 			}
-			if(height)
+			// Absolute boxes take percentages of the padding box once render_positioned knows it.
+			if(height && (is_out_of_flow || !is_unresolved_height(*height, cb_context)))
 			{
 				calc_cb_length(*height, cb_context.height, ret.height);
 			}
 		}
-		if (ret.width.type != containing_block_context::cbc_value_type_auto && (src_el()->css().get_display() == display_table || src_el()->is_root()))
+		if (ret.width.type != containing_block_context::cbc_value_type_auto && src_el()->is_root())
 		{
 			ret.width.value -= content_offset_width();
 		}
-		if (ret.height.type != containing_block_context::cbc_value_type_auto && (src_el()->css().get_display() == display_table || src_el()->is_root()))
+		if (ret.height.type != containing_block_context::cbc_value_type_auto && src_el()->is_root())
 		{
 			ret.height.value -= content_offset_height();
 		}
 	}
+	else if(cb_context.size_mode & containing_block_context::size_mode_exact_height)
+	{
+		// Better Mail: a row gave this cell its final height.
+		ret.height.value = cb_context.height.value - content_offset_height();
+		ret.height.type = containing_block_context::cbc_value_type_absolute;
+	}
+	if(cb_context.fit_width && ret.width.type == containing_block_context::cbc_value_type_auto)
+	{
+		ret.width.value = *cb_context.fit_width;
+	}
 	ret.render_width = ret.width;
+	// Anonymous blocks around inline content are ignored when resolving percentages (CSS 2.2, 9.2.1.1).
+	const bool is_anonymous_block = src_el()->tag() == empty_id && src_el()->css().get_display() == display_block;
+	ret.definite_height = ret.height.type != containing_block_context::cbc_value_type_auto ||
+			(is_anonymous_block && cb_context.definite_height);
 
-	calc_cb_length(src_el()->css().get_min_width(), cb_context.width, ret.min_width);
-	calc_cb_length(src_el()->css().get_max_width(), cb_context.width, ret.max_width);
+	// Better Mail: a cell fills its column whatever its own limits say; they count when columns are sized.
+	if(src_el()->css().get_display() != display_table_cell)
+	{
+		calc_cb_length(src_el()->css().get_min_width(), cb_context.width, ret.min_width);
+		calc_cb_length(src_el()->css().get_max_width(), cb_context.width, ret.max_width);
+	}
 
-	calc_cb_length(src_el()->css().get_min_height(), cb_context.height, ret.min_height);
-	calc_cb_length(src_el()->css().get_max_height(), cb_context.height, ret.max_height);
+	if(is_out_of_flow || !is_unresolved_height(css().get_min_height(), cb_context))
+	{
+		calc_cb_length(css().get_min_height(), cb_context.height, ret.min_height);
+	}
+	// Better Mail: a cell holds its content whatever its max-height says.
+	if(css().get_display() != display_table_cell && (is_out_of_flow || !is_unresolved_height(css().get_max_height(), cb_context)))
+	{
+		calc_cb_length(css().get_max_height(), cb_context.height, ret.max_height);
+	}
+
+	// Better Mail: widths that follow the content
+	const auto fit_content = [&](const css_length& len, containing_block_context::typed_pixel& out_value)
+	{
+		if(!len.is_predefined() || len.predef() == width_auto || src_el()->is_replaced() || css().get_display() == display_table_cell) return;
+		const auto content = content_width();
+		out_value.value = len.predef() == width_min_content ? content.min : len.predef() == width_max_content ? content.max :
+				content.fit(cb_context.width - content_offset_width());
+		out_value.value += box_sizing_width();
+		out_value.type = containing_block_context::cbc_value_type_absolute;
+	};
+	if(ret.width.type == containing_block_context::cbc_value_type_auto) fit_content(css().get_width(), ret.width);
+	fit_content(css().get_min_width(), ret.min_width);
+	fit_content(css().get_max_width(), ret.max_width);
 
 	// Fix box sizing
 	if(ret.width.type != containing_block_context::cbc_value_type_auto)
@@ -1417,6 +1516,26 @@ litehtml::containing_block_context litehtml::render_item::calculate_containing_b
 	}
 
 	return ret;
+}
+
+litehtml::pixel_t litehtml::render_item::used_width(const containing_block_context& containing_block_size)
+{
+	return calculate_containing_block_context(containing_block_size).limited_width();
+}
+
+litehtml::pixel_t litehtml::render_item::least_border_width(const containing_block_context& containing_block_size)
+{
+	const pixel_t edges = m_padding.width() + m_borders.width();
+	const bool is_auto = css().get_width().is_predefined() && css().get_width().predef() == width_auto;
+	if(css().get_display() == display_table)
+	{
+		const pixel_t least = content_width().min;
+		return edges + (is_auto ? least : std::max(least, used_width(containing_block_size)));
+	}
+	if(!is_auto) return edges + used_width(containing_block_size);
+	if(src_el()->is_replaced()) return edges + content_width().fit(containing_block_size.render_width);
+	const auto size = calculate_containing_block_context(containing_block_size);
+	return edges + (size.min_width.type != containing_block_context::cbc_value_type_none ? std::max((pixel_t) 0, size.min_width.value) : 0);
 }
 
 std::tuple<litehtml::pixel_t, litehtml::pixel_t> litehtml::render_item::element_static_offset(const std::shared_ptr<litehtml::render_item>& el)

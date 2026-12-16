@@ -1257,6 +1257,12 @@ pub trait DocumentContainer {
     /// Measure the width of `text` when rendered with `font`.
     fn text_width(&self, text: &str, font: FontHandle) -> f32;
 
+    /// Better Mail: how far `text` reaches above and below the baseline in a line of normal height
+    /// when other fonts stand in for letters `font` lacks. `None` when it has them all.
+    fn fallback_extent(&self, text: &str, font: FontHandle) -> Option<(f32, f32)> {
+        None
+    }
+
     /// Draw `text` at `pos` using `font` and `color`.
     fn draw_text(
         &mut self,
@@ -1269,7 +1275,7 @@ pub trait DocumentContainer {
 
     /// Convert typographic points to device pixels.
     fn pt_to_px(&self, pt: f32) -> f32 {
-        (pt * 96.0 / 72.0).round()
+        pt * 96.0 / 72.0
     }
 
     /// Default font size in pixels.
@@ -1512,6 +1518,27 @@ unsafe extern "C" fn cb_text_width(
         bridge.container.text_width(text, FontHandle(h_font))
     }))
     .unwrap_or(0.0)
+}
+
+unsafe extern "C" fn cb_fallback_extent(
+    user_data: *mut c_void,
+    text: *const c_char,
+    h_font: usize,
+    above: *mut f32,
+    below: *mut f32,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        let bridge = bridge_from_user_data(user_data);
+        let text = c_str_to_str(text);
+        match bridge.container.fallback_extent(text, FontHandle(h_font)) {
+            Some(extent) if !above.is_null() && !below.is_null() => {
+                (*above, *below) = extent;
+                1
+            }
+            _ => 0,
+        }
+    }))
+    .unwrap_or(0)
 }
 
 unsafe extern "C" fn cb_draw_text(
@@ -1870,6 +1897,7 @@ static CONTAINER_VTABLE: sys::lh_container_vtable_t = sys::lh_container_vtable_t
     create_font: Some(cb_create_font),
     delete_font: Some(cb_delete_font),
     text_width: Some(cb_text_width),
+    fallback_extent: Some(cb_fallback_extent),
     draw_text: Some(cb_draw_text),
     pt_to_px: Some(cb_pt_to_px),
     get_default_font_size: Some(cb_get_default_font_size),
@@ -2017,6 +2045,44 @@ impl<'a> Element<'a> {
                 _phantom: PhantomData,
             })
         }
+    }
+
+    /// Better Mail: every descendant carrying the attribute `name`, in document order, with its
+    /// value. Walks the tree once, where [`Self::select_one`] walks it for each element.
+    pub fn with_attribute(&self, name: &str) -> Vec<(String, Element<'a>)> {
+        unsafe extern "C" fn collect(
+            el: *mut sys::lh_element_t,
+            value: *const c_char,
+            ctx: *mut c_void,
+        ) {
+            if el.is_null() || value.is_null() || ctx.is_null() {
+                return;
+            }
+            let out = &mut *(ctx as *mut Vec<(String, *mut sys::lh_element_t)>);
+            out.push((CStr::from_ptr(value).to_string_lossy().into_owned(), el));
+        }
+        let Ok(name) = CString::new(name) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(String, *mut sys::lh_element_t)> = Vec::new();
+        unsafe {
+            sys::lh_element_visit_attribute(
+                self.ptr,
+                name.as_ptr(),
+                Some(collect),
+                &mut found as *mut _ as *mut c_void,
+            );
+        }
+        found
+            .into_iter()
+            .map(|(value, ptr)| {
+                let element = Element {
+                    ptr,
+                    _phantom: PhantomData,
+                };
+                (value, element)
+            })
+            .collect()
     }
 
     /// Absolute pixel bounding box after layout.

@@ -11,13 +11,11 @@
 
 namespace litehtml
 {
-	class line_box;
 	class dumper;
 	class render_item;
 
 	class element : public std::enable_shared_from_this<element>
 	{
-		friend class line_box;
 		friend class html_tag;
 		friend class el_table;
 		friend class document;
@@ -29,7 +27,10 @@ namespace litehtml
 		std::weak_ptr<element>					m_parent;
 		std::weak_ptr<document>					m_doc;
 		elements_list							m_children;
-		css_properties							m_css;
+		// Better Mail: shared until written. The text runs and spaces of a paragraph, most of a
+		// letter's nodes, all have the same computed style.
+		std::shared_ptr<css_properties>			m_css;
+		std::shared_ptr<css_properties>			m_text_css;
 		std::list<std::weak_ptr<render_item>>	m_renders;
 		used_selector::vector					m_used_styles;
 
@@ -44,9 +45,10 @@ namespace litehtml
 		virtual ~element() = default;
 
 		const css_properties&		css() const;
+		// Better Mail: the style this element's text runs share, once the first has computed it.
+		std::shared_ptr<css_properties>& text_css() { return m_text_css; }
 		css_properties&				css_w();
 
-		bool						in_normal_flow()			const;
 		bool						is_inline()					const;	// returns true if element is inline
 		bool						is_inline_box()				const;	// returns true if element is inline box (inline-table, inline-box, inline-flex)
 		bool						is_block_box()				const;
@@ -95,6 +97,12 @@ namespace litehtml
 		virtual bool				is_body() const;
 		virtual bool				is_break() const;
 		virtual bool				is_text() const;
+		// Better Mail: the room a list marker takes at the start of the first line.
+		virtual pixel_t				inside_marker_width() { return 0; }
+		// Better Mail: 1 for text from left to right, -1 from right to left, `direction_number` for
+		// digits, 0 for none of them.
+		static constexpr int		direction_number = 2;
+		virtual int					direction() const { return 0; }
 
 		virtual bool				on_mouse_over();
 		virtual bool				on_mouse_leave();
@@ -109,6 +117,16 @@ namespace litehtml
 		virtual void				draw_background(uint_ptr hdc, pixel_t x, pixel_t y, const position *clip, const std::shared_ptr<render_item> &ri);
 
 		virtual void				get_text(string& text) const;
+		// Better Mail: a word that is wider than its line continues in further text elements.
+		// split_word cuts off what does not fit, join_word puts the word back together. The emptied
+		// elements stay for the next layout, and for them join_word returns false.
+		virtual ptr					split_word(pixel_t /*available*/, bool /*takes_one*/) { return nullptr; }
+		virtual bool				join_word() { return true; }
+		// The width of the widest letter of a text
+		virtual pixel_t				widest_letter() { return 0; }
+		// Better Mail: the line other fonts need for letters this text's font lacks.
+		virtual bool				fallback_extent(pixel_t& /*above*/, pixel_t& /*below*/) const { return false; }
+		void						insert_after(const ptr& child, const ptr& next);
 		virtual void				parse_attributes();
 		virtual int					select(const css_selector::vector& selector_list, bool apply_pseudo = true);
 		virtual int					select(const string& selector);
@@ -160,17 +178,6 @@ namespace litehtml
 	//							INLINE FUNCTIONS							//
 	//////////////////////////////////////////////////////////////////////////
 
-	inline bool litehtml::element::in_normal_flow() const
-	{
-		if(css().get_position() != element_position_absolute &&
-		   css().get_display() != display_none &&
-		   css().get_position() != element_position_fixed)
-		{
-			return true;
-		}
-		return false;
-	}
-
 	inline bool litehtml::element::is_root() const
 	{
 		return m_parent.expired();
@@ -203,12 +210,16 @@ namespace litehtml
 
 	inline const css_properties& element::css() const
 	{
-		return m_css;
+		return *m_css;
 	}
 
 	inline css_properties& element::css_w()
 	{
-		return m_css;
+		if(m_css.use_count() > 1)
+		{
+			m_css = std::make_shared<css_properties>(*m_css);
+		}
+		return *m_css;
 	}
 
 	inline bool element::is_block_box() const

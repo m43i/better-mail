@@ -3,6 +3,8 @@
 
 #include "types.h"
 #include "css_tokenizer.h"
+#include <algorithm>
+#include <limits>
 
 namespace litehtml
 {
@@ -27,6 +29,14 @@ namespace litehtml
 		};
 		css_units	m_units;
 		bool		m_is_predefined;
+		// Better Mail: what calc() adds to the value
+		float		m_more_px = 0;
+		float		m_more_em = 0;
+		// Better Mail: the limits that min(), max() and clamp() set in pixels
+		float		m_least = std::numeric_limits<float>::lowest();
+		float		m_most = std::numeric_limits<float>::max();
+		bool		from_limits(const css_token& token, int options);
+		bool		from_calc(const css_token& token, int options);
 	public:
 		css_length();
 		css_length(float val, css_units units = css_units_px);
@@ -37,6 +47,9 @@ namespace litehtml
 		int			predef() const;
 		static css_length predef_value(int val = 0);
 		void		set_value(float val, css_units units);
+		float		more_px() const { return m_more_px; }
+		// Better Mail: turn the part of a calc() that depends on the font into pixels.
+		void		resolve_em(float font_size) { m_more_px += m_more_em * font_size; m_more_em = 0; }
 		float		val() const;
 		css_units	units() const;
 		pixel_t		calc_percent(pixel_t width) const;
@@ -96,6 +109,9 @@ namespace litehtml
 		m_value			= val; 
 		m_is_predefined = false;	
 		m_units			= units;
+		m_more_px		= m_more_em = 0;
+		m_least			= std::numeric_limits<float>::lowest();
+		m_most			= std::numeric_limits<float>::max();
 	}
 
 	inline float css_length::val() const
@@ -118,7 +134,7 @@ namespace litehtml
 		{
 			if(units() == css_units_percentage)
 			{
-				return (pixel_t) (width * m_value / 100.0);
+				return std::max((pixel_t) m_least, std::min((pixel_t) m_most, (pixel_t) (width * m_value / 100.0 + m_more_px)));
 			} else
 			{
 				return (pixel_t) val();

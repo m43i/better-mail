@@ -36,6 +36,9 @@ namespace litehtml
 		virtual litehtml::uint_ptr	create_font(const font_description& descr, const document* doc, litehtml::font_metrics* fm) = 0;
 		virtual void				delete_font(litehtml::uint_ptr hFont) = 0;
 		virtual pixel_t				text_width(const char* text, litehtml::uint_ptr hFont) = 0;
+		// Better Mail: how far the fonts that stand in for missing letters reach above and below the
+		// baseline in a line of normal height. False when the font has every letter.
+		virtual bool				fallback_extent(const char* /*text*/, litehtml::uint_ptr /*hFont*/, pixel_t& /*above*/, pixel_t& /*below*/) { return false; }
 		virtual void				draw_text(litehtml::uint_ptr hdc, const char* text, litehtml::uint_ptr hFont, litehtml::web_color color, const litehtml::position& pos) = 0;
 		virtual pixel_t				pt_to_px(float pt) const = 0;
 		virtual pixel_t				get_default_font_size() const = 0;

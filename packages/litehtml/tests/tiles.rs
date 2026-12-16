@@ -200,3 +200,22 @@ fn an_owned_document_returns_its_container() {
         .unwrap();
     assert_eq!(document.into_container().scale_factor(), 1.5);
 }
+
+#[test]
+fn elements_with_an_attribute_should_come_in_document_order_with_its_value() {
+    let page = "<p data-n=one>a</p><table><tr><td data-n='two &amp; three'>b</td></tr></table>";
+    let canvas = PixbufContainer::new_with_scale(100, 50, 1.);
+    let mut document = OwnedDocument::from_html(page, canvas, None, None)
+        .ok()
+        .unwrap();
+    let _ = document.render(100.);
+    let found = document.document().root().unwrap().with_attribute("data-n");
+    let found: Vec<_> = found
+        .iter()
+        .map(|(value, element)| (value.as_str(), element.get_text()))
+        .collect();
+    assert_eq!(
+        found,
+        [("one", "a".to_owned()), ("two & three", "b".to_owned())]
+    );
+}

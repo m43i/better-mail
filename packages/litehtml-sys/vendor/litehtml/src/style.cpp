@@ -35,6 +35,7 @@ std::map<string_id, string> style::m_valid_values =
 	{ _box_sizing_, box_sizing_strings },
 
 	{ _text_align_, text_align_strings },
+	{ _direction_, direction_strings },
 	{ _vertical_align_, vertical_align_strings },
 	{ _text_transform_, text_transform_strings },
 	{ _white_space_, white_space_strings },
@@ -66,6 +67,9 @@ std::map<string_id, string> style::m_valid_values =
 	{ _align_self_, flex_align_items_strings },
 
 	{ _caption_side_, caption_side_strings },
+	{ _table_layout_, table_layout_strings },
+	{ _word_break_, word_break_strings },
+	{ _overflow_wrap_, overflow_wrap_strings },
 
 	{ _text_decoration_style_, style_text_decoration_style_strings },
 	{ _text_emphasis_position_, style_text_emphasis_position_strings },
@@ -152,16 +156,16 @@ bool has_var(const css_token_vector& tokens)
 	return false;
 }
 
-void style::inherit_property(string_id name, bool important)
+void style::set_all(string_id name, const property_value& value)
 {
-	auto atomic_properties = at(shorthands, name);
+	const auto& atomic_properties = at(shorthands, name);
 	if (!atomic_properties.empty())
 	{
 		for (auto atomic : atomic_properties)
-			add_parsed_property(atomic, property_value(inherit(), important));
+			add_parsed_property(atomic, value);
 	}
 	else
-		add_parsed_property(name, property_value(inherit(), important));
+		add_parsed_property(name, value);
 }
 
 void style::add_length_property(string_id name, css_token val, string keywords, int options, bool important)
@@ -171,10 +175,98 @@ void style::add_length_property(string_id name, css_token val, string keywords, 
 		add_parsed_property(name, property_value(length, important));
 }
 
-// `value` is a list of component values with all whitespace tokens removed, including those inside component values
-void style::add_property(string_id name, const css_token_vector& value, const string& baseurl, bool important, document_container* container)
+// Better Mail: the common name of a property. Logical sides are taken as if all text ran from left
+// to right.
+static string_id common_property(string_id name)
 {
+	switch(name)
+	{
+	case _padding_inline_start_:	return _padding_left_;
+	case _padding_inline_end_:		return _padding_right_;
+	case _padding_block_start_:		return _padding_top_;
+	case _padding_block_end_:		return _padding_bottom_;
+	case _margin_inline_start_:		return _margin_left_;
+	case _margin_inline_end_:		return _margin_right_;
+	case _margin_block_start_:		return _margin_top_;
+	case _margin_block_end_:		return _margin_bottom_;
+	case _inline_size_:				return _width_;
+	case _block_size_:				return _height_;
+	case _max_inline_size_:			return _max_width_;
+	case _min_inline_size_:			return _min_width_;
+	case _grid_gap_:				return _gap_;
+	case _grid_row_gap_:			return _row_gap_;
+	case _grid_column_gap_:			return _column_gap_;
+	default:						return name;
+	}
+}
+
+// Better Mail: the keyword behind a name that some browser put its prefix on.
+static css_token without_vendor(css_token token)
+{
+	if(token.type != IDENT) return token;
+	string name = lowcase(token.name);
+	for(const char* prefix : {"-webkit-", "-moz-"})
+	{
+		if(name.compare(0, strlen(prefix), prefix) == 0) name.erase(0, strlen(prefix));
+	}
+	// As wide as there is room, which is what auto does for blocks.
+	if(is_one_of(name, "fill-available", "available", "stretch")) name = "auto";
+	token.name = name;
+	return token;
+}
+
+// Better Mail: the properties that take a length without a unit in quirks mode
+// https://quirks.spec.whatwg.org/#the-unitless-length-quirk
+static bool takes_unitless_length(string_id name)
+{
+	return is_one_of(name, _font_size_, _width_, _min_width_, _max_width_, _height_, _min_height_, _max_height_,
+		_top_, _right_, _bottom_, _left_, _text_indent_, _vertical_align_, _letter_spacing_, _word_spacing_, _border_spacing_) ||
+		is_one_of(name, _margin_, _margin_top_, _margin_right_, _margin_bottom_, _margin_left_,
+		_padding_, _padding_top_, _padding_right_, _padding_bottom_, _padding_left_,
+		_border_width_, _border_top_width_, _border_right_width_, _border_bottom_width_, _border_left_width_);
+}
+
+// https://quirks.spec.whatwg.org/#the-hashless-hex-color-quirk
+static bool takes_hashless_color(string_id name)
+{
+	return is_one_of(name, _color_, _background_color_, _border_color_,
+		_border_top_color_, _border_right_color_, _border_bottom_color_, _border_left_color_);
+}
+
+static css_token_vector without_quirks(string_id name, css_token_vector value)
+{
+	const bool takes_length = takes_unitless_length(name);
+	const bool takes_color = takes_hashless_color(name);
+	for (auto& token : value)
+	{
+		if (takes_length && token.type == NUMBER && token.n.number != 0)
+		{
+			const auto number = token.n;
+			token = css_token(DIMENSION, number.number, number.number_type);
+			token.unit = "px";
+		} else if (takes_color && is_one_of(token.type, NUMBER, DIMENSION, IDENT))
+		{
+			const string digits = token.type == IDENT ? token.name : token.repr;
+			if (!is_one_of(digits.size(), (size_t) 3, (size_t) 6)) continue;
+			if (digits.find_first_not_of("0123456789abcdefABCDEF") != string::npos) continue;
+			token = css_token(HASH, digits);
+		}
+	}
+	return value;
+}
+
+// `value` is a list of component values with all whitespace tokens removed, including those inside component values
+void style::add_property(string_id name, const css_token_vector& _value, const string& baseurl, bool important, document_container* container)
+{
+	const bool has_quirks = m_is_quirky && (takes_unitless_length(name) || takes_hashless_color(name));
+	const css_token_vector quirkless = has_quirks ? without_quirks(name, _value) : css_token_vector();
+	const css_token_vector& value = has_quirks ? quirkless : _value;
+	// Better Mail: the old name of the same property.
+	if (name == _word_wrap_)
+		name = _overflow_wrap_;
+
 	// Note: empty value is a valid value for a custom property.
+	name = common_property(name);
 	if (value.empty() && _s(name).substr(0, 2) != "--")
 		return;
 
@@ -187,7 +279,28 @@ void style::add_property(string_id name, const css_token_vector& value, const st
 	string ident = val.ident();
 
 	if (ident == "inherit")
-		return inherit_property(name, important);
+		return set_all(name, property_value(inherit(), important));
+	// Better Mail: the values of the browser that revert goes back to are not kept.
+	if (ident == "initial")
+		return set_all(name, property_value(initial(), important));
+	if (ident == "unset" || (ident == "revert" && name != _display_))
+		return set_all(name, property_value(unset(), important));
+
+	// Better Mail: names that other browsers or older versions gave the same values
+	if (name == _display_)
+	{
+		const bool is_legacy = is_one_of(ident, "-webkit-box", "-webkit-inline-box");
+		if (is_legacy) ident = ident == "-webkit-box" ? "flex" : "inline-flex";
+		else if (ident == "-webkit-flex") ident = "flex";
+		else if (ident == "-webkit-inline-flex") ident = "inline-flex";
+		else if (ident == "flow-root") ident = "block";
+		if (value_index(ident, style_display_strings) >= 0) add_parsed_property(_is_legacy_flex_, property_value((int) is_legacy, important));
+	} else if (name == _white_space_collapse_)
+	{
+		name = _white_space_;
+		ident = ident == "preserve" ? "pre-wrap" : ident == "preserve-breaks" ? "pre-line" : ident == "collapse" ? "normal" : "";
+	} else if (name == _white_space_ && ident == "break-spaces") ident = "pre-wrap";
+	else if (name == _float_ && is_one_of(ident, "inline-start", "inline-end")) ident = ident == "inline-start" ? "left" : "right";
 
 	int idx[4];
 	web_color clr[4];
@@ -208,7 +321,7 @@ void style::add_property(string_id name, const css_token_vector& value, const st
 	case _overflow_:
 
 	case _text_align_:
-	case _vertical_align_:
+	case _direction_:
 	case _text_transform_:
 	case _white_space_:
 
@@ -231,10 +344,28 @@ void style::add_property(string_id name, const css_token_vector& value, const st
 	case _align_content_:
 
 	case _caption_side_:
+	case _table_layout_:
+	case _word_break_:
+	case _overflow_wrap_:
 
 		if (int index = value_index(ident, m_valid_values[name]); index >= 0)
 			add_parsed_property(name, property_value(index, important));
 		break;
+
+	// Better Mail: a keyword, or how far the baseline moves up. Both parts are always set together.
+	case _vertical_align_:
+	{
+		css_length by = css_length::predef_value();
+		int index = value_index(ident, vertical_align_strings);
+		if (index < 0)
+		{
+			if (!by.from_token(val, f_length_percentage)) break;
+			index = va_baseline;
+		}
+		add_parsed_property(name, property_value(index, important));
+		add_parsed_property(_vertical_align_by_, property_value(by, important));
+		break;
+	}
 
 	//  =============================  LENGTH  =============================
 
@@ -266,13 +397,15 @@ void style::add_property(string_id name, const css_token_vector& value, const st
 
 	// auto | min-content | max-content | fit-content | <length-percentage [0,∞]>   https://developer.mozilla.org/en-US/docs/Web/CSS/width#formal_syntax
 	case _width_:
-	case _height_:
 	case _min_width_:
+		return add_length_property(name, without_vendor(val), "auto" width_keywords, f_length_percentage|f_positive, important);
+	case _height_:
 	case _min_height_:
 		return add_length_property(name, val, "auto", f_length_percentage|f_positive, important);
 
 	// none | min-content | max-content | fit-content | <length-percentage [0,∞]>   https://developer.mozilla.org/en-US/docs/Web/CSS/max-width#formal_syntax
 	case _max_width_:
+		return add_length_property(name, without_vendor(val), "none" width_keywords, f_length_percentage|f_positive, important);
 	case _max_height_:
 		return add_length_property(name, val, "none", f_length_percentage|f_positive, important);
 
@@ -299,10 +432,49 @@ void style::add_property(string_id name, const css_token_vector& value, const st
 			add_four_properties(_padding_top_, len, n, important);
 		break;
 
+	// Better Mail
+	case __webkit_line_clamp_:
+		if (val.type == NUMBER && val.n.number_type == css_number_integer && val.n.number >= 0)
+			add_parsed_property(name, property_value((int) val.n.number, important));
+		else if (ident == "none")
+			add_parsed_property(name, property_value(0, important));
+		break;
+	case __webkit_box_orient_:
+		add_parsed_property(name, property_value((int) is_one_of(ident, "vertical", "block-axis"), important));
+		break;
+	case _row_gap_:
+	case _column_gap_:
+		if (ident == "normal") return add_parsed_property(name, property_value(css_length(0), important));
+		return add_length_property(name, val, "", f_length_percentage|f_positive, important);
+	case _gap_:
+		if (int n = parse_1234_lengths(value, len, f_length_percentage | f_positive); n == 1 || n == 2)
+		{
+			add_parsed_property(_row_gap_, property_value(len[0], important));
+			add_parsed_property(_column_gap_, property_value(len[n - 1], important));
+		}
+		break;
+
+	// Better Mail: two sides at once
+	case _margin_inline_:
+	case _margin_block_:
+	case _padding_inline_:
+	case _padding_block_:
+		{
+			const bool is_margin = is_one_of(name, _margin_inline_, _margin_block_);
+			const bool is_inline = is_one_of(name, _margin_inline_, _padding_inline_);
+			const int n = parse_1234_lengths(value, len, f_length_percentage | (is_margin ? 0 : f_positive), is_margin ? "auto" : "");
+			if(n < 1 || n > 2) break;
+			const string_id first = is_margin ? is_inline ? _margin_left_ : _margin_top_ : is_inline ? _padding_left_ : _padding_top_;
+			const string_id second = is_margin ? is_inline ? _margin_right_ : _margin_bottom_ : is_inline ? _padding_right_ : _padding_bottom_;
+			add_parsed_property(first, property_value(len[0], important));
+			add_parsed_property(second, property_value(len[n - 1], important));
+		}
+		break;
+
 	//  =============================  COLOR  =============================
 
 	case _color_:
-		if (ident == "currentcolor") return inherit_property(name, important);
+		if (ident == "currentcolor") return set_all(name, property_value(inherit(), important));
 		// fallthrough
 	case _background_color_:
 	case _border_top_color_:
@@ -1212,6 +1384,7 @@ bool parse_font_family(const css_token_vector& tokens, string& font_family)
 		// Otherwise: name must be a list of <custom-ident>s
 		// Note: generic( <custom-ident>+ ) is not supported
 		string str;
+		if (name.empty()) return false;
 		for (const auto& tok : name)
 		{
 			if (!is_custom_ident(tok)) return false;
@@ -1581,6 +1754,11 @@ void style::remove_property( string_id name, bool important )
 
 void style::combine(const style& src)
 {
+	if (m_properties.empty())
+	{
+		m_properties = src.m_properties;
+		return;
+	}
 	for (const auto& property : src.m_properties)
 	{
 		add_parsed_property(property.first, property.second);
@@ -1662,17 +1840,24 @@ void subst_vars_(string_id name, css_token_vector& tokens, const html_tag* el)
 
 void style::subst_vars(const html_tag* el)
 {
-	for (auto& prop : m_properties)
+	std::vector<string_id> names;
+	for (const auto& prop : m_properties)
 	{
-		if (prop.second.m_has_var)
-		{
-			auto& value = prop.second.get<css_token_vector>();
-			subst_vars_(prop.first, value, el);
-			// re-adding the same property
-			// if it is a custom property it will be re-added as a css_token_vector
-			// if it is a standard css property it will be parsed and properly added as typed property
-			add_property(prop.first, value, "", prop.second.m_important, el->get_document()->container());
-		}
+		if (prop.second.m_has_var) names.push_back(prop.first);
+	}
+	for (auto name : names)
+	{
+		auto prop = m_properties.find(name);
+		if (prop == m_properties.end() || !prop->second.m_has_var) continue;
+		auto& stored = prop->second.get<css_token_vector>();
+		subst_vars_(name, stored, el);
+		// re-adding the same property
+		// if it is a custom property it will be re-added as a css_token_vector
+		// if it is a standard css property it will be parsed and properly added as typed property
+		// Better Mail: adding a property moves the stored ones, so they are copied out first.
+		auto value = stored;
+		bool important = prop->second.m_important;
+		add_property(name, value, "", important, el->get_document()->container());
 	}
 }
 

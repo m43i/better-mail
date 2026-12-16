@@ -1,19 +1,29 @@
 use crate::{
     state::State,
-    ui::inline_media::{ReaderImages, preview},
+    ui::inline_media::{Picture, ReaderImages},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use mail_engine::Engine;
 use reqwest::blocking::Client;
 use std::{
+    collections::HashMap,
     hash::{Hash, Hasher},
     io::Read,
     net::{IpAddr, ToSocketAddrs},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 use url::Url;
 
 const ONE_IMAGE: usize = 5 * 1024 * 1024;
+/// Downloads at the same time, as browsers do per host.
+const PARALLEL: usize = 6;
+/// How long arriving images wait for each other, so a letter lays out again for several.
+const BATCH: Duration = Duration::from_millis(120);
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) fn https_image(src: &str) -> Option<Url> {
@@ -46,7 +56,10 @@ pub(super) fn data_image(src: &str, images: &mut ReaderImages, pixels: &mut u64)
     src.hash(&mut hash);
     let key = format!("data-image-{:x}", hash.finish());
     if !images.contains(&key) {
-        images.insert(key.clone(), preview(&STANDARD.decode(data).ok()?, pixels)?);
+        images.insert(
+            key.clone(),
+            Picture::open(&STANDARD.decode(data).ok()?, pixels)?,
+        );
     }
     Some(key)
 }
@@ -77,47 +90,122 @@ fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn download(src: &str, limit: usize, deadline: Instant) -> Option<Vec<u8>> {
-    let mut url = https_image(src)?;
-    for _ in 0..4 {
-        let host = url.host_str()?.trim_matches(['[', ']']);
-        let addrs: Vec<_> = (host, 443).to_socket_addrs().ok()?.collect();
+/// One letter's image downloads. Images of a letter mostly share a host, so its checked
+/// addresses and its connections are kept for the next one.
+struct Downloads {
+    clients: Mutex<HashMap<String, Client>>,
+    deadline: Instant,
+}
+
+impl Downloads {
+    fn new(within: Duration) -> Self {
+        Self {
+            clients: Mutex::default(),
+            deadline: Instant::now() + within,
+        }
+    }
+
+    /// A client bound to the host's addresses, all of them public.
+    fn client(&self, url: &Url) -> Option<Client> {
+        let host = url.host_str()?;
+        let lock = || self.clients.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(client) = lock().get(host) {
+            return Some(client.clone());
+        }
+        let name = host.trim_matches(['[', ']']);
+        let addrs: Vec<_> = (name, 443).to_socket_addrs().ok()?.collect();
         if addrs.is_empty() || addrs.iter().any(|a| !public_ip(a.ip())) {
             return None;
         }
-        // Bind the checked addresses to this connection, including on each redirect.
         let client = Client::builder()
             .no_proxy()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
-            .resolve_to_addrs(host, &addrs)
-            .timeout(
-                deadline
-                    .checked_duration_since(Instant::now())?
-                    .min(Duration::from_secs(8)),
-            )
+            .resolve_to_addrs(name, &addrs)
             .build()
             .ok()?;
-        let res = client
-            .get(url.clone())
-            .header("Accept", "image/png,image/jpeg,image/gif,image/webp")
-            .send()
-            .ok()?;
-        if res.status().is_redirection() {
-            let next = url
-                .join(res.headers().get("Location")?.to_str().ok()?)
-                .ok()?;
-            url = https_image(next.as_str())?;
-            continue;
-        }
-        if !res.status().is_success() || res.content_length().is_some_and(|n| n > limit as u64) {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        res.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
-        return (bytes.len() <= limit).then_some(bytes);
+        Some(lock().entry(host.to_owned()).or_insert(client).clone())
     }
-    None
+
+    fn image(&self, src: &str) -> Option<Vec<u8>> {
+        let mut url = https_image(src)?;
+        for _ in 0..4 {
+            // Each redirect goes to a checked host too.
+            let res = self
+                .client(&url)?
+                .get(url.clone())
+                .header("Accept", "image/png,image/jpeg,image/gif,image/webp")
+                .timeout(
+                    self.deadline
+                        .checked_duration_since(Instant::now())?
+                        .min(Duration::from_secs(8)),
+                )
+                .send()
+                .ok()?;
+            if res.status().is_redirection() {
+                let next = url
+                    .join(res.headers().get("Location")?.to_str().ok()?)
+                    .ok()?;
+                url = https_image(next.as_str())?;
+                continue;
+            }
+            if !res.status().is_success()
+                || res.content_length().is_some_and(|n| n > ONE_IMAGE as u64)
+            {
+                return None;
+            }
+            let mut bytes = Vec::new();
+            res.take(ONE_IMAGE as u64 + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            return (bytes.len() <= ONE_IMAGE).then_some(bytes);
+        }
+        None
+    }
+}
+
+/// Download `urls` several at a time, from the top of the letter down, and hand over what has
+/// arrived every [`BATCH`]. Stops when `wanted` ends or `batch` returns false.
+fn fetch_in_batches(
+    urls: &[String],
+    fetch: impl Fn(&str) -> Option<Vec<u8>> + Sync,
+    wanted: impl Fn() -> bool + Sync,
+    mut batch: impl FnMut(Vec<(String, Vec<u8>)>) -> bool,
+) {
+    let next = AtomicUsize::new(0);
+    let (sender, arrived) = mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..PARALLEL.min(urls.len()) {
+            let sender = sender.clone();
+            let (next, fetch, wanted) = (&next, &fetch, &wanted);
+            scope.spawn(move || {
+                while wanted()
+                    && let Some(url) = urls.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    if let Some(data) = fetch(url)
+                        && sender.send((url.clone(), data)).is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+        // The receiver moves in here, so leaving early also ends the downloads.
+        let arrived = arrived;
+        while let Ok(first) = arrived.recv() {
+            let due = Instant::now() + BATCH;
+            let mut images = vec![first];
+            while let Some(left) = due.checked_duration_since(Instant::now())
+                && let Ok(image) = arrived.recv_timeout(left)
+            {
+                images.push(image);
+            }
+            if !wanted() || !batch(images) {
+                break;
+            }
+        }
+    });
 }
 
 impl State {
@@ -188,39 +276,42 @@ impl State {
         doc.loading = Some(token);
         doc.failed = false;
         std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(30);
             let mut pixels = 12_000_000;
             let mut remaining = MAX_BYTES;
-            let mut db = Engine::open().ok();
-            for url in urls {
-                if request.strong_count() == 0
-                    || remaining == 0
-                    || pixels == 0
-                    || Instant::now() >= deadline
-                {
-                    break;
-                }
-                let Some(data) = download(&url, remaining.min(ONE_IMAGE), deadline) else {
-                    continue;
-                };
-                if request.strong_count() == 0 {
-                    break;
-                }
-                remaining -= data.len();
-                let Some(image) = preview(&data, &mut pixels) else {
-                    continue;
-                };
-                if let Some(db) = &mut db {
-                    let _ = db.store_remote_image(&key, &url, &data);
-                }
-                let target = key.clone();
-                let update = request.clone();
-                handle.update(move |s, _| {
-                    if update.strong_count() != 0 && s.selected_key.as_ref() == Some(&target) {
-                        s.reader_images.insert(url, image);
+            let db = Engine::open().ok();
+            let downloads = Downloads::new(Duration::from_secs(30));
+            fetch_in_batches(
+                &urls,
+                |url| downloads.image(url),
+                || request.strong_count() != 0 && Instant::now() < downloads.deadline,
+                |arrived| {
+                    let mut images = Vec::new();
+                    for (url, data) in arrived {
+                        if data.len() > remaining {
+                            continue;
+                        }
+                        let Some(picture) = Picture::open(&data, &mut pixels) else {
+                            continue;
+                        };
+                        remaining -= data.len();
+                        if let Some(db) = &db {
+                            let _ = db.store_remote_image(&key, &url, &data);
+                        }
+                        images.push((url, picture));
                     }
-                });
-            }
+                    let target = key.clone();
+                    let update = request.clone();
+                    handle.update(move |s, _| {
+                        if update.strong_count() != 0 && s.selected_key.as_ref() == Some(&target) {
+                            for (url, picture) in images {
+                                s.reader_images.insert(url, picture);
+                            }
+                            s.layout_mail_again();
+                        }
+                    });
+                    remaining > 0 && pixels > 0
+                },
+            );
             handle.update(move |s, _| {
                 if request.strong_count() != 0
                     && s.selected_key.as_ref() == Some(&key)
@@ -228,9 +319,7 @@ impl State {
                 {
                     doc.loading = None;
                     doc.failed = doc.remote.iter().any(|url| !s.reader_images.contains(url));
-                    if let Some((width, scale, _)) = doc.requested {
-                        s.layout_mail(width as f32, scale);
-                    }
+                    s.layout_mail_again();
                 }
             });
         });
@@ -243,13 +332,52 @@ mod tests {
     #[test]
     #[ignore = "requires network access to the Rust website"]
     fn a_public_newsletter_image_can_be_downloaded_and_decoded() {
-        let bytes = download(
-            "https://www.rust-lang.org/logos/rust-logo-64x64.png",
-            ONE_IMAGE,
-            Instant::now() + Duration::from_secs(30),
-        )
-        .expect("public PNG");
-        assert_eq!(preview(&bytes, &mut 12_000_000).unwrap().size(), (64, 64));
+        let bytes = Downloads::new(Duration::from_secs(30))
+            .image("https://www.rust-lang.org/logos/rust-logo-64x64.png")
+            .expect("public PNG");
+        let picture = Picture::open(&bytes, &mut 12_000_000).unwrap();
+        assert_eq!(picture.size(), (64, 64));
+        assert!(picture.pixels().is_some());
+    }
+
+    #[test]
+    fn images_that_arrive_together_should_come_in_one_batch() {
+        let urls: Vec<String> = (0..20).map(|n| format!("image-{n}")).collect();
+        let mut batches = Vec::new();
+        fetch_in_batches(
+            &urls,
+            |url| (url != "image-3").then(|| url.as_bytes().to_vec()),
+            || true,
+            |images| {
+                batches.push(images);
+                true
+            },
+        );
+        assert!(batches.len() < 10, "{} batches", batches.len());
+        let mut arrived: Vec<String> = batches.into_iter().flatten().map(|(url, _)| url).collect();
+        arrived.sort();
+        let mut expected = urls;
+        expected.remove(3);
+        expected.sort();
+        assert_eq!(arrived, expected);
+    }
+
+    #[test]
+    fn downloads_should_end_when_nobody_wants_more() {
+        let urls: Vec<String> = (0..100).map(|n| n.to_string()).collect();
+        let fetched = AtomicUsize::new(0);
+        let fetch = |_: &str| {
+            fetched.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(20));
+            Some(Vec::new())
+        };
+        // The letter is full after the first batch.
+        fetch_in_batches(&urls, fetch, || true, |_| false);
+        assert!(fetched.load(Ordering::Relaxed) < urls.len());
+        // The reader moved on to another letter.
+        fetched.store(0, Ordering::Relaxed);
+        fetch_in_batches(&urls, fetch, || false, |_| true);
+        assert_eq!(fetched.load(Ordering::Relaxed), 0);
     }
 
     #[test]

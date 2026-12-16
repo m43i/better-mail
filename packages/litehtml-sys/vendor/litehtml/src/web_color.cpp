@@ -23,6 +23,21 @@ struct def_color
 def_color g_def_colors[] =
 {
 	{"transparent","rgba(0, 0, 0, 0)"},
+	// Better Mail: system colors, which Outlook writes
+	{"WindowText","#000000"},
+	{"CanvasText","#000000"},
+	{"ButtonText","#000000"},
+	{"InfoText","#000000"},
+	{"MenuText","#000000"},
+	{"CaptionText","#000000"},
+	{"Window","#FFFFFF"},
+	{"Canvas","#FFFFFF"},
+	{"Menu","#FFFFFF"},
+	{"InfoBackground","#FFFFFF"},
+	{"ButtonFace","#EFEFEF"},
+	{"GrayText","#808080"},
+	{"LinkText","#0000EE"},
+	{"VisitedText","#551A8B"},
 	{"AliceBlue","#F0F8FF"},
 	{"AntiqueWhite","#FAEBD7"},
 	{"Aqua","#00FFFF"},

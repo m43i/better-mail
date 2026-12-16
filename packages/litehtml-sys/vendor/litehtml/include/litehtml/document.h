@@ -6,6 +6,7 @@
 #include "master_css.h"
 #include "encodings.h"
 #include "font_description.h"
+#include <unordered_map>
 #include <vector>
 
 typedef struct GumboInternalOutput GumboOutput;
@@ -52,9 +53,15 @@ namespace litehtml
 	private:
 		std::shared_ptr<element>			m_root;
 		std::shared_ptr<render_item>		m_root_render;
+		uint32_t							m_layout_pass = 0;
 		document_container*					m_container;
 		fonts_map							m_fonts;
+		std::unordered_map<uint_ptr, std::unordered_map<uint32_t, pixel_t>> m_letter_widths;
+		std::unordered_map<uint64_t, pixel_t> m_kerning;
 		css_text::vector					m_css;
+		// Better Mail: parsed `style` attributes by their text; letters repeat a few of them on
+		// hundreds of cells.
+		std::unordered_map<string, style>	m_inline_styles;
 		litehtml::css						m_styles;
 		litehtml::web_color					m_def_color;
 		litehtml::css						m_master_css;
@@ -70,6 +77,8 @@ namespace litehtml
 		string								m_culture;
 		string								m_text;
 		document_mode						m_mode = no_quirks_mode;
+		// Better Mail: whether several spaces in a row may show as several
+		bool								m_may_preserve_spaces = false;
 	public:
 		document(document_container* objContainer);
 		virtual ~document();
@@ -77,7 +86,15 @@ namespace litehtml
 		document_container*				container()	{ return m_container; }
 		document_mode					mode() const { return m_mode; }
 		uint_ptr						get_font(const font_description& descr, font_metrics* fm);
+		// Better Mail: the width of one letter, measured once for each font
+		pixel_t							letter_width(uint_ptr font, const string& letter);
+		// Better Mail: how much closer two letters stand in the same text than on their own.
+		pixel_t							kerning(uint_ptr font, const string& letter, const string& next);
 		pixel_t							render(pixel_t max_width, render_type rt = render_all);
+		// Better Mail: changes with every layout, so boxes know when their measurements are stale.
+		// Better Mail: the parsed `style` attribute `text`.
+		const style&						inline_style(const char* text);
+		uint32_t							layout_pass() const { return m_layout_pass; }
 		void							draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip);
 		web_color						get_def_color()	{ return m_def_color; }
 		void 							cvt_units(css_length& val, const font_metrics& metrics, pixel_t size) const;

@@ -5,7 +5,7 @@ mod permissions;
 mod source;
 use super::{
     components::{META, Palette, label},
-    inline_media::ReaderImages,
+    inline_media::{Picture, ReaderImages},
 };
 use crate::{i18n::Label, state::State};
 use layout::Layout;
@@ -74,7 +74,7 @@ impl Document {
     ) {
         let width = width.round().clamp(1., 4096.) as u32;
         self.requested = Some((width, scale, images.len()));
-        let layout = Layout::render(&self.source, images, width, scale, current);
+        let layout = Layout::render(&self.source, images, width, scale, &[], current);
         self.install(layout);
     }
 
@@ -148,14 +148,27 @@ pub(crate) fn queue_layout(job: LayoutJob) {
     static QUEUE: OnceLock<mpsc::Sender<LayoutJob>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
         let (sender, jobs) = mpsc::channel::<LayoutJob>();
-        std::thread::spawn(move || {
+        // Layout recurses into the letter, and some nest tables very deep.
+        let worker = std::thread::Builder::new()
+            .name("mail-layout".into())
+            .stack_size(64 << 20);
+        if let Err(error) = worker.spawn(move || {
             for job in jobs {
                 job();
             }
-        });
+        }) {
+            eprintln!("Better Mail: could not start the layout worker: {error}");
+        }
         sender
     });
     let _ = queue.send(job);
+}
+
+/// Prepare the layout worker for the first letter.
+pub(crate) fn warm_up() {
+    queue_layout(Box::new(|| {
+        Layout::warm_up();
+    }));
 }
 
 impl State {
@@ -173,6 +186,10 @@ impl State {
         let current = Arc::downgrade(&token);
         doc.render = Some(token);
         let source = Arc::clone(&doc.source);
+        let near = match &doc.layout {
+            BodyLayout::Ready(layout) => layout.near(),
+            BodyLayout::Pending | BodyLayout::Unavailable => Vec::new(),
+        };
         if let Some(handle) = self.handle.clone() {
             let images = self.reader_images.clone();
             queue_layout(Box::new(move || {
@@ -180,7 +197,7 @@ impl State {
                 if current.strong_count() == 0 {
                     return;
                 }
-                let layout = Layout::render(&source, &images, width, scale, || {
+                let layout = Layout::render(&source, &images, width, scale, &near, || {
                     current.strong_count() != 0
                 });
                 handle.update_if(move |s, _| {
@@ -192,10 +209,17 @@ impl State {
                 });
             }));
         } else {
-            let layout = Layout::render(&source, &self.reader_images, width, scale, || true);
+            let layout = Layout::render(&source, &self.reader_images, width, scale, &near, || true);
             self.apply_mail_layout(layout);
         }
         true
+    }
+    /// Lay the letter out at its present size if images arrived since.
+    fn layout_mail_again(&mut self) {
+        let size = self.reader.document.as_ref().and_then(|doc| doc.requested);
+        if let Some((width, scale, _)) = size {
+            self.layout_mail(width as f32, scale);
+        }
     }
     /// A tile of a long letter came near the viewport or moved away from it. False when nothing
     /// the view shows changed.
@@ -285,9 +309,10 @@ mod tests {
 
     #[test]
     fn legacy_table_spacing_should_reach_the_reader_and_yield_to_css() {
+        // The inner table says nothing and gets a browser's 2px of spacing and 1px of padding.
         for (css, expected) in [
-            ("", 20.),
-            ("table[width]{border-spacing:3px}th{padding:5px}", 8.),
+            ("", 23.),
+            ("table[width]{border-spacing:3px}th{padding:5px}", 11.),
         ] {
             let html = format!(
                 r#"<style>{css}</style><table width="300" cellpadding="12" cellspacing="8">
@@ -303,7 +328,7 @@ mod tests {
 
     #[test]
     fn inline_mail_buttons_use_the_authored_size_and_their_parents_alignment() {
-        let template = r##"<table width="100%"><tr><td align="center"><div>
+        let template = r##"<table width="100%" cellspacing="0" cellpadding="0"><tr><td align="center"><div>
         <a href="https://example.org/account" style="display:inline-block;width:350px;font-size:16px;
         line-height:50px;text-align:center;border-radius:28px;background-color:#3300ff;color:white">Reset password</a>
         </div></td></tr></table>"##;
@@ -505,6 +530,7 @@ mod tests {
                 &s.reader_images,
                 500,
                 2.,
+                &[],
                 || true,
             ));
             s.apply_mail_layout(None);
@@ -515,13 +541,39 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_letter_should_decode_only_the_pictures_of_its_first_screen() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(20, 20)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        let mut images = ReaderImages::default();
+        for name in ["near", "far"] {
+            images.insert(name.into(), Picture::open(&png, &mut 1000).unwrap());
+        }
+        let html = r#"<table width="300"><tr><td><img src="cid:near"></td></tr>
+            <tr><td height="4000"></td></tr><tr><td><img src="cid:far"></td></tr></table>"#;
+        let doc = Document::parse(html, &mut images).unwrap();
+        let layout = Layout::render(&doc.source, &images, 500, 2., &[], || true).unwrap();
+        assert!(images.get("near").unwrap().is_decoded());
+        assert!(!images.get("far").unwrap().is_decoded());
+        let (drawn, count) = layout.drawn_tiles();
+        assert!(drawn.contains(&0) && !drawn.contains(&(count - 1)));
+    }
+
+    #[test]
+    fn warming_up_should_draw_a_letter() {
+        assert!(Layout::warm_up());
+    }
+
+    #[test]
     fn a_letter_lays_out_the_same_at_every_display_scale() {
         let html = r#"<style>@media (min-height: 700px) { .tall { height: 300px } }</style>
             <table width="100%"><tr><td><div class="tall">Hi</div></td></tr></table>"#;
         let images = ReaderImages::default();
         let doc = Document::parse(html, &mut ReaderImages::default()).unwrap();
         let height = |scale| {
-            Layout::render(&doc.source, &images, 500, scale, || true)
+            Layout::render(&doc.source, &images, 500, scale, &[], || true)
                 .unwrap()
                 .height
         };

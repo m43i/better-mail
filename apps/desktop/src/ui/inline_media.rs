@@ -5,9 +5,10 @@ use mail_core::{BodyKind, Letter};
 use rune::{El, Pixels, SurfaceFit, el};
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Default)]
-pub(crate) struct ReaderImages(HashMap<String, Pixels>);
+pub(crate) struct ReaderImages(HashMap<String, Picture>);
 
 impl ReaderImages {
     // The mailbox worker builds these alongside the Letter. Rune pixels are cheap to
@@ -39,8 +40,8 @@ impl ReaderImages {
                 continue;
             }
             bytes_left -= data.len();
-            if let Some(pixels) = preview(data, &mut pixels_left) {
-                images.insert(image.cid.clone(), pixels);
+            if let Some(picture) = Picture::open(data, &mut pixels_left) {
+                images.insert(image.cid.clone(), picture);
             }
         }
         Self(images)
@@ -49,21 +50,29 @@ impl ReaderImages {
     pub(crate) fn restore(&mut self, saved: Vec<(String, Vec<u8>)>) {
         let mut remaining = 12_000_000;
         for (src, data) in saved {
-            if let Some(pixels) = preview(&data, &mut remaining) {
-                self.insert(src, pixels);
+            if let Some(picture) = Picture::open(&data, &mut remaining) {
+                self.insert(src, picture);
             }
         }
     }
-    pub(super) fn insert(&mut self, key: String, pixels: Pixels) {
-        self.0.insert(key, pixels);
+
+    /// Decode every picture now. The structured reader shows them all, and its view must not
+    /// decode any on the UI thread.
+    pub(crate) fn decode(&self) {
+        for picture in self.0.values() {
+            let _ = picture.pixels();
+        }
+    }
+    pub(super) fn insert(&mut self, key: String, picture: impl Into<Picture>) {
+        self.0.insert(key, picture.into());
     }
     pub(super) fn len(&self) -> usize {
         self.0.len()
     }
-    pub(super) fn get(&self, key: &str) -> Option<&Pixels> {
+    pub(super) fn get(&self, key: &str) -> Option<&Picture> {
         self.0.get(key)
     }
-    pub(super) fn hosted(&self) -> impl Iterator<Item = (&String, &Pixels)> {
+    pub(super) fn hosted(&self) -> impl Iterator<Item = (&String, &Picture)> {
         self.0.iter().filter(|(k, _)| k.starts_with("https://"))
     }
     pub(super) fn contains(&self, key: &str) -> bool {
@@ -80,8 +89,9 @@ impl ReaderImages {
         width: Option<f32>,
         height: Option<f32>,
     ) -> Option<El> {
-        let pixels = self.0.get(cid)?;
-        let (w, h) = pixels.size();
+        let picture = self.0.get(cid)?;
+        let pixels = picture.pixels()?;
+        let (w, h) = picture.size();
         let ratio = w as f32 / h as f32;
         Some(
             el().role("image")
@@ -99,7 +109,71 @@ impl ReaderImages {
     }
 }
 
-pub(super) fn preview(data: &[u8], pixels_left: &mut u64) -> Option<Pixels> {
+/// A picture within the reader's budget: its header is read, its pixels are decoded when it is
+/// first drawn.
+#[derive(Clone)]
+pub(crate) struct Picture {
+    size: (u32, u32),
+    data: Arc<[u8]>,
+    pixels: Arc<OnceLock<Option<Pixels>>>,
+}
+
+impl Picture {
+    /// Accepts a supported raster whose decoded area fits `pixels_left`, and takes it from there.
+    pub(super) fn open(data: &[u8], pixels_left: &mut u64) -> Option<Self> {
+        let mut decoder = decoder(data)?;
+        let (mut w, mut h) = decoder.dimensions();
+        let area = u64::from(w) * u64::from(h);
+        if area == 0 || area > (*pixels_left).min(8_000_000) || decoder.total_bytes() > MAX_DECODED
+        {
+            return None;
+        }
+        use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+        if let Rotate90 | Rotate90FlipH | Rotate270 | Rotate270FlipH = decoder.orientation().ok()? {
+            (w, h) = (h, w);
+        }
+        *pixels_left -= area;
+        Some(Self {
+            size: (w, h),
+            data: data.into(),
+            pixels: Arc::default(),
+        })
+    }
+
+    /// Its natural size, which the decoded pixels may be smaller than.
+    pub(super) fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// The decoded pixels. Decodes on the first call, so that one belongs on a worker.
+    pub(super) fn pixels(&self) -> Option<&Pixels> {
+        self.pixels.get_or_init(|| decode(&self.data)).as_ref()
+    }
+}
+
+#[cfg(test)]
+impl Picture {
+    pub(super) fn is_decoded(&self) -> bool {
+        self.pixels.get().is_some()
+    }
+}
+
+#[cfg(test)]
+impl From<Pixels> for Picture {
+    fn from(pixels: Pixels) -> Self {
+        Self {
+            size: pixels.size(),
+            data: Arc::default(),
+            pixels: Arc::new(OnceLock::from(Some(pixels))),
+        }
+    }
+}
+
+const MAX_DECODED: u64 = 48 * 1024 * 1024;
+/// The longest side kept after decoding; a full-width picture on a 2x display fits.
+const MAX_SIDE: u32 = 2048;
+
+fn decoder(data: &[u8]) -> Option<impl ImageDecoder + '_> {
     let format = image::guess_format(data).ok()?;
     if !matches!(
         format,
@@ -111,21 +185,18 @@ pub(super) fn preview(data: &[u8], pixels_left: &mut u64) -> Option<Pixels> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
-    limits.max_alloc = Some(48 * 1024 * 1024);
+    limits.max_alloc = Some(MAX_DECODED);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().ok()?;
-    let (w, h) = decoder.dimensions();
-    let area = u64::from(w) * u64::from(h);
-    if area == 0 || area > (*pixels_left).min(8_000_000) || decoder.total_bytes() > 48 * 1024 * 1024
-    {
-        return None;
-    }
-    *pixels_left -= area;
+    reader.into_decoder().ok()
+}
+
+fn decode(data: &[u8]) -> Option<Pixels> {
+    let mut decoder = decoder(data)?;
     let orientation = decoder.orientation().ok()?;
     let mut raster = DynamicImage::from_decoder(decoder).ok()?;
     raster.apply_orientation(orientation);
-    if raster.width() > 1024 || raster.height() > 768 {
-        raster = raster.thumbnail(1024, 768);
+    if raster.width() > MAX_SIDE || raster.height() > MAX_SIDE {
+        raster = raster.thumbnail(MAX_SIDE, MAX_SIDE);
     }
     let rgba = raster.into_rgba8();
     let pixels = Pixels::new();
@@ -143,6 +214,20 @@ mod tests {
     use mail_core::{Attachment, BodyBlock, InlineImage};
 
     #[test]
+    fn a_picture_should_be_decoded_when_first_asked_for() {
+        let mut data = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(3000, 300)
+            .write_to(&mut data, ImageFormat::Png)
+            .unwrap();
+        let picture = Picture::open(&data.into_inner(), &mut 12_000_000).unwrap();
+        let copy = picture.clone();
+        assert!(!picture.is_decoded());
+        assert_eq!(picture.size(), (3000, 300));
+        assert_eq!(picture.pixels().unwrap().size(), (2048, 205));
+        assert!(copy.is_decoded(), "copies share the decoded pixels");
+    }
+
+    #[test]
     fn only_a_referenced_decodable_raster_within_budget_produces_native_pixels() {
         let mut data = Cursor::new(Vec::new());
         DynamicImage::new_rgba8(8, 4)
@@ -152,7 +237,7 @@ mod tests {
             name: "stamp.png".into(),
             bytes: data.into_inner(),
         };
-        assert!(preview(&attachment.bytes, &mut 12).is_none());
+        assert!(Picture::open(&attachment.bytes, &mut 12).is_none());
         let refs = ["visible", "missing", "corrupt", "vector"];
         let letter = Letter {
             attachments: vec![
