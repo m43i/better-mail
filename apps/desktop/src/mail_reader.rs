@@ -362,6 +362,9 @@ impl State {
                 {
                     images.restore(saved);
                 }
+                if document.is_none() {
+                    images.decode();
+                }
                 if disk_sizes.is_some() {
                     for file in &mut snapshot.value.attachments {
                         file.bytes = Vec::new();

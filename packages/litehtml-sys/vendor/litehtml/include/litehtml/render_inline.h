@@ -21,11 +21,11 @@ namespace litehtml
 		void clear_inline_boxes() override { m_boxes.clear(); }
 		pixel_t get_first_baseline() override
 		{
-			return src_el()->css().get_font_metrics().height - src_el()->css().get_font_metrics().base_line();
+			return src_el()->css().get_font_metrics().ascent;
 		}
 		pixel_t get_last_baseline() override
 		{
-			return src_el()->css().get_font_metrics().height - src_el()->css().get_font_metrics().base_line();
+			return src_el()->css().get_font_metrics().ascent;
 		}
 
 		std::shared_ptr<render_item> clone() override

@@ -4,7 +4,7 @@
 //! Gated behind the `pixbuf` feature flag.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::rc::Rc;
 
 use cosmic_text::{Attrs, Family, Metrics, Shaping, Style, Weight};
@@ -20,88 +20,517 @@ use crate::{
     RadialGradient, Size, TextDecorationLine, TextTransform,
 };
 
-/// Better Mail: a layout thread keeps one font database, glyph cache and text-width cache.
-/// `FontSystem::new` scans every installed font, and litehtml measures each word separately,
-/// so per-document copies made every opened message pay for the font scan and reshape the
-/// same words again.
+mod fallback;
+
+/// Better Mail: a layout thread keeps one font database, glyph cache and set of shaped words.
+/// `FontSystem::new` scans every installed font, and litehtml measures and draws each word
+/// separately, so per-document copies made every opened message pay for the font scan and shape
+/// the same words again.
 #[derive(Clone)]
 struct Shared {
     fonts: Rc<RefCell<cosmic_text::FontSystem>>,
     glyphs: Rc<RefCell<cosmic_text::SwashCache>>,
-    widths: Rc<RefCell<HashMap<WidthKey, f32>>>,
+    faces: Rc<RefCell<HashMap<FaceKey, Rc<Face>>>>,
+    fallbacks: Rc<RefCell<fallback::Fallbacks>>,
 }
 
-#[derive(PartialEq, Eq, Hash)]
-struct WidthKey {
-    text: String,
+#[derive(PartialEq, Eq, Hash, Clone)]
+struct FaceKey {
     family: String,
     size: u32,
-    line_height: u32,
     letter_spacing: u32,
     weight: u16,
     italic: bool,
 }
 
+/// A font at one physical size, with the words shaped in it so far.
+struct Face {
+    font: InstalledFont,
+    size: f32,
+    letter_spacing: f32,
+    /// Metrics for one CSS pixel of font size.
+    unit: UnitMetrics,
+    words: RefCell<HashMap<Box<str>, Rc<Word>>>,
+}
+
+/// Better Mail: the installed font closest to what a style asks for. cosmic-text only takes a
+/// family that has the exact weight and style, and otherwise changes the family.
+#[derive(Clone)]
+struct InstalledFont {
+    id: cosmic_text::fontdb::ID,
+    family: String,
+    weight: Weight,
+    style: Style,
+    stretch: cosmic_text::Stretch,
+    /// Drawn heavier or slanted, because the family has no such font.
+    is_emboldened: bool,
+    is_slanted: bool,
+}
+
+impl InstalledFont {
+    fn new(face: &cosmic_text::fontdb::FaceInfo, weight: u16, italic: bool) -> Self {
+        Self {
+            id: face.id,
+            family: face
+                .families
+                .first()
+                .map(|(name, _)| name.clone())
+                .unwrap_or_default(),
+            weight: face.weight,
+            style: face.style,
+            stretch: face.stretch,
+            is_emboldened: weight >= 600 && face.weight.0 < 600,
+            is_slanted: italic && face.style == Style::Normal,
+        }
+    }
+
+    /// The font of `family` with the closest style and weight, as CSS Fonts 4, 5.2 orders them.
+    fn closest(
+        db: &cosmic_text::fontdb::Database,
+        family: &str,
+        weight: u16,
+        italic: bool,
+    ) -> Option<Self> {
+        db.faces()
+            .filter(|face| face.families.iter().any(|(name, _)| name == family))
+            .min_by_key(|face| {
+                (
+                    face.stretch.to_number().abs_diff(5),
+                    (face.style != Style::Normal) != italic,
+                    weight_distance(weight, face.weight.0),
+                    face.id,
+                )
+            })
+            .map(|face| Self::new(face, weight, italic))
+    }
+
+    fn attrs(&self, letter_spacing: f32) -> Attrs<'_> {
+        Attrs::new()
+            .family(Family::Name(&self.family))
+            .letter_spacing(letter_spacing)
+            .weight(self.weight)
+            .style(self.style)
+            .stretch(self.stretch)
+            .cache_key_flags(if self.is_slanted {
+                cosmic_text::CacheKeyFlags::FAKE_ITALIC
+            } else {
+                cosmic_text::CacheKeyFlags::empty()
+            })
+    }
+}
+
+/// How far the weight `has` is from `wanted`: a normal weight looks up to medium first, a lighter
+/// one for the lighter fonts and a bolder one for the bolder ones.
+fn weight_distance(wanted: u16, has: u16) -> (u8, u16) {
+    let rank = match wanted {
+        400..=500 if has < wanted => 1,
+        400..=500 if has > 500 => 2,
+        ..400 if has > wanted => 1,
+        501.. if has < wanted => 1,
+        _ => 0,
+    };
+    (rank, wanted.abs_diff(has))
+}
+
+#[derive(Clone, Copy)]
+struct UnitMetrics {
+    ascent: f32,
+    descent: f32,
+    leading: f32,
+    x_height: f32,
+    ch_width: f32,
+}
+
+/// A shaped run: what measuring needs and what drawing needs.
+struct Word {
+    width: f32,
+    glyphs: Vec<cosmic_text::LayoutGlyph>,
+    /// How far the fonts that stand in for missing letters reach above and below the baseline in a
+    /// line of normal height, for one CSS pixel of font size.
+    fallback: Option<UnitMetrics>,
+}
+
+impl UnitMetrics {
+    fn of(font: &cosmic_text::Font) -> Self {
+        let swash = font.as_swash();
+        let m = swash.metrics(&[]).scale(1.);
+        Self {
+            ascent: m.ascent,
+            descent: m.descent,
+            leading: m.leading,
+            x_height: if m.x_height > 0. {
+                m.x_height
+            } else {
+                m.ascent * 0.56
+            },
+            ch_width: 0.6,
+        }
+    }
+
+    /// The space above and below the baseline in a line of normal height at `size`, in the whole
+    /// pixels browsers use.
+    fn line_extent(&self, size: f32) -> (f32, f32) {
+        let (ascent, descent) = ((self.ascent * size).round(), (self.descent * size).round());
+        let leading = (self.leading * size).round();
+        let above = (leading / 2.).floor();
+        (ascent + above, descent + leading - above)
+    }
+}
+
 // Bounds for the per-thread caches; clearing is cheaper than tracking recency.
-const MAX_WIDTHS: usize = 64 * 1024;
+const MAX_WORDS: usize = 8 * 1024;
+const MAX_FACES: usize = 256;
 const MAX_GLYPHS: usize = 16 * 1024;
+
+/// Physical pixels an image may be scaled to ahead of drawing.
+const MAX_SCALED: u64 = 8_000_000;
+
+/// Better Mail: an image whose pixels stay with their owner until it is drawn. Layout needs
+/// only its size, and drawing scales it straight from there.
+struct Picture {
+    width: u32,
+    height: u32,
+    read: Box<ReadPixels>,
+}
+
+/// Receives an image's width, height and straight RGBA rows.
+type PixelReader<'a> = dyn FnMut(u32, u32, &[u8]) + 'a;
+/// Lends an image's pixels to the given reader, or never calls it when there are none.
+type ReadPixels = dyn Fn(&mut PixelReader);
+
+impl Picture {
+    /// The premultiplied pixels at `width` x `height`.
+    fn scaled(&self, width: u32, height: u32) -> Option<tiny_skia::Pixmap> {
+        let mut scaled = None;
+        (self.read)(&mut |w, h, rgba| {
+            if rgba.len() as u64 != u64::from(w) * u64::from(h) * 4 {
+                return;
+            }
+            // An opaque picture, as most are, already is premultiplied.
+            if is_opaque(rgba) {
+                scaled = resample((w, h), rgba, width, height);
+            } else if let Some(source) = premultiply((w, h), rgba) {
+                scaled = resample((w, h), &source, width, height);
+            }
+        });
+        scaled
+    }
+}
+
+fn is_opaque(rgba: &[u8]) -> bool {
+    const ALPHA: u32 = u32::from_ne_bytes([0, 0, 0, 255]);
+    // In runs, so that a transparent picture is known early and an opaque one is still checked
+    // several pixels at a time.
+    rgba.chunks(4096).all(|run| {
+        let pixels = run.as_chunks::<4>().0.iter();
+        pixels.fold(ALPHA, |all, pixel| all & u32::from_ne_bytes(*pixel)) == ALPHA
+    })
+}
+
+fn premultiply(size: (u32, u32), rgba: &[u8]) -> Option<Vec<u8>> {
+    use fast_image_resize as fir;
+    let mut pixels = vec![0; rgba.len()];
+    let from = fir::images::ImageRef::new(size.0, size.1, rgba, fir::PixelType::U8x4).ok()?;
+    let mut to =
+        fir::images::Image::from_slice_u8(size.0, size.1, &mut pixels, fir::PixelType::U8x4)
+            .ok()?;
+    fir::MulDiv::new().multiply_alpha(&from, &mut to).ok()?;
+    Some(pixels)
+}
 
 thread_local! {
     static SHARED: Shared = Shared {
-        fonts: Rc::new(RefCell::new(cosmic_text::FontSystem::new())),
+        fonts: Rc::new(RefCell::new(font_system())),
         glyphs: Rc::new(RefCell::new(cosmic_text::SwashCache::new())),
-        widths: Rc::new(RefCell::new(HashMap::new())),
+        faces: Rc::new(RefCell::new(HashMap::new())),
+        fallbacks: Rc::default(),
     };
 }
 
-/// Measure `text` at its physical size, reusing earlier answers for the same word and font.
-fn shaped_width(
-    fs: &RefCell<cosmic_text::FontSystem>,
-    widths: &RefCell<HashMap<WidthKey, f32>>,
-    text: &str,
-    font: &FontData,
-    line_height: f32,
-) -> f32 {
-    let key = WidthKey {
-        text: text.to_owned(),
-        family: font.family.clone(),
-        size: font.size.to_bits(),
-        line_height: line_height.to_bits(),
-        letter_spacing: font.letter_spacing.to_bits(),
-        weight: font.weight.0,
-        italic: font.style != Style::Normal,
-    };
-    if let Some(width) = widths.borrow().get(&key) {
-        return *width;
+/// The installed fonts, with the generic families set to the ones the system's browsers use.
+/// cosmic-text names fonts that are often missing and then falls back by script.
+fn font_system() -> cosmic_text::FontSystem {
+    let mut fonts = cosmic_text::FontSystem::new();
+    let db = fonts.db_mut();
+    for (generic, preferred) in [
+        (
+            "sans-serif",
+            ["Arial", "Helvetica", "Liberation Sans", "DejaVu Sans"],
+        ),
+        (
+            "serif",
+            [
+                "Times New Roman",
+                "Times",
+                "Liberation Serif",
+                "DejaVu Serif",
+            ],
+        ),
+        (
+            "monospace",
+            [
+                "Courier New",
+                "Courier",
+                "Liberation Mono",
+                "DejaVu Sans Mono",
+            ],
+        ),
+    ] {
+        let installed = |name: &str| {
+            db.faces()
+                .flat_map(|face| &face.families)
+                .any(|(family, _)| family == name)
+        };
+        let Some(family) = system_family(generic)
+            .filter(|name| installed(name))
+            .or_else(|| {
+                preferred
+                    .iter()
+                    .find(|name| installed(name))
+                    .map(|n| n.to_string())
+            })
+        else {
+            continue;
+        };
+        match generic {
+            "sans-serif" => db.set_sans_serif_family(family),
+            "serif" => db.set_serif_family(family),
+            _ => db.set_monospace_family(family),
+        }
     }
-    let mut fs = fs.borrow_mut();
-    let metrics = Metrics::new(font.size, line_height);
-    let mut buffer = cosmic_text::Buffer::new(&mut fs, metrics);
-    buffer.set_size(&mut fs, Some(f32::MAX), Some(line_height));
-    let attrs = attrs_from_font(font);
-    buffer.set_text(&mut fs, text, &attrs, Shaping::Advanced);
-    buffer.shape_until_scroll(&mut fs, false);
-    let width = buffer
-        .layout_runs()
-        .map(|run| run.line_w)
-        .sum::<f32>()
-        .max(0.);
-    let mut widths = widths.borrow_mut();
-    if widths.len() >= MAX_WIDTHS {
-        widths.clear();
+    fonts
+}
+
+/// What fontconfig resolves a generic family to. Other systems have fixed defaults.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_family(generic: &str) -> Option<String> {
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{family[0]}", generic])
+        .output()
+        .ok()?;
+    String::from_utf8(output.stdout)
+        .ok()
+        .filter(|name| !name.is_empty())
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn system_family(_generic: &str) -> Option<String> {
+    None
+}
+
+impl Shared {
+    fn face(&self, key: FaceKey, size: f32, letter_spacing: f32) -> Rc<Face> {
+        if let Some(face) = self.faces.borrow().get(&key) {
+            return Rc::clone(face);
+        }
+        let mut fonts = self.fonts.borrow_mut();
+        let font = installed_font(fonts.db(), &key);
+        let mut face = Face {
+            font,
+            size,
+            letter_spacing,
+            unit: UnitMetrics {
+                ascent: 0.8,
+                descent: 0.2,
+                leading: 0.,
+                x_height: 0.5,
+                ch_width: 0.6,
+            },
+            words: RefCell::default(),
+        };
+        // The font itself sets the line, also when it lacks digits.
+        if let Some(font) = fonts.get_font(face.font.id) {
+            face.unit = UnitMetrics::of(&font);
+        }
+        if let Some(zero) = face.shape(&mut fonts, None, "0").glyphs.first() {
+            face.unit.ch_width = zero.w / size - letter_spacing;
+        }
+        let face = Rc::new(face);
+        let mut faces = self.faces.borrow_mut();
+        if faces.len() >= MAX_FACES {
+            faces.clear();
+        }
+        faces.insert(key, Rc::clone(&face));
+        face
     }
-    widths.insert(key, width);
-    width
+}
+
+/// The font a style asks for, or the plain sans-serif one when its family has none.
+fn installed_font(db: &cosmic_text::fontdb::Database, key: &FaceKey) -> InstalledFont {
+    let family = font_family(&key.family);
+    let named = db.family_name(&family);
+    InstalledFont::closest(db, named, key.weight, key.italic)
+        .or_else(|| {
+            let plain = db.family_name(&Family::SansSerif);
+            InstalledFont::closest(db, plain, key.weight, key.italic)
+        })
+        .or_else(|| {
+            db.faces()
+                .next()
+                .map(|face| InstalledFont::new(face, key.weight, key.italic))
+        })
+        .unwrap_or_else(|| InstalledFont {
+            id: cosmic_text::fontdb::ID::dummy(),
+            family: key.family.clone(),
+            weight: Weight(key.weight),
+            style: Style::Normal,
+            stretch: cosmic_text::Stretch::Normal,
+            is_emboldened: false,
+            is_slanted: false,
+        })
+}
+
+impl Face {
+    /// `fallbacks` finds the fonts for letters this one lacks; without it, cosmic-text does.
+    fn shape(
+        &self,
+        fonts: &mut cosmic_text::FontSystem,
+        fallbacks: Option<&mut fallback::Fallbacks>,
+        text: &str,
+    ) -> Word {
+        // The line height only spaces lines, and a word is always one.
+        let metrics = Metrics::new(self.size, self.size.max(1.));
+        let mut buffer = cosmic_text::Buffer::new(fonts, metrics);
+        // No width, so cosmic-text neither wraps (litehtml already broke the lines) nor moves
+        // right-to-left text to a far right edge.
+        buffer.set_size(fonts, None, None);
+        let attrs = self.font.attrs(self.letter_spacing);
+        // A separator inside a word shows as a space; cosmic-text would end the line there.
+        let separated;
+        let text = if text.contains(['\u{2028}', '\u{2029}']) {
+            separated = text.replace(['\u{2028}', '\u{2029}'], " ");
+            separated.as_str()
+        } else {
+            text
+        };
+        let runs = match fallbacks {
+            Some(fallbacks) if !text.is_ascii() => fallbacks.split(fonts.db(), &self.font, text),
+            _ => Vec::new(),
+        };
+        if runs.is_empty() {
+            buffer.set_text(fonts, text, &attrs, Shaping::Advanced);
+        } else {
+            let spans = runs.iter().map(|(part, font)| {
+                let font = font.as_ref().unwrap_or(&self.font);
+                (*part, font.attrs(self.letter_spacing))
+            });
+            buffer.set_rich_text(fonts, spans, &attrs, Shaping::Advanced, None);
+        }
+        buffer.shape_until_scroll(fonts, false);
+        let mut word = Word {
+            width: 0.,
+            glyphs: Vec::new(),
+            fallback: None,
+        };
+        for run in buffer.layout_runs() {
+            word.width += run.line_w.max(0.);
+            word.glyphs.extend_from_slice(run.glyphs);
+            if !runs.is_empty() {
+                order_rtl_glyphs(&mut word.glyphs, run.rtl);
+            }
+        }
+        if !text.is_ascii() {
+            word.fallback = self.fallback_metrics(fonts, &word.glyphs);
+        }
+        if text.len() > 1 && text.contains(' ') && text.is_ascii() {
+            word.width = self.width_across_spaces(fonts, text).unwrap_or(word.width);
+        }
+        word
+    }
+
+    /// The width of text with spaces in it. cosmic-text shapes the words on their own and loses the
+    /// kerning at their edges.
+    fn width_across_spaces(&self, fonts: &mut cosmic_text::FontSystem, text: &str) -> Option<f32> {
+        let font = fonts.get_font(self.font.id)?;
+        let face = font.rustybuzz();
+        let mut buffer = cosmic_text::rustybuzz::UnicodeBuffer::new();
+        buffer.push_str(text);
+        let shaped = cosmic_text::rustybuzz::shape(face, &[], buffer);
+        let advance: i32 = shaped.glyph_positions().iter().map(|p| p.x_advance).sum();
+        let em =
+            advance as f32 / face.units_per_em() as f32 + self.letter_spacing * shaped.len() as f32;
+        Some(em * self.size)
+    }
+
+    /// The tallest of the other fonts among `glyphs`.
+    fn fallback_metrics(
+        &self,
+        fonts: &mut cosmic_text::FontSystem,
+        glyphs: &[cosmic_text::LayoutGlyph],
+    ) -> Option<UnitMetrics> {
+        let mut seen = self.font.id;
+        let mut tallest: Option<UnitMetrics> = None;
+        for glyph in glyphs {
+            if glyph.font_id == self.font.id || glyph.font_id == seen {
+                continue;
+            }
+            seen = glyph.font_id;
+            let Some(font) = fonts.get_font(glyph.font_id) else {
+                continue;
+            };
+            let unit = UnitMetrics::of(&font);
+            tallest = Some(match tallest {
+                Some(other) => UnitMetrics {
+                    ascent: other.ascent.max(unit.ascent),
+                    descent: other.descent.max(unit.descent),
+                    leading: other.leading.max(unit.leading),
+                    ..other
+                },
+                None => unit,
+            });
+        }
+        tallest
+    }
+
+    /// `text` shaped in this face, from an earlier answer when there is one.
+    fn word(&self, shared: &Shared, text: &str) -> Rc<Word> {
+        if let Some(word) = self.words.borrow().get(text) {
+            return Rc::clone(word);
+        }
+        let word = Rc::new(self.shape(
+            &mut shared.fonts.borrow_mut(),
+            Some(&mut shared.fallbacks.borrow_mut()),
+            text,
+        ));
+        let mut words = self.words.borrow_mut();
+        if words.len() >= MAX_WORDS {
+            words.clear();
+        }
+        words.insert(text.into(), Rc::clone(&word));
+        word
+    }
+}
+
+/// cosmic-text turns a right-to-left word around as a whole, which swaps its parts when they are in
+/// different fonts (a full stop after an Arabic word). Put the glyphs in the order of their letters.
+fn order_rtl_glyphs(glyphs: &mut [cosmic_text::LayoutGlyph], is_rtl_line: bool) {
+    for run in glyphs.chunk_by_mut(|a, b| a.level.is_rtl() == b.level.is_rtl()) {
+        let first = &run[0];
+        if !first.level.is_rtl() {
+            continue;
+        }
+        if is_rtl_line {
+            let mut right = first.x + first.w;
+            run.sort_by_key(|glyph| glyph.start);
+            for glyph in run {
+                right -= glyph.w;
+                glyph.x = right;
+            }
+        } else {
+            let mut left = first.x;
+            run.sort_by_key(|glyph| std::cmp::Reverse(glyph.start));
+            for glyph in run {
+                glyph.x = left;
+                left += glyph.w;
+            }
+        }
+    }
 }
 
 /// Internal font data associated with a font handle.
 struct FontData {
-    family: String,
-    size: f32,
-    weight: Weight,
-    style: Style,
+    face: Rc<Face>,
     metrics: FontMetrics,
-    letter_spacing: f32,
     decoration: TextDecorationLine,
     decoration_color: Color,
 }
@@ -121,7 +550,7 @@ impl FontData {
         let baseline = (top + baseline_y) as f32;
         let left = (pos.x * scale).trunc();
         let right = ((pos.x + pos.width) * scale).trunc();
-        let thickness = (self.size / 16.).round().max(1.);
+        let thickness = (self.face.size / 16.).round().max(1.);
         let paint = PixbufContainer::solid_paint(self.decoration_color);
         let mut rule = |line, y: f32| {
             if !self.decoration.contains(line) {
@@ -148,9 +577,7 @@ impl FontData {
 pub struct PixbufContainer {
     pixmap: tiny_skia::Pixmap,
     // RefCell because `text_width` takes `&self` but cosmic-text needs `&mut`
-    font_system: Rc<RefCell<cosmic_text::FontSystem>>,
-    swash_cache: Rc<RefCell<cosmic_text::SwashCache>>,
-    widths: Rc<RefCell<HashMap<WidthKey, f32>>>,
+    shared: Shared,
     fonts: Rc<RefCell<HashMap<usize, FontData>>>,
     next_font_id: usize,
     clip_stack: Vec<(Position, BorderRadiuses)>,
@@ -160,7 +587,9 @@ pub struct PixbufContainer {
     // remove the same clip around each draw call; each mask covers the whole surface.
     clip_key: Vec<(Position, BorderRadiuses)>,
     spare_clip: Option<(Vec<(Position, BorderRadiuses)>, tiny_skia::Mask)>,
-    images: HashMap<String, tiny_skia::Pixmap>,
+    images: HashMap<String, Picture>,
+    /// Images scaled to the physical size they are drawn at, for the tiles that share them.
+    scaled: HashMap<(String, u32, u32), tiny_skia::Pixmap>,
     pending_images: Vec<(String, bool)>,
     /// URLs that have already been handed off for fetching. Prevents the same
     /// URL from being re-added to `pending_images` across document rebuilds.
@@ -203,9 +632,7 @@ impl PixbufContainer {
         }
         Self {
             pixmap,
-            font_system: shared.fonts,
-            swash_cache: shared.glyphs,
-            widths: shared.widths,
+            shared,
             clip_key: Vec::new(),
             spare_clip: None,
             fonts: Rc::new(RefCell::new(HashMap::new())),
@@ -214,6 +641,7 @@ impl PixbufContainer {
             cached_clip_mask: None,
             clip_mask_dirty: false,
             images: HashMap::new(),
+            scaled: HashMap::new(),
             pending_images: Vec::new(),
             requested_images: std::collections::HashSet::new(),
             viewport: Position {
@@ -240,6 +668,15 @@ impl PixbufContainer {
         ));
     }
 
+    /// Better Mail: take the rendered pixels, leaving a blank surface of the same size.
+    pub fn take_pixels(&mut self) -> Vec<u8> {
+        let blank = tiny_skia::Pixmap::new(self.width(), self.height());
+        match blank {
+            Some(blank) => std::mem::replace(&mut self.pixmap, blank).take(),
+            None => self.pixmap.data().to_vec(),
+        }
+    }
+
     /// Get the rendered pixel data as premultiplied RGBA bytes.
     pub fn pixels(&self) -> &[u8] {
         self.pixmap.data()
@@ -263,24 +700,35 @@ impl PixbufContainer {
         let Ok(img) = image::load_from_memory(data) else {
             return;
         };
-        let rgba = img.to_rgba8();
+        let rgba = img.into_rgba8();
         let (w, h) = (rgba.width(), rgba.height());
+        let rgba = rgba.into_raw();
+        self.load_image_with(url, w, h, move |reader| reader(w, h, &rgba));
+    }
 
-        // tiny-skia expects premultiplied alpha
-        let mut premul = rgba.into_raw();
-        for chunk in premul.as_chunks_mut::<4>().0 {
-            let a = chunk[3] as u32;
-            chunk[0] = ((chunk[0] as u32 * a + 127) / 255) as u8;
-            chunk[1] = ((chunk[1] as u32 * a + 127) / 255) as u8;
-            chunk[2] = ((chunk[2] as u32 * a + 127) / 255) as u8;
+    /// Better Mail: load an image of `width` x `height` CSS pixels whose pixels the caller keeps.
+    /// `read` lends them as width, height and straight RGBA rows when the image is drawn, so
+    /// one that never comes into view costs nothing and may not even be decoded. They may have
+    /// another resolution than the image's size.
+    pub fn load_image_with(
+        &mut self,
+        url: &str,
+        width: u32,
+        height: u32,
+        read: impl Fn(&mut PixelReader) + 'static,
+    ) {
+        if width == 0 || height == 0 {
+            return;
         }
-
-        if let Some(pm) = tiny_skia::Pixmap::from_vec(
-            premul,
-            tiny_skia::IntSize::from_wh(w, h).expect("invalid image size"),
-        ) {
-            self.images.insert(url.to_string(), pm);
-        }
+        self.scaled.retain(|(name, ..), _| name != url);
+        self.images.insert(
+            url.to_string(),
+            Picture {
+                width,
+                height,
+                read: Box::new(read),
+            },
+        );
     }
 
     /// Draw selection highlight rectangles as a semi-transparent overlay.
@@ -338,6 +786,185 @@ impl PixbufContainer {
         )
     }
 
+    /// Better Mail: a box in document coordinates as the whole surface pixels it covers. Edges
+    /// round one by one, as browsers snap backgrounds and borders, so boxes that share an edge
+    /// share it exactly, without a seam or a blurred row between them.
+    fn snapped(&self, pos: &Position) -> PixelRect {
+        let (s, o) = (self.scale_factor, self.origin);
+        PixelRect {
+            left: (pos.x * s).round() as i32,
+            top: (pos.y * s).round() as i32 - o as i32,
+            right: ((pos.x + pos.width) * s).round() as i32,
+            bottom: ((pos.y + pos.height) * s).round() as i32 - o as i32,
+        }
+    }
+
+    /// Better Mail: the surface pixels the current clips leave, or `None` when a clip has
+    /// rounded corners and only the mask describes it.
+    fn clip_rect(&self) -> Option<PixelRect> {
+        let mut area = PixelRect {
+            left: 0,
+            top: 0,
+            right: self.pixmap.width() as i32,
+            bottom: self.pixmap.height() as i32,
+        };
+        for (pos, radii) in &self.clip_stack {
+            if is_rounded(radii) {
+                return None;
+            }
+            area = area.intersect(&self.snapped(pos));
+        }
+        Some(area)
+    }
+
+    /// Better Mail: fill whole surface pixels. Skipping the path rasteriser and, for square
+    /// clips, the mask turns the many flat boxes of a designed letter into memory fills.
+    fn fill_pixels(&mut self, rect: PixelRect, color: Color) {
+        if color.a == 0 {
+            return;
+        }
+        let (rect, masked) = match self.clip_rect() {
+            Some(clip) => (rect.intersect(&clip), false),
+            None => {
+                self.ensure_clip_mask();
+                (rect, true)
+            }
+        };
+        let Some(rect) = rect.to_rect() else {
+            return;
+        };
+        let paint = Paint {
+            anti_alias: false,
+            ..Self::solid_paint(color)
+        };
+        let mask = self.cached_clip_mask.as_ref().filter(|_| masked);
+        self.pixmap
+            .fill_rect(rect, &paint, Transform::identity(), mask);
+    }
+
+    /// Better Mail: the solid sides of a box with square corners, in whole surface pixels. Sides
+    /// of one colour are plain bands; sides of different colours meet on the corner's diagonal,
+    /// which is also what makes the triangles designers build from borders.
+    fn draw_square_borders(&mut self, borders: &Borders, pos: &Position) {
+        let sides = [&borders.top, &borders.right, &borders.bottom, &borders.left];
+        let widths = sides.map(|side| match side.style {
+            BorderStyle::None | BorderStyle::Hidden => 0,
+            _ if side.width <= 0.0 => 0,
+            // A side never disappears: browsers round its width down, but to a pixel at least.
+            _ => ((side.width * self.scale_factor) as i32).max(1),
+        });
+        let outer = self.snapped(pos);
+        let inset = |by: [i32; 4]| PixelRect {
+            left: outer.left + by[3],
+            top: outer.top + by[0],
+            right: outer.right - by[1],
+            bottom: outer.bottom - by[2],
+        };
+        let double = sides
+            .iter()
+            .zip(widths)
+            .all(|(side, width)| width == 0 || (side.style == BorderStyle::Double && width >= 3));
+        if double {
+            let line = widths.map(|width| (width + 1) / 3);
+            let second = [0, 1, 2, 3].map(|side| widths[side] - line[side]);
+            let colors = sides.map(|side| side.color);
+            self.draw_border_bands(colors, outer, inset(line));
+            self.draw_border_bands(colors, inset(second), inset(widths));
+            return;
+        }
+        let shades = [0, 1, 2, 3].map(|side| SideShades::of(sides[side], side, widths[side]));
+        let [outside, inside] = [
+            |shades: &SideShades| shades.outer,
+            |shades: &SideShades| shades.inner,
+        ]
+        .map(|color| [0, 1, 2, 3].map(|side| color(&shades[side])));
+        if outside == inside {
+            self.draw_border_bands(outside, outer, inset(widths));
+            return;
+        }
+        // The halves of an odd width: the first from the top or left is the wider one.
+        let half = [0, 1, 2, 3].map(|side| match side {
+            0 | 3 => (widths[side] + 1) / 2,
+            _ => widths[side] / 2,
+        });
+        self.draw_border_bands(outside, outer, inset(half));
+        self.draw_border_bands(inside, inset(half), inset(widths));
+    }
+
+    /// Fill the band between two nested boxes, each side in its colour.
+    fn draw_border_bands(&mut self, sides: [Color; 4], outer: PixelRect, inner: PixelRect) {
+        let present = [
+            inner.top > outer.top,
+            inner.right < outer.right,
+            inner.bottom < outer.bottom,
+            inner.left > outer.left,
+        ];
+        let mut colors = (0..4).filter(|side| present[*side]).map(|side| sides[side]);
+        let Some(first) = colors.next() else {
+            return;
+        };
+        if colors.all(|color| color == first) {
+            let bands = [
+                PixelRect {
+                    bottom: inner.top,
+                    ..outer
+                },
+                PixelRect {
+                    top: inner.bottom,
+                    ..outer
+                },
+                PixelRect {
+                    top: inner.top,
+                    right: inner.left,
+                    bottom: inner.bottom,
+                    ..outer
+                },
+                PixelRect {
+                    top: inner.top,
+                    left: inner.right,
+                    bottom: inner.bottom,
+                    ..outer
+                },
+            ];
+            for band in bands {
+                self.fill_pixels(band, first);
+            }
+            return;
+        }
+        self.ensure_clip_mask();
+        let corners = |rect: PixelRect| {
+            [
+                (rect.left, rect.top),
+                (rect.right, rect.top),
+                (rect.right, rect.bottom),
+                (rect.left, rect.bottom),
+            ]
+            .map(|(x, y)| (x as f32, y as f32))
+        };
+        let (outside, inside) = (corners(outer), corners(inner));
+        for side in 0..4 {
+            if !present[side] || sides[side].a == 0 {
+                continue;
+            }
+            let next = (side + 1) % 4;
+            let mut path = PathBuilder::new();
+            path.move_to(outside[side].0, outside[side].1);
+            for corner in [outside[next], inside[next], inside[side]] {
+                path.line_to(corner.0, corner.1);
+            }
+            path.close();
+            if let Some(path) = path.finish() {
+                self.pixmap.fill_path(
+                    &path,
+                    &Self::solid_paint(sides[side]),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    self.cached_clip_mask.as_ref(),
+                );
+            }
+        }
+    }
+
     /// When enabled, CSS overflow clips (`set_clip`/`del_clip`) are ignored
     /// during drawing. This allows a full-document render where no content
     /// is clipped by `overflow: hidden` or `overflow: auto` containers.
@@ -384,6 +1011,7 @@ impl PixbufContainer {
         let phys_h = ((height as f32) * scale_factor).ceil() as u32;
         self.pixmap =
             tiny_skia::Pixmap::new(phys_w.max(1), phys_h.max(1)).expect("failed to create pixmap");
+        self.scaled.clear();
         self.viewport.width = width as f32;
         self.viewport.height = height as f32;
         self.cached_clip_mask = None;
@@ -433,36 +1061,11 @@ impl PixbufContainer {
         let mut mask = tiny_skia::Mask::new(w, h)?;
         let s = self.scale_factor;
         let o = self.origin;
-        let square = |r: &BorderRadiuses| {
-            [
-                r.top_left_x,
-                r.top_left_y,
-                r.top_right_x,
-                r.top_right_y,
-                r.bottom_right_x,
-                r.bottom_right_y,
-                r.bottom_left_x,
-                r.bottom_left_y,
-            ]
-            .iter()
-            .all(|v| *v <= 0.0)
-        };
-        if self.clip_stack.iter().all(|(_, r)| square(r)) {
+        if let Some(area) = self.clip_rect() {
             // Rectangular clips intersect to one rectangle: fill only its area.
-            let (mut x0, mut y0, mut x1, mut y1) = (0.0f32, 0.0f32, w as f32, h as f32);
-            for (pos, _) in &self.clip_stack {
-                x0 = x0.max(pos.x * s);
-                y0 = y0.max(pos.y * s - o);
-                x1 = x1.min((pos.x + pos.width) * s);
-                y1 = y1.min((pos.y + pos.height) * s - o);
-            }
-            if let Some(rect) = Rect::from_ltrb(x0, y0, x1, y1) {
-                mask.fill_path(
-                    &PathBuilder::from_rect(rect),
-                    FillRule::Winding,
-                    true,
-                    Transform::identity(),
-                );
+            for row in area.top..area.bottom {
+                let start = row as usize * w as usize;
+                mask.data_mut()[start + area.left as usize..start + area.right as usize].fill(255);
             }
             return Some(mask);
         }
@@ -514,12 +1117,6 @@ impl PixbufContainer {
         }
     }
 
-    /// Measure a string of text using cosmic-text, returning total width.
-    fn measure_text(&self, text: &str, font: &FontData) -> f32 {
-        let line_height = font.metrics.height * self.scale_factor;
-        shaped_width(&self.font_system, &self.widths, text, font, line_height)
-    }
-
     /// Return a closure that measures text width for a given font handle.
     ///
     /// The closure captures shared references to the font system and font map,
@@ -527,16 +1124,14 @@ impl PixbufContainer {
     /// callbacks).
     pub fn text_measure_fn(&self) -> impl Fn(&str, FontHandle) -> f32 {
         let fonts = Rc::clone(&self.fonts);
-        let font_system = Rc::clone(&self.font_system);
-        let widths = Rc::clone(&self.widths);
+        let shared = self.shared.clone();
         let scale_factor = self.scale_factor;
         move |text: &str, font: FontHandle| -> f32 {
             let fonts_ref = fonts.borrow();
             let Some(font_data) = fonts_ref.get(&font.0) else {
                 return text.len() as f32 * 8.0;
             };
-            let line_height = font_data.metrics.height * scale_factor;
-            shaped_width(&font_system, &widths, text, font_data, line_height) / scale_factor
+            font_data.face.word(&shared, text).width / scale_factor
         }
     }
 }
@@ -552,16 +1147,55 @@ fn resolve_family(list: &str) -> String {
                 .collect()
         });
     }
+    let installed = |name: &str| FAMILIES.with(|families| families.get(name).cloned());
     for name in list.split(',') {
-        let name = name.trim().to_lowercase();
+        let name = name.trim().trim_matches(['"', '\'']).to_lowercase();
         if !matches!(font_family(&name), Family::Name(_)) {
             return name;
         }
-        if let Some(installed) = FAMILIES.with(|families| families.get(&name).cloned()) {
+        let found = installed(&name).or_else(|| {
+            metric_aliases(&name)
+                .iter()
+                .find_map(|alias| installed(alias))
+        });
+        if let Some(installed) = found {
             return installed;
         }
     }
     "sans-serif".into()
+}
+
+/// Families with the same letter widths as a common one that may be missing, as browsers
+/// substitute them. Mail is laid out for these fonts, so a generic one breaks lines elsewhere.
+fn metric_aliases(name: &str) -> &'static [&'static str] {
+    match name {
+        "arial" | "helvetica" => &[
+            "arial",
+            "helvetica",
+            "liberation sans",
+            "arimo",
+            "nimbus sans",
+        ],
+        "times new roman" | "times" => &[
+            "times new roman",
+            "times",
+            "liberation serif",
+            "tinos",
+            "nimbus roman",
+        ],
+        "courier new" | "courier" => &[
+            "courier new",
+            "courier",
+            "liberation mono",
+            "cousine",
+            "nimbus mono ps",
+        ],
+        "arial narrow" => &["liberation sans narrow"],
+        "calibri" => &["carlito"],
+        "cambria" => &["caladea"],
+        "georgia" => &["gelasio"],
+        _ => &[],
+    }
 }
 
 fn font_family(name: &str) -> Family<'_> {
@@ -575,13 +1209,107 @@ fn font_family(name: &str) -> Family<'_> {
     }
 }
 
-/// Create cosmic-text `Attrs` from internal font data.
-fn attrs_from_font(font: &FontData) -> Attrs<'_> {
-    Attrs::new()
-        .family(font_family(&font.family))
-        .letter_spacing(font.letter_spacing)
-        .weight(font.weight)
-        .style(font.style)
+/// Whole surface pixels, from `left`, `top` up to but not including `right`, `bottom`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PixelRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+impl PixelRect {
+    /// The shared area; empty (never inverted) when the two do not meet.
+    fn intersect(&self, other: &Self) -> Self {
+        let (left, top) = (self.left.max(other.left), self.top.max(other.top));
+        Self {
+            left,
+            top,
+            right: self.right.min(other.right).max(left),
+            bottom: self.bottom.min(other.bottom).max(top),
+        }
+    }
+
+    fn to_rect(self) -> Option<Rect> {
+        if self.right <= self.left || self.bottom <= self.top {
+            return None;
+        }
+        Rect::from_ltrb(
+            self.left as f32,
+            self.top as f32,
+            self.right as f32,
+            self.bottom as f32,
+        )
+    }
+}
+
+/// Copy `image` over `area`, repeated from `origin`. Both already have the same scale, so this
+/// is a row copy where the image is opaque; `area` lies within the surface.
+fn copy_tiled(
+    surface: &mut tiny_skia::Pixmap,
+    image: &tiny_skia::Pixmap,
+    origin: (i32, i32),
+    area: PixelRect,
+) {
+    let stride = surface.width() as usize * 4;
+    let (width, height) = (image.width() as i32, image.height() as i32);
+    let (source, target) = (image.data(), surface.data_mut());
+    for y in area.top..area.bottom {
+        let row = (y - origin.1).rem_euclid(height) as usize * width as usize * 4;
+        let mut x = area.left;
+        while x < area.right {
+            let skip = (x - origin.0).rem_euclid(width);
+            let count = (width - skip).min(area.right - x) as usize * 4;
+            let from = row + skip as usize * 4;
+            let to = y as usize * stride + x as usize * 4;
+            copy_over(&mut target[to..to + count], &source[from..from + count]);
+            x += width - skip;
+        }
+    }
+}
+
+/// Draw one run of premultiplied pixels over another, copying opaque stretches whole.
+fn copy_over(target: &mut [u8], source: &[u8]) {
+    let (target, source) = (target.as_chunks_mut::<4>().0, source.as_chunks::<4>().0);
+    let mut at = 0;
+    while at < source.len() {
+        let opaque = source[at..].iter().take_while(|p| p[3] == 255).count();
+        if opaque > 0 {
+            target[at..at + opaque].copy_from_slice(&source[at..at + opaque]);
+            at += opaque;
+            continue;
+        }
+        let alpha = source[at][3];
+        if alpha > 0 {
+            let rest = u32::from(255 - alpha);
+            for (to, from) in target[at].iter_mut().zip(source[at]) {
+                *to = from.saturating_add(((u32::from(*to) * rest + 127) / 255) as u8);
+            }
+        }
+        at += 1;
+    }
+}
+
+/// Resample premultiplied pixels to exactly `width` x `height`. Averages when shrinking, where
+/// sampling a pattern per pixel skips source rows and shimmers.
+fn resample(size: (u32, u32), pixels: &[u8], width: u32, height: u32) -> Option<tiny_skia::Pixmap> {
+    use fast_image_resize as fir;
+    let mut out = tiny_skia::Pixmap::new(width, height)?;
+    if size == (width, height) {
+        out.data_mut().copy_from_slice(pixels);
+        return Some(out);
+    }
+    let from = fir::images::ImageRef::new(size.0, size.1, pixels, fir::PixelType::U8x4).ok()?;
+    let mut to =
+        fir::images::Image::from_slice_u8(width, height, out.data_mut(), fir::PixelType::U8x4)
+            .ok()?;
+    // Bilinear weighs every source pixel under a shrunk one and never overshoots, so colours
+    // stay within their alpha.
+    let options = fir::ResizeOptions::new()
+        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear))
+        .use_alpha(false);
+    fir::Resizer::new().resize(&from, &mut to, &options).ok()?;
+    Some(out)
 }
 
 /// Intersect two masks by taking the minimum alpha of each pixel.
@@ -781,92 +1509,45 @@ impl DocumentContainer for PixbufContainer {
     }
 
     fn create_font(&mut self, descr: &FontDescription) -> (FontHandle, FontMetrics) {
-        let family_str = resolve_family(descr.family());
         let size = descr.size();
         let s = self.scale_factor;
         let physical_size = size * s;
 
-        let weight = Weight(descr.weight() as u16);
-        let style = match descr.style() {
-            FontStyle::Italic => Style::Italic,
-            _ => Style::Normal,
+        let letter_spacing = descr.letter_spacing() / size.max(1.);
+        let key = FaceKey {
+            family: resolve_family(descr.family()),
+            size: physical_size.to_bits(),
+            letter_spacing: letter_spacing.to_bits(),
+            weight: descr.weight() as u16,
+            italic: descr.style() == FontStyle::Italic,
+        };
+        // Better Mail: cosmic-text takes tracking in em, independent of display scale.
+        let face = self.shared.face(key, physical_size, letter_spacing);
+
+        // Better Mail: a line is as tall as the font says, rounded the way browsers round it, so
+        // `line-height: normal` takes the same room. In CSS pixels, to lay out alike at any scale.
+        let unit = face.unit;
+        let (ascent, descent) = ((unit.ascent * size).round(), (unit.descent * size).round());
+        let leading = (unit.leading * size).round();
+        let metrics = FontMetrics {
+            font_size: size,
+            height: ascent + descent + leading,
+            ascent,
+            descent,
+            x_height: unit.x_height * size,
+            ch_width: unit.ch_width * size,
+            draw_spaces: true,
+            sub_shift: size / 5. + 1.,
+            super_shift: size / 3. + 1.,
         };
 
         let id = self.next_font_id;
         self.next_font_id += 1;
-
-        // Use cosmic-text to measure reference characters for metrics.
-        // Font is created at physical size; metrics are divided back to logical.
-        let line_height = (physical_size * 1.2).ceil();
-        let ct_metrics = Metrics::new(physical_size, line_height);
-
-        let attrs = Attrs::new()
-            .family(font_family(&family_str))
-            .weight(weight)
-            .style(style);
-
-        let mut fs = self.font_system.borrow_mut();
-
-        // Measure "x" for x_height
-        let x_height = {
-            let mut buf = cosmic_text::Buffer::new(&mut fs, ct_metrics);
-            buf.set_size(&mut fs, Some(f32::MAX), Some(line_height));
-            buf.set_text(&mut fs, "x", &attrs, Shaping::Advanced);
-            buf.shape_until_scroll(&mut fs, false);
-
-            let mut h = size * 0.5; // fallback
-            if let Some(run) = buf.layout_runs().next() {
-                if let Some(glyph) = run.glyphs.iter().next() {
-                    let physical = glyph.physical((0.0, 0.0), 1.0);
-                    let mut sc = self.swash_cache.borrow_mut();
-                    if let Some(img) = sc.get_image(&mut fs, physical.cache_key) {
-                        h = img.placement.height as f32;
-                    }
-                }
-            }
-            h
-        };
-
-        // Measure "0" for ch_width
-        let ch_width = {
-            let mut buf = cosmic_text::Buffer::new(&mut fs, ct_metrics);
-            buf.set_size(&mut fs, Some(f32::MAX), Some(line_height));
-            buf.set_text(&mut fs, "0", &attrs, Shaping::Advanced);
-            buf.shape_until_scroll(&mut fs, false);
-
-            buf.layout_runs()
-                .flat_map(|run| run.glyphs.iter())
-                .map(|g| g.w)
-                .next()
-                .unwrap_or(size * 0.6)
-        };
-
-        let ascent = physical_size * 0.8;
-        let descent = physical_size * 0.2;
-
-        // Return logical metrics to litehtml (divided by scale_factor)
-        let metrics = FontMetrics {
-            font_size: size,
-            height: (size * 1.2).ceil(),
-            ascent: ascent / s,
-            descent: descent / s,
-            x_height: x_height / s,
-            ch_width: ch_width / s,
-            draw_spaces: true,
-            sub_shift: size * 0.3,
-            super_shift: size * 0.4,
-        };
-
         self.fonts.borrow_mut().insert(
             id,
             FontData {
-                family: family_str,
-                size: physical_size,
-                weight,
-                style,
+                face,
                 metrics,
-                // Better Mail: cosmic-text takes tracking in em, independent of display scale.
-                letter_spacing: descr.letter_spacing() / size,
                 decoration: descr.decoration_line(),
                 decoration_color: descr.decoration_color(),
             },
@@ -884,7 +1565,14 @@ impl DocumentContainer for PixbufContainer {
         let Some(font_data) = fonts.get(&font.0) else {
             return text.len() as f32 * 8.0;
         };
-        self.measure_text(text, font_data) / self.scale_factor
+        font_data.face.word(&self.shared, text).width / self.scale_factor
+    }
+
+    fn fallback_extent(&self, text: &str, font: FontHandle) -> Option<(f32, f32)> {
+        let fonts = self.fonts.borrow();
+        let font_data = fonts.get(&font.0)?;
+        let word = font_data.face.word(&self.shared, text);
+        Some(word.fallback?.line_extent(font_data.metrics.font_size))
     }
 
     fn draw_text(
@@ -901,76 +1589,52 @@ impl DocumentContainer for PixbufContainer {
             return;
         };
 
-        let line_height = font_data.metrics.height * self.scale_factor;
-        let ct_metrics = Metrics::new(font_data.size, line_height);
-        let attrs = attrs_from_font(font_data);
-
-        let mut fs = self.font_system.borrow_mut();
-        let mut buffer = cosmic_text::Buffer::new(&mut fs, ct_metrics);
-        // Use unconstrained width so cosmic-text doesn't re-wrap. litehtml
-        // already sized and positioned each text run; rounding in pos.round()
-        // can shave fractional pixels off pos.width, causing the last glyph(s)
-        // to wrap onto an invisible second line.
-        buffer.set_size(&mut fs, Some(f32::MAX), Some(line_height));
-        buffer.set_text(&mut fs, text, &attrs, Shaping::Advanced);
-        buffer.shape_until_scroll(&mut fs, false);
-
-        let mut swash = self.swash_cache.borrow_mut();
+        let word = font_data.face.word(&self.shared, text);
+        let mut fs = self.shared.fonts.borrow_mut();
+        let mut swash = self.shared.glyphs.borrow_mut();
 
         // Scale logical positions from litehtml to physical pixel coords
-        let draw_x = (pos.x * self.scale_factor) as i32;
+        let draw_x = pos.x * self.scale_factor;
         let draw_y = (pos.y * self.scale_factor) as i32 - self.origin as i32;
+        let baseline_y = (font_data.metrics.ascent * self.scale_factor).round() as i32;
         let pix_w = self.pixmap.width() as i32;
         let pix_h = self.pixmap.height() as i32;
 
-        for run in buffer.layout_runs() {
-            let baseline_y = run.line_y as i32;
-            if font_data.decoration != TextDecorationLine::NONE {
-                font_data.draw_decorations(
-                    &mut self.pixmap,
-                    self.cached_clip_mask.as_ref(),
-                    pos,
-                    self.scale_factor,
-                    draw_y,
-                    baseline_y,
-                );
-            }
-            for glyph in run.glyphs.iter() {
-                let physical = glyph.physical((0.0, 0.0), 1.0);
+        if font_data.decoration != TextDecorationLine::NONE {
+            font_data.draw_decorations(
+                &mut self.pixmap,
+                self.cached_clip_mask.as_ref(),
+                pos,
+                self.scale_factor,
+                draw_y,
+                baseline_y,
+            );
+        }
+        // A family without a bold font is drawn twice, a little apart.
+        let passes: &[f32] = if font_data.face.font.is_emboldened {
+            &[0., 1. / 28.]
+        } else {
+            &[0.]
+        };
+        for pass in passes {
+            let draw_x = draw_x + pass * font_data.face.size;
+            for glyph in &word.glyphs {
+                // Words start between pixels; the glyph cache keeps a few offsets of each glyph.
+                let physical = glyph.physical((draw_x, 0.0), 1.0);
 
                 if let Some(image) = swash.get_image(&mut fs, physical.cache_key).as_ref() {
-                    let gx = draw_x + physical.x + image.placement.left;
+                    let gx = physical.x + image.placement.left;
                     let gy = draw_y + baseline_y + physical.y - image.placement.top;
 
                     match image.content {
                         cosmic_text::SwashContent::Mask => {
-                            // Alpha mask: blend using the text color
-                            let mut i = 0;
-                            for off_y in 0..image.placement.height as i32 {
-                                for off_x in 0..image.placement.width as i32 {
-                                    let px = gx + off_x;
-                                    let py = gy + off_y;
-                                    if px >= 0 && px < pix_w && py >= 0 && py < pix_h {
-                                        let alpha = image.data[i];
-                                        if alpha > 0 {
-                                            // Blend with text color at this alpha
-                                            let a = (alpha as u32 * color.a as u32 + 127) / 255;
-                                            blend_pixel(
-                                                self.pixmap.data_mut(),
-                                                pix_w as u32,
-                                                px as u32,
-                                                py as u32,
-                                                color.r,
-                                                color.g,
-                                                color.b,
-                                                a as u8,
-                                                self.cached_clip_mask.as_ref(),
-                                            );
-                                        }
-                                    }
-                                    i += 1;
-                                }
-                            }
+                            blend_glyph(
+                                &mut self.pixmap,
+                                self.cached_clip_mask.as_ref(),
+                                (gx, gy),
+                                (image.placement.width, &image.data),
+                                color,
+                            );
                         }
                         cosmic_text::SwashContent::Color => {
                             // RGBA color glyphs (emoji, etc.)
@@ -1121,8 +1785,8 @@ impl DocumentContainer for PixbufContainer {
     fn get_image_size(&self, src: &str, _baseurl: &str) -> Size {
         if let Some(pm) = self.images.get(src) {
             Size {
-                width: pm.width() as f32,
-                height: pm.height() as f32,
+                width: pm.width as f32,
+                height: pm.height as f32,
             }
         } else {
             Size::default()
@@ -1140,53 +1804,72 @@ impl DocumentContainer for PixbufContainer {
         // `<img>`'s content box or a background tile after background-size and -position),
         // tiled per background-repeat within the clip box. Upstream drew the decoded pixels
         // at their natural size, so a 716 px logo in a 140 px cell showed only its corner.
-        self.ensure_clip_mask();
-        let Some(img) = self.images.get(url) else {
-            return;
-        };
+        let radii = layer.border_radius();
+        let clip_rect = self.clip_rect().filter(|_| !is_rounded(&radii));
+        if clip_rect.is_none() {
+            self.ensure_clip_mask();
+        }
         let origin = layer.origin_box();
-        if origin.width <= 0.0 || origin.height <= 0.0 || img.width() == 0 || img.height() == 0 {
+        if origin.width <= 0.0 || origin.height <= 0.0 {
             return;
         }
-        let s = self.scale_factor;
-        let o = self.origin;
-        let clip = layer.clip_box();
-        let tile = (
-            origin.x * s,
-            origin.y * s - o,
-            (origin.x + origin.width) * s,
-            (origin.y + origin.height) * s - o,
-        );
-        let mut area = (
-            clip.x * s,
-            clip.y * s - o,
-            (clip.x + clip.width) * s,
-            (clip.y + clip.height) * s - o,
-        );
+        let tile = self.snapped(&origin);
+        let mut area = self.snapped(&layer.clip_box());
         let repeat = layer.repeat();
         if matches!(
             repeat,
             BackgroundRepeat::NoRepeat | BackgroundRepeat::RepeatY
         ) {
-            area.0 = area.0.max(tile.0);
-            area.2 = area.2.min(tile.2);
+            area.left = area.left.max(tile.left);
+            area.right = area.right.min(tile.right);
         }
         if matches!(
             repeat,
             BackgroundRepeat::NoRepeat | BackgroundRepeat::RepeatX
         ) {
-            area.1 = area.1.max(tile.1);
-            area.3 = area.3.min(tile.3);
+            area.top = area.top.max(tile.top);
+            area.bottom = area.bottom.min(tile.bottom);
         }
-        let Some(rect) = Rect::from_ltrb(area.0, area.1, area.2, area.3) else {
+        let area = area.intersect(&clip_rect.unwrap_or(PixelRect {
+            left: 0,
+            top: 0,
+            right: self.pixmap.width() as i32,
+            bottom: self.pixmap.height() as i32,
+        }));
+        let Some(rect) = area.to_rect() else {
             return;
         };
-        let sx = (tile.2 - tile.0) / img.width() as f32;
-        let sy = (tile.3 - tile.1) / img.height() as f32;
-        let quality = if (sx - 1.0).abs() < 1e-3 && (sy - 1.0).abs() < 1e-3 {
+        // Scale once to whole surface pixels, then copy: each tile of a long letter, and each
+        // repetition of a background, reuses the result.
+        let Some(picture) = self.images.get(url) else {
+            return;
+        };
+        let width = (tile.right - tile.left).max(1) as u32;
+        let height = (tile.bottom - tile.top).max(1) as u32;
+        // One too large to keep scaled stays at its own size, and the pattern below scales it.
+        let size = if u64::from(width) * u64::from(height) <= MAX_SCALED {
+            (width, height)
+        } else {
+            (picture.width, picture.height)
+        };
+        let img = match self.scaled.entry((url.to_owned(), size.0, size.1)) {
+            Entry::Occupied(kept) => kept.into_mut(),
+            Entry::Vacant(free) => {
+                let Some(scaled) = picture.scaled(size.0, size.1) else {
+                    return;
+                };
+                free.insert(scaled)
+            }
+        };
+        let (sx, sy) = (width as f32 / size.0 as f32, height as f32 / size.1 as f32);
+        if clip_rect.is_some() && sx == 1. && sy == 1. {
+            copy_tiled(&mut self.pixmap, img, (tile.left, tile.top), area);
+            return;
+        }
+        let quality = if sx == 1. && sy == 1. {
             tiny_skia::FilterQuality::Nearest
         } else {
-            tiny_skia::FilterQuality::Bicubic
+            tiny_skia::FilterQuality::Bilinear
         };
         let spread = if repeat == BackgroundRepeat::NoRepeat {
             SpreadMode::Pad
@@ -1199,22 +1882,23 @@ impl DocumentContainer for PixbufContainer {
                 spread,
                 quality,
                 1.0,
-                Transform::from_row(sx, 0.0, 0.0, sy, tile.0, tile.1),
+                Transform::from_row(sx, 0.0, 0.0, sy, tile.left as f32, tile.top as f32),
             ),
             anti_alias: false,
             ..Paint::default()
         };
-        let radii = layer.border_radius();
         let border = layer.border_box();
         if !is_rounded(&radii) {
+            let mask = self.cached_clip_mask.as_ref();
             self.pixmap.fill_rect(
                 rect,
                 &paint,
                 Transform::identity(),
-                self.cached_clip_mask.as_ref(),
+                mask.filter(|_| clip_rect.is_none()),
             );
             return;
         }
+        let (s, o) = (self.scale_factor, self.origin);
         // Rounded corners (avatars, cards): fill the rounded border box within the painted area.
         // The path is in surface pixels because the pattern already maps image to surface.
         let scaled = BorderRadiuses {
@@ -1266,6 +1950,11 @@ impl DocumentContainer for PixbufContainer {
         }
         let border = layer.border_box();
         let radii = layer.border_radius();
+        if !is_rounded(&radii) {
+            let rect = self.snapped(&border);
+            self.fill_pixels(rect, color);
+            return;
+        }
         let paint = Self::solid_paint(color);
         self.ensure_clip_mask();
         let transform = self.transform();
@@ -1418,6 +2107,12 @@ impl DocumentContainer for PixbufContainer {
         draw_pos: Position,
         _root: bool,
     ) {
+        let uniform = [&borders.right, &borders.bottom, &borders.left]
+            .iter()
+            .all(|side| **side == borders.top);
+        if uniform && borders.top.width <= 0.0 {
+            return;
+        }
         self.ensure_clip_mask();
         let transform = self.transform();
         if is_rounded(&borders.radius) {
@@ -1428,6 +2123,13 @@ impl DocumentContainer for PixbufContainer {
                 draw_pos,
                 transform,
             );
+            return;
+        }
+        if [&borders.top, &borders.right, &borders.bottom, &borders.left]
+            .iter()
+            .all(|side| !matches!(side.style, BorderStyle::Dashed | BorderStyle::Dotted))
+        {
+            self.draw_square_borders(borders, &draw_pos);
             return;
         }
         let x = draw_pos.x;
@@ -1558,6 +2260,51 @@ impl DocumentContainer for PixbufContainer {
                 result
             }
             TextTransform::None => text.to_string(),
+        }
+    }
+}
+
+/// Better Mail: draw one glyph's coverage, `width` wide with its top left corner `at`, in
+/// `color`. Text is most of what a letter draws, so this works row by row.
+fn blend_glyph(
+    surface: &mut tiny_skia::Pixmap,
+    clip: Option<&tiny_skia::Mask>,
+    at: (i32, i32),
+    (width, coverage): (u32, &[u8]),
+    color: Color,
+) {
+    if width == 0 {
+        return;
+    }
+    let (surface_width, surface_height) = (surface.width() as i32, surface.height() as i32);
+    let from = (-at.0).clamp(0, width as i32) as usize;
+    let to = (surface_width - at.0).clamp(0, width as i32) as usize;
+    if from >= to {
+        return;
+    }
+    let pixels = surface.data_mut().as_chunks_mut::<4>().0;
+    let ink = [color.r, color.g, color.b, 255].map(u32::from);
+    for (y, row) in (at.1..).zip(coverage.chunks_exact(width as usize)) {
+        if y < 0 || y >= surface_height {
+            continue;
+        }
+        let start = y as usize * surface_width as usize + (at.0 + from as i32) as usize;
+        let range = start..start + (to - from);
+        let clip = clip.map(|mask| &mask.data()[range.clone()]);
+        for (index, (pixel, coverage)) in pixels[range].iter_mut().zip(&row[from..to]).enumerate() {
+            let mut alpha = u32::from(*coverage);
+            if alpha == 0 {
+                continue;
+            }
+            if color.a != 255 {
+                alpha = (alpha * u32::from(color.a) + 127) / 255;
+            }
+            if let Some(clip) = clip {
+                alpha = (alpha * u32::from(clip[index]) + 127) / 255;
+            }
+            for (channel, ink) in pixel.iter_mut().zip(ink) {
+                *channel = ((ink * alpha + u32::from(*channel) * (255 - alpha) + 127) / 255) as u8;
+            }
         }
     }
 }
@@ -1870,6 +2617,76 @@ fn corner_split(
     }
     let s = ((start.0 - outer.0) * ey - (start.1 - outer.1) * ex) / det;
     (outer.0 + dx * s, outer.1 + dy * s)
+}
+
+/// Better Mail: the colours a side of a box shows. `inset`, `outset`, `groove` and `ridge` light
+/// the box from the top left, with the shades browsers use.
+struct SideShades {
+    outer: Color,
+    inner: Color,
+}
+
+impl SideShades {
+    /// `side` counts from the top clockwise; `width` is in surface pixels.
+    fn of(border: &crate::Border, side: usize, width: i32) -> Self {
+        let (dark, light) = border_shades(border.color);
+        let faces_light = matches!(side, 0 | 3);
+        let (outer, inner) = match border.style {
+            BorderStyle::Outset if faces_light => (light, light),
+            BorderStyle::Outset => (dark, dark),
+            BorderStyle::Inset if faces_light => (dark, dark),
+            BorderStyle::Inset => (light, light),
+            BorderStyle::Groove | BorderStyle::Ridge if width > 1 => {
+                if (border.style == BorderStyle::Groove) == faces_light {
+                    (dark, light)
+                } else {
+                    (light, dark)
+                }
+            }
+            _ => (border.color, border.color),
+        };
+        Self { outer, inner }
+    }
+}
+
+/// The dark and the light shade of a border colour. A colour too dark to darken gets two lighter
+/// shades instead.
+fn border_shades(color: Color) -> (Color, Color) {
+    /// How far a shade is from its colour, of the brightest channel.
+    const STEP: f32 = 0.33 * 255.0;
+    let shade = |color: Color, step: f32| {
+        let brightest = f32::from(color.r.max(color.g).max(color.b));
+        if brightest == 0.0 {
+            let grey = step.max(0.0).round() as u8;
+            return Color {
+                r: grey,
+                g: grey,
+                b: grey,
+                a: color.a,
+            };
+        }
+        let scale = (brightest + step).clamp(0.0, 255.0) / brightest;
+        let channel = |value: u8| (f32::from(value) * scale).round().min(255.0) as u8;
+        Color {
+            r: channel(color.r),
+            g: channel(color.g),
+            b: channel(color.b),
+            a: color.a,
+        }
+    };
+    let linear = |value: u8| match f32::from(value) / 255.0 {
+        value if value <= 0.04045 => value / 12.92,
+        value => ((value + 0.055) / 1.055).powf(2.4),
+    };
+    let luminance = 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
+    let lighter = shade(color, STEP);
+    if luminance < 0.0149 {
+        (lighter, shade(lighter, STEP))
+    } else if luminance > 0.83 {
+        (shade(color, -STEP), color)
+    } else {
+        (shade(color, -STEP), lighter)
+    }
 }
 
 /// Draw a single border side (top, bottom, left, or right).

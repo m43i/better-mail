@@ -19,6 +19,7 @@ namespace litehtml
 		int num_auto_margin_main_end;		// number of items with auto margin right/bottom
 		baseline first_baseline;
 		baseline last_baseline;
+		pixel_t gap = 0;		// Better Mail: between the items
 		bool reverse_main;
 		bool reverse_cross;
 
@@ -35,6 +36,7 @@ namespace litehtml
 				reverse_cross(_reverse_cross)
 		{}
 
+		pixel_t gaps() const { return items.empty() ? 0 : gap * (pixel_t) (items.size() - 1); }
 		void init(pixel_t container_main_size, bool fit_container, bool is_row_direction,
 				  const litehtml::containing_block_context &self_size,
 				  litehtml::formatting_context *fmt_ctx);

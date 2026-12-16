@@ -10,7 +10,7 @@ repository = "https://github.com/franzos/litehtml-rs"
 [features]
 default = ["vendored"]
 vendored = ["litehtml-sys/vendored"]
-pixbuf = ["tiny-skia", "cosmic-text", "image"]
+pixbuf = ["tiny-skia", "cosmic-text", "image", "fast_image_resize"]
 html = ["encoding_rs", "base64"]
 email = ["html"]
 
@@ -19,6 +19,7 @@ litehtml-sys = { path = "../litehtml-sys", version = "0.2.0", default-features =
 log = "0.4"
 tiny-skia = { version = "0.11", optional = true }
 cosmic-text = { version = "0.14", optional = true }
+fast_image_resize = { version = "6", features = ["rayon"], optional = true }
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "gif"] }
 encoding_rs = { version = "0.8", optional = true }
 base64 = { version = "0.22", optional = true }
@@ -40,4 +41,16 @@ required-features = ["pixbuf"]
 
 [[test]]
 name = "border_rings"
+required-features = ["pixbuf"]
+
+[[test]]
+name = "heights"
+required-features = ["pixbuf"]
+
+[[test]]
+name = "places"
+required-features = ["pixbuf"]
+
+[[test]]
+name = "drawing"
 required-features = ["pixbuf"]

@@ -46,28 +46,6 @@ void litehtml::elements_iterator::process(const std::shared_ptr<render_item>& co
 //////////////////////////////////////////////////////////////////////////
 
 
-bool litehtml::go_inside_inline::select(const std::shared_ptr<render_item>& el)
-{
-	if(el->src_el()->css().get_display() == display_inline && el->src_el()->css().get_float() == float_none)
-	{
-		return true;
-	}
-	return false;
-}
-
-bool litehtml::inline_selector::select(const std::shared_ptr<render_item>& el)
-{
-    if(el->src_el()->css().get_display() == display_inline_text ||
-        el->src_el()->css().get_display() == display_inline_table ||
-        el->src_el()->css().get_display() == display_inline_block ||
-        el->src_el()->css().get_display() == display_inline_flex ||
-        el->src_el()->css().get_float() != float_none)
-    {
-        return true;
-    }
-    return false;
-}
-
 bool litehtml::go_inside_table::select(const std::shared_ptr<render_item>& el)
 {
 	if(	el->src_el()->css().get_display() == display_table_row_group ||

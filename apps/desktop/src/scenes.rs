@@ -241,7 +241,7 @@ pub fn html_mail(s: &mut State) {
     };
     let template = r##"<html><head><style>.masthead {background-color:#244943;color:#ffffff;padding:20px}
         .copy {padding:18px;color:#21332d} .button {background-color:#24534a;color:#ffffff;padding:8px 14px;border-radius:4px;letter-spacing:1px;word-spacing:2px;text-decoration:none}</style></head>
-        <body bgcolor="#f8f6ee"><table width="100%"><tr><td class="masthead">
+        <body bgcolor="#f8f6ee"><table width="100%" cellspacing="0" cellpadding="0"><tr><td class="masthead">
         <b>Coast Journal</b></td><td class="masthead" align="right">December edition</td></tr></table>
         <div class="copy"><h2>Winter print proof</h2><p>Hi Alex,</p>
         <p>These are the <strong>six inks</strong> for our winter issue.</p>

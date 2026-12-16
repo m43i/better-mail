@@ -265,6 +265,12 @@ public:
         return vtable->text_width(user_data, text, hFont);
     }
 
+    /* -- fallback_extent (Better Mail) -- */
+    bool fallback_extent(const char* text, litehtml::uint_ptr hFont, litehtml::pixel_t& above, litehtml::pixel_t& below) override
+    {
+        return vtable->fallback_extent && vtable->fallback_extent(user_data, text, hFont, &above, &below);
+    }
+
     /* -- draw_text -- */
     void draw_text(litehtml::uint_ptr hdc,
                    const char* text,
@@ -1197,15 +1203,7 @@ lh_document_t* lh_document_create_from_string(
 
         auto* container = new CDocumentContainer(vtable, user_data);
 
-        // litehtml's built-in master.css omits the HTML spec's `table` text-align
-        // reset, so `<td align>` (mapped to an inherited text-align) leaks into
-        // nested tables. Append it so default rendering matches browsers.
-        // litehtml has no `start`; `left` is its LTR equivalent.
-        // Better Mail: apply the reader's zero spacing before HTML attributes and sender CSS.
-        std::string master = master_css
-            ? master_css
-            : (std::string(litehtml::master_css) +
-               "\ntable { text-align: left; border-spacing: 0; } td, th { padding: 0; }\n");
+        std::string master = master_css ? master_css : litehtml::master_css;
         std::string user   = user_styles ? user_styles : "";
 
         litehtml::document::ptr doc =
@@ -1519,6 +1517,27 @@ lh_element_t* lh_element_select_one(lh_element_t* el, const char* selector)
         return reinterpret_cast<lh_element_t*>(found.get());
     } catch (...) {
         return nullptr;
+    }
+}
+
+static void visit_attribute(const litehtml::element& el, const char* name, lh_attribute_callback cb, void* ctx)
+{
+    for (const auto& child : el.children())
+    {
+        if (const char* value = child->get_attr(name))
+        {
+            cb(reinterpret_cast<lh_element_t*>(child.get()), value, ctx);
+        }
+        visit_attribute(*child, name, cb, ctx);
+    }
+}
+
+void lh_element_visit_attribute(lh_element_t* el, const char* name, lh_attribute_callback cb, void* ctx)
+{
+    try {
+        if (!el || !name || !cb) return;
+        visit_attribute(*reinterpret_cast<litehtml::element*>(el), name, cb, ctx);
+    } catch (...) {
     }
 }
 

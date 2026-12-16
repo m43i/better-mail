@@ -1,8 +1,9 @@
 #include "render_item.h"
 #include "types.h"
 #include "formatting_context.h"
+#include <limits>
 
-void litehtml::formatting_context::add_float(const std::shared_ptr<render_item> &el, pixel_t min_width, int context)
+void litehtml::formatting_context::add_float(const std::shared_ptr<render_item> &el)
 {
 	floated_box fb;
 	fb.pos.x		= el->left() + m_current_left;
@@ -12,8 +13,6 @@ void litehtml::formatting_context::add_float(const std::shared_ptr<render_item> 
 	fb.float_side	= el->src_el()->css().get_float();
 	fb.clear_floats	= el->src_el()->css().get_clear();
 	fb.el			= el;
-	fb.context		= context;
-	fb.min_width	= min_width;
 
 	if(fb.float_side == float_left)
 	{
@@ -233,33 +232,28 @@ litehtml::pixel_t litehtml::formatting_context::get_line_right(pixel_t y, pixel_
 }
 
 
-void litehtml::formatting_context::clear_floats(int context)
+litehtml::pixel_t litehtml::formatting_context::last_float_top() const
 {
-	auto iter = m_floats_left.begin();
-	while(iter != m_floats_left.end())
-	{
-		if(iter->context >= context)
-		{
-			iter = m_floats_left.erase(iter);
-			m_cache_line_left.invalidate();
-		} else
-		{
-			iter++;
-		}
-	}
+	if(m_floats_left.empty() && m_floats_right.empty()) return -m_current_top;
+	pixel_t top = std::numeric_limits<pixel_t>::lowest();
+	for(const auto& fb : m_floats_left) top = std::max(top, fb.pos.top());
+	for(const auto& fb : m_floats_right) top = std::max(top, fb.pos.top());
+	return top - m_current_top;
+}
 
-	iter = m_floats_right.begin();
-	while(iter != m_floats_right.end())
+bool litehtml::formatting_context::next_float_bottom(pixel_t top, pixel_t& bottom) const
+{
+	bool is_found = false;
+	const auto look_at = [&](const floated_box& fb)
 	{
-		if(iter->context >= context)
-		{
-			iter = m_floats_right.erase(iter);
-			m_cache_line_right.invalidate();
-		} else
-		{
-			iter++;
-		}
-	}
+		const pixel_t own = fb.pos.bottom() - m_current_top;
+		if(own <= top || (is_found && own >= bottom)) return;
+		bottom = own;
+		is_found = true;
+	};
+	for(const auto& fb : m_floats_left) look_at(fb);
+	for(const auto& fb : m_floats_right) look_at(fb);
+	return is_found;
 }
 
 litehtml::pixel_t litehtml::formatting_context::get_cleared_top(const std::shared_ptr<render_item> &el, pixel_t line_top) const
@@ -372,70 +366,10 @@ litehtml::pixel_t litehtml::formatting_context::find_next_line_top(pixel_t top, 
 	return new_top - m_current_top;
 }
 
-void litehtml::formatting_context::update_floats(pixel_t dy, const std::shared_ptr<render_item> &parent)
-{
-	bool reset_cache = false;
-	for(auto fb = m_floats_left.rbegin(); fb != m_floats_left.rend(); fb++)
-	{
-		if(fb->el->src_el()->is_ancestor(parent->src_el()))
-		{
-			reset_cache	= true;
-			fb->pos.y	+= dy;
-		}
-	}
-	if(reset_cache)
-	{
-		m_cache_line_left.invalidate();
-	}
-	reset_cache = false;
-	for(auto fb = m_floats_right.rbegin(); fb != m_floats_right.rend(); fb++)
-	{
-		if(fb->el->src_el()->is_ancestor(parent->src_el()))
-		{
-			reset_cache	= true;
-			fb->pos.y	+= dy;
-		}
-	}
-	if(reset_cache)
-	{
-		m_cache_line_right.invalidate();
-	}
-}
-
 void litehtml::formatting_context::apply_relative_shift(const containing_block_context &containing_block_size)
 {
 	for (const auto& fb : m_floats_left)
 	{
 		fb.el->apply_relative_shift(containing_block_size);
 	}
-}
-
-litehtml::pixel_t litehtml::formatting_context::find_min_left(pixel_t y, int context_idx)
-{
-	y += m_current_top;
-	pixel_t min_left = m_current_left;
-	for(const auto& fb : m_floats_left)
-	{
-		if (y >= fb.pos.top() && y < fb.pos.bottom() && fb.context == context_idx)
-		{
-			min_left += fb.min_width;
-		}
-	}
-	if(min_left < m_current_left) return 0;
-	return min_left - m_current_left;
-}
-
-litehtml::pixel_t litehtml::formatting_context::find_min_right(pixel_t y, pixel_t right, int context_idx)
-{
-	y += m_current_top;
-	pixel_t min_right = right + m_current_left;
-	for(const auto& fb : m_floats_right)
-	{
-		if (y >= fb.pos.top() && y < fb.pos.bottom() && fb.context == context_idx)
-		{
-			min_right -= fb.min_width;
-		}
-	}
-	if(min_right < m_current_left) return 0;
-	return min_right - m_current_left;
 }

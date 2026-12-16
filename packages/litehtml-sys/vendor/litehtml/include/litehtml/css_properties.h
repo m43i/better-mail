@@ -31,6 +31,7 @@ namespace litehtml
 	private:
 		element_position		m_el_position;
 		text_align				m_text_align;
+		text_direction			m_direction = direction_ltr;	// Better Mail
 		overflow				m_overflow;
 		white_space				m_white_space;
 		style_display			m_display;
@@ -39,9 +40,12 @@ namespace litehtml
 		box_sizing				m_box_sizing;
 		css_length				m_z_index;
 		vertical_align			m_vertical_align;
+		css_length				m_vertical_align_by = css_length::predef_value();
 		element_float			m_float;
 		element_clear			m_clear;
 		css_margins				m_css_margins;
+		bool					m_is_top_margin_quirky = false;
+		bool					m_is_bottom_margin_quirky = false;
 		css_margins				m_css_padding;
 		css_borders				m_css_borders;
 		css_length				m_css_width;
@@ -64,6 +68,9 @@ namespace litehtml
 		background				m_bg;
 		uint_ptr				m_font;
 		css_length				m_font_size;
+		// Better Mail: the keyword the size comes from, or one of these
+		enum { font_size_is_given = -1, font_size_is_scaled = -2 };
+		int						m_font_size_origin = font_size_is_given;
 		string					m_font_family;
 		css_length				m_font_weight;
 		font_style				m_font_style;
@@ -88,12 +95,18 @@ namespace litehtml
 		css_length				m_flex_basis;
 		flex_direction			m_flex_direction;
 		flex_wrap				m_flex_wrap;
+		css_length				m_row_gap;			// Better Mail
+		css_length				m_column_gap;
+		int						m_line_clamp = 0;	// Better Mail: the lines that show, 0 for all
 		flex_justify_content	m_flex_justify_content;
 		flex_align_items		m_flex_align_items;
 		flex_align_items		m_flex_align_self;
 		flex_align_content		m_flex_align_content;
 
 		caption_side			m_caption_side;
+		table_layout			m_table_layout;
+		word_break				m_word_break;
+		overflow_wrap			m_overflow_wrap;
 
 		int 					m_order;
 
@@ -107,7 +120,7 @@ namespace litehtml
 	public:
 		css_properties() :
 				m_el_position(element_position_static),
-				m_text_align(text_align_left),
+				m_text_align(text_align_start),
 				m_overflow(overflow_visible),
 				m_white_space(white_space_normal),
 				m_display(display_inline),
@@ -148,6 +161,9 @@ namespace litehtml
 				m_flex_align_items(flex_align_items_stretch),
 				m_flex_align_self(flex_align_items_auto),
 				m_flex_align_content(flex_align_content_stretch),
+				m_table_layout(table_layout_auto),
+				m_word_break(word_break_normal),
+				m_overflow_wrap(overflow_wrap_normal),
 				m_order(0)
 		{}
 
@@ -158,6 +174,7 @@ namespace litehtml
 		void set_position(element_position mElPosition);
 
 		text_align get_text_align() const;
+		bool is_rtl() const { return m_direction == direction_rtl; }
 		void set_text_align(text_align mTextAlign);
 
 		overflow get_overflow() const;
@@ -181,7 +198,13 @@ namespace litehtml
 		int get_z_index() const;
 		void set_z_index(int mZIndex);
 
+		// Better Mail: whether these margins come from the default stylesheet.
+		bool is_top_margin_quirky() const { return m_is_top_margin_quirky; }
+		bool is_bottom_margin_quirky() const { return m_is_bottom_margin_quirky; }
+
 		vertical_align get_vertical_align() const;
+		// Better Mail: how far `vertical-align` raises the baseline, when it is a length.
+		const css_length& get_vertical_align_by() const { return m_vertical_align_by; }
 		void set_vertical_align(vertical_align mVerticalAlign);
 
 		element_float get_float() const;
@@ -272,6 +295,22 @@ namespace litehtml
 		const css_length& get_border_spacing_y() const;
 		void set_border_spacing_y(const css_length& mBorderSpacingY);
 
+		table_layout get_table_layout() const { return m_table_layout; }
+		word_break get_word_break() const { return m_word_break; }
+		// A word that does not fit on a line of its own can break inside.
+		bool breaks_words() const { return wraps_lines() && (shrinks_words() || m_overflow_wrap == overflow_wrap_break_word); }
+		bool wraps_lines() const { return m_white_space != white_space_nowrap && m_white_space != white_space_pre; }
+		// And the narrowest width of the content counts on it.
+		bool shrinks_words() const
+		{
+			return m_word_break == word_break_break_all || m_word_break == word_break_break_word || m_overflow_wrap == overflow_wrap_anywhere;
+		}
+		void set_word_wrapping(const css_properties& from)
+		{
+			m_word_break = from.m_word_break;
+			m_overflow_wrap = from.m_overflow_wrap;
+		}
+
 		caption_side get_caption_side() const;
 		void set_caption_side(caption_side side);
 
@@ -280,6 +319,9 @@ namespace litehtml
 		const css_length& get_flex_basis() const;
 		flex_direction get_flex_direction() const;
 		flex_wrap get_flex_wrap() const;
+		const css_length& get_row_gap() const { return m_row_gap; }
+		const css_length& get_column_gap() const { return m_column_gap; }
+		int get_line_clamp() const { return m_line_clamp; }
 		flex_justify_content get_flex_justify_content() const;
 		flex_align_items get_flex_align_items() const;
 		flex_align_items get_flex_align_self() const;

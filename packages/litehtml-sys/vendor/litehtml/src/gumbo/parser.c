@@ -544,7 +544,7 @@ static bool is_in_static_list(
     const char* needle, const GumboStringPiece* haystack, bool exact_match) {
   for (unsigned int i = 0; haystack[i].length > 0; ++i) {
     if ((exact_match && !strcmp(needle, haystack[i].data)) ||
-        (!exact_match && !strcasecmp(needle, haystack[i].data))) {
+        (!exact_match && !strncasecmp(needle, haystack[i].data, haystack[i].length))) {
       return true;
     }
   }

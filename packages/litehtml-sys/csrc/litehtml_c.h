@@ -300,6 +300,14 @@ typedef struct lh_container_vtable {
     void        (*get_language)(void* user_data,
                                 lh_set_language_fn set_result,
                                 void* ctx);
+
+    /* Better Mail: how far `text` reaches above and below the baseline in a line of normal
+     * height when other fonts stand in for letters the font lacks; 0 when it has them all. */
+    int         (*fallback_extent)(void* user_data,
+                                   const char* text,
+                                   uintptr_t hFont,
+                                   float* above,
+                                   float* below);
 } lh_container_vtable_t;
 
 /* Element handle -- borrowed pointer, valid while the parent document is alive */
@@ -387,6 +395,11 @@ void lh_element_get_inline_boxes(lh_element_t* el, lh_inline_box_callback cb, vo
 /* Find the first descendant matching a CSS selector (e.g. "#id", "[name=foo]").
    Returns NULL if no match or if el/selector is NULL. */
 lh_element_t* lh_element_select_one(lh_element_t* el, const char* selector);
+
+/* Better Mail: visit every descendant carrying the attribute `name`, in document order, with its
+   value. One walk of the tree, where a selector per element walks it once for each. */
+typedef void (*lh_attribute_callback)(lh_element_t* el, const char* value, void* ctx);
+void lh_element_visit_attribute(lh_element_t* el, const char* name, lh_attribute_callback cb, void* ctx);
 
 /* Get the computed text-align value (0=left, 1=right, 2=center, 3=justify). */
 int lh_element_get_text_align(lh_element_t* el);

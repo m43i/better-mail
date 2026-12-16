@@ -13,6 +13,7 @@ namespace litehtml
 
 		std::list<flex_line> get_lines(const containing_block_context &self_size, formatting_context *fmt_ctx, bool is_row_direction,
 									   pixel_t container_main_size, bool single_line);
+		intrinsic_width measure_content() override;
 		pixel_t _render_content(pixel_t x, pixel_t y, bool second_pass, const containing_block_context &self_size, formatting_context* fmt_ctx) override;
 
 	public:
@@ -27,6 +28,7 @@ namespace litehtml
 
 		pixel_t get_first_baseline() override;
 		pixel_t get_last_baseline() override;
+		bool has_baseline() const override { return !m_lines.empty(); }
 	};
 }
 

@@ -7,17 +7,28 @@ litehtml::pixel_t litehtml::render_item_block_context::_render_content(pixel_t /
     element_position el_position;
 
 	pixel_t ret_width = 0;
-    pixel_t child_top = 0;
-    pixel_t last_margin = 0;
-	std::shared_ptr<render_item> last_margin_el;
-    bool is_first = true;
-    // Better Mail: legacy HTML alignment positions in-flow blocks (including nested
-    // tables) as well as text. CSS text-align alone only positions line contents.
-    const auto align = css().get_text_align();
-    const char* attr = src_el()->get_attr("align", "");
-    const bool center = align == text_align_center &&
-        (src_el()->tag() == _center_ || t_strcasecmp(attr, "center") == 0);
-    const bool right = align == text_align_right && t_strcasecmp(attr, "right") == 0;
+	// Better Mail: the bottom of the last box, and the margins that adjoin below it. A margin above
+	// the first box belongs to the box around this one when nothing separates the two, and that box
+	// has already made room for it.
+	pixel_t last_bottom = 0;
+	margin_strut gap;
+	bool is_at_top = collapse_top_margin();
+	const bool swallows_quirky = swallows_default_margins();
+	bool is_above_first = swallows_quirky;
+	m_open_margin = margin_strut();
+
+	// A marker inside a list item that starts with a block stands on a line of its own.
+	if(inside_marker_width() > 0)
+	{
+		last_bottom = css().line_height().css_value.is_predefined() ? css().get_font_metrics().height : css().line_height().computed_value;
+		is_at_top = is_above_first = false;
+	}
+
+    // Better Mail: the align attribute of old HTML positions the blocks inside as well as the text.
+    const bool center = css().get_text_align() == text_align_legacy_center;
+    const bool right = css().get_text_align() == text_align_legacy_right;
+
+    const bool is_rtl = css().is_rtl() && css().get_text_align() != text_align_legacy_left;
 
     for (const auto& el : m_children)
     {
@@ -30,131 +41,107 @@ litehtml::pixel_t litehtml::render_item_block_context::_render_content(pixel_t /
 
         if(el->src_el()->css().get_float() != float_none)
         {
-            pixel_t rw = place_float(el, child_top, self_size, fmt_ctx);
-            if (rw > ret_width)
-            {
-                ret_width = rw;
-            }
+            el->render_to_fit(0, 0, self_size, fmt_ctx);
+            place_float(el, last_bottom + (is_at_top ? 0 : gap.sum()), self_size, fmt_ctx);
+            ret_width = std::max(ret_width, el->right());
         } else if(el->src_el()->css().get_display() != display_none)
         {
             if(el->src_el()->css().get_position() == element_position_absolute || el->src_el()->css().get_position() == element_position_fixed)
             {
-				pixel_t min_rendered_width = el->render(0, child_top, self_size, fmt_ctx);
-				if(min_rendered_width < el->width() && el->src_el()->css().get_width().is_predefined())
-				{
-					el->render(0, child_top, self_size.new_width(min_rendered_width), fmt_ctx);
-				}
+				el->render_to_fit(0, last_bottom + (is_at_top ? 0 : gap.sum()), self_size, fmt_ctx);
             } else
             {
-                child_top = fmt_ctx->get_cleared_top(el, child_top);
-                pixel_t child_x  = 0;
-				pixel_t child_width = self_size.render_width;
-				pixel_t line_right	= self_size.render_width;
-				pixel_t top_margin = m_margins.top;
-
                 el->calc_outlines(self_size.width);
-
-				// Adjust child width for tables and replaced elements with floting blocks width
-				if(el->src_el()->is_replaced() ||
-				   el->src_el()->is_block_formatting_context() ||
-				   el->src_el()->css().get_display() == display_table)
+                margin_strut above = el->margin_above();
+                if(is_above_first) above.quirky = 0;
+                gap.add(above);
+                // The top of the border of this child
+                pixel_t child_top = last_bottom + (is_at_top ? 0 : gap.sum());
+                const pixel_t cleared_top = fmt_ctx->get_cleared_top(el, child_top);
+                const bool is_cleared = cleared_top > child_top;
+                if(is_cleared)
                 {
-                    pixel_t line_left = 0;
-					fmt_ctx->get_line_left_right(child_top, child_width, line_left, line_right);
-					if(line_left != child_x)
-					{
-						child_x = line_left - el->margin_left();
-					}
-					if(line_right != self_size.render_width)
+                    child_top = cleared_top;
+                    is_at_top = false;
+                }
+
+                // Better Mail: what starts a context of its own, a table or a picture stands beside floats,
+                // or below them where they leave too little room. Its margins may reach under them.
+                pixel_t child_x = 0;
+                pixel_t child_width = self_size.render_width;
+                const bool is_table = el->css().get_display() == display_table;
+                const bool sizes_itself = is_table || el->src_el()->is_replaced();
+                if((sizes_itself || el->src_el()->is_block_formatting_context()) && fmt_ctx->has_floats())
+                {
+                    const pixel_t needed = el->least_border_width(self_size);
+                    while(true)
                     {
-                        line_right += el->margin_right();
-                    }
-					if(el->css().get_width().is_predefined())
-					{
-						child_width = line_right - line_left;
-                    }
-                }
-
-				// Collapse top margin
-				if(is_first && collapse_top_margin())
-				{
-					if(el->get_margins().top > 0)
-					{
-						child_top -= el->get_margins().top;
-						if (el->get_margins().top > get_margins().top)
-						{
-							top_margin = el->get_margins().top;
-						}
-					}
-				} else
-				{
-					if(el->get_margins().top > 0)
-					{
-						if (last_margin > el->get_margins().top)
-						{
-							child_top -= el->get_margins().top;
-						} else
-						{
-							child_top -= last_margin;
-						}
-					}
-				}
-
-                pixel_t rw = el->render(child_x, child_top, self_size.new_width(child_width), fmt_ctx);
-				// Render table with "width: auto" into returned width
-				if(el->src_el()->css().get_display() == display_table && rw < child_width && el->src_el()->css().get_width().is_predefined())
-				{
-					el->render(child_x, child_top, self_size.new_width(rw), fmt_ctx);
-				}
-
-				// Check if we need to move block to the next line
-				if(el->src_el()->is_replaced() ||
-				   el->src_el()->is_block_formatting_context() ||
-				   el->src_el()->css().get_display() == display_table)
-				{
-					if(el->right() > line_right)
-					{
-                        pixel_t ln_left  = 0;
-                        pixel_t ln_right = el->width();
-						pixel_t new_top	 = fmt_ctx->find_next_line_top(child_top, el->width(), ln_right);
-						// If block was moved to the next line, recalculate its position
-						if(new_top != child_top)
-						{
-							child_top = new_top;
-							fmt_ctx->get_line_left_right(child_top, el->width(), ln_left, ln_right);
-							el->pos().x = ln_left + el->content_offset_left();
-							el->pos().y = child_top + el->border_top() + el->padding_top();
-							child_top	-= el->get_margins().top;
-							// Rollback top margin collapse
-							if(is_first && collapse_top_margin())
-							{
-								top_margin = m_margins.top;
-							}
-						}
+                        pixel_t line_left = 0;
+                        pixel_t line_right = child_width;
+                        fmt_ctx->get_line_left_right(child_top, self_size.render_width, line_left, line_right);
+                        const bool is_beside = line_left > 0 || line_right < self_size.render_width;
+                        const pixel_t left = line_left > 0 ? std::max(el->margin_left(), line_left) : el->margin_left();
+                        const pixel_t right = line_right < self_size.render_width ?
+                                std::min(self_size.render_width - el->margin_right(), line_right) : self_size.render_width - el->margin_right();
+                        pixel_t below = 0;
+                        if(!is_beside || right - left >= needed || !fmt_ctx->next_float_bottom(child_top, below))
+                        {
+                            child_x = left - el->margin_left();
+                            child_width = right - left + el->margin_left() + el->margin_right();
+                            break;
+                        }
+                        child_top = below;
+                        is_at_top = false;
                     }
                 }
 
-				pixel_t auto_margin = el->calc_auto_margins(child_width);
-				if(auto_margin != 0)
-				{
-					el->pos().x += auto_margin;
-				}
-                // Better Mail: width() includes resolved margins, so auto margins
-                // already consume the available space. Never shift an oversized block.
-                if (center || right)
+                // Auto margins, and the alignment of old HTML, share out the room beside the box.
+                const auto shift = [&]
                 {
+                    pixel_t ret = el->calc_auto_margins(child_width);
                     const pixel_t space = child_width - el->width();
-                    if (space > 0) el->pos().x += center ? space / 2 : space;
+                    if((center || right || is_rtl) && space > 0) ret += center ? space / 2 : space;
+                    return ret;
+                };
+
+                // Boxes are placed by their margin edge, which lies above by their own margin only.
+                child_top -= el->margin_top();
+                pixel_t rw;
+                if(sizes_itself)
+                {
+                    const auto room = self_size.new_width(el->css().get_width().is_predefined() ? child_width : self_size.render_width);
+                    rw = is_table ? el->render_to_fit(child_x, child_top, room, fmt_ctx) : el->render(child_x, child_top, room, fmt_ctx);
+                    el->pos().x += shift();
+                } else
+                {
+                    // The floats inside need to know where the box is.
+                    const auto room = self_size.new_width(el->css().get_width().is_predefined() ? child_width : self_size.render_width);
+                    el->pos().width = el->used_width(room);
+                    rw = el->render(child_x + shift(), child_top, room, fmt_ctx);
+                    el->calc_auto_margins(child_width);
                 }
                 if (rw > ret_width)
                 {
                     ret_width = rw;
 				}
-				m_margins.top = top_margin;
-                child_top += el->height();
-                last_margin = el->get_margins().bottom;
-				last_margin_el = el;
-                is_first = false;
+                if(el->is_collapsed_through())
+                {
+                    if(is_cleared)
+                    {
+                        // Its margins still adjoin each other and what follows.
+                        last_bottom = el->top();
+                        gap = margin_strut();
+                        gap.add(el->margin_top());
+                    }
+                    // Empty default margins at the top go as well.
+                    if(!(is_above_first && el->css().is_bottom_margin_quirky() && el->css().is_top_margin_quirky())) gap.add(el->margin_below());
+                } else
+                {
+                    last_bottom = el->bottom() - el->margin_bottom();
+                    gap = el->margin_below();
+                    is_at_top = false;
+                    is_above_first = false;
+                }
 
                 if (el->src_el()->css().get_position() == element_position_relative)
                 {
@@ -169,40 +156,149 @@ litehtml::pixel_t litehtml::render_item_block_context::_render_content(pixel_t /
         m_pos.height = self_size.height;
     } else
     {
-        m_pos.height = child_top;
+        m_pos.height = last_bottom;
         if(collapse_bottom_margin())
         {
-            m_pos.height -= last_margin;
-            if(m_margins.bottom < last_margin)
-            {
-                m_margins.bottom = last_margin;
-            }
-			if(last_margin_el)
-			{
-				last_margin_el->get_margins().bottom = 0;
-			}
+            m_open_margin = gap;
+        } else if(!is_at_top)
+        {
+            if(swallows_quirky) gap.quirky = 0;
+            m_pos.height = std::max((pixel_t) 0, last_bottom + gap.sum());
         }
     }
 
     return ret_width;
 }
 
+litehtml::pixel_t litehtml::render_item::inside_marker_width() const
+{
+	const auto first_child = [](const render_item& el)
+	{
+		return std::find_if(el.children().begin(), el.children().end(), [](const auto& child)
+			{
+				return child->css().get_display() != display_none && child->css().get_float() == float_none &&
+					!is_one_of(child->css().get_position(), element_position_absolute, element_position_fixed);
+			});
+	};
+	const auto is_text = [](const render_item& el) { return el.src_el()->tag() == empty_id && el.css().get_display() == display_block; };
+	if(css().get_display() == display_list_item)
+	{
+		// The text of an item that holds blocks as well starts behind the marker.
+		const auto first = first_child(*this);
+		return first != m_children.end() && is_text(**first) ? 0 : src_el()->inside_marker_width();
+	}
+	if(!is_text(*this)) return 0;
+	const auto item = parent();
+	if(!item || item->css().get_display() != display_list_item) return 0;
+	const auto first = first_child(*item);
+	return first != item->children().end() && first->get() == this ? item->src_el()->inside_marker_width() : 0;
+}
+
+bool litehtml::render_item::swallows_default_margins() const
+{
+	return (css().get_display() == display_table_cell || src_el()->is_body()) && src_el()->get_document()->mode() == quirks_mode;
+}
+
+litehtml::margin_strut litehtml::render_item::margin_above() const
+{
+	const auto own = [](const render_item& el)
+	{
+		margin_strut ret;
+		const auto& margin = el.css().get_margins().top;
+		ret.add(margin.is_predefined() ? 0 : el.margin_top(), el.css().is_top_margin_quirky());
+		return ret;
+	};
+	margin_strut ret = own(*this);
+	if(!collapse_top_margin()) return ret;
+	bool has_float = false;
+	for(const auto& child : m_children)
+	{
+		const auto& css = child->css();
+		has_float = has_float || css.get_float() != float_none;
+		if(css.get_display() == display_none || css.get_float() != float_none ||
+			is_one_of(css.get_position(), element_position_absolute, element_position_fixed)) continue;
+		if(!child->src_el()->is_block_box()) break;
+		// What moves below a float takes its margin with it.
+		if(has_float && css.get_clear() != clear_none) break;
+		child->calc_outlines(m_pos.width);
+		margin_strut above = child->margin_above();
+		if(child->is_collapsed_through()) above.add(child->margin_bottom(), css.is_bottom_margin_quirky());
+		if(swallows_default_margins()) above.quirky = 0;
+		ret.add(above);
+		if(!child->is_collapsed_through()) break;
+	}
+	return ret;
+}
+
+litehtml::margin_strut litehtml::render_item::margin_below() const
+{
+	margin_strut ret = m_open_margin;
+	// At the bottom of a cell, only paragraphs and empty blocks lose their default margin.
+	ret.add(m_margins.bottom, css().is_bottom_margin_quirky() && (src_el()->tag() == _p_ || (css().is_top_margin_quirky() && is_collapsed_through())));
+	return ret;
+}
+
+// An inline element that shows nothing, not even a side.
+static bool is_empty_inline(litehtml::render_item& el)
+{
+	return el.css().get_display() == litehtml::display_inline && el.content_offset_width() == 0 &&
+		std::all_of(el.children().begin(), el.children().end(), [](const auto& child)
+			{
+				return child->src_el()->is_white_space() || is_empty_inline(*child);
+			});
+}
+
+bool litehtml::render_item::is_collapsed_through() const
+{
+	if(!collapse_top_margin() || !collapse_bottom_margin() || src_el()->is_replaced() ||
+		!is_one_of(css().get_display(), display_block, display_list_item)) return false;
+	// A marker stands on a line.
+	if(css().get_display() == display_list_item &&
+		(css().get_list_style_type() != list_style_type_none || !css().get_list_style_image().empty())) return false;
+	const auto is_set = [](const css_length& len) { return !len.is_predefined() && len.val() > 0; };
+	if(is_set(css().get_height()) || is_set(css().get_min_height())) return false;
+	for(const auto& child : m_children)
+	{
+		const auto& css = child->css();
+		if(css.get_display() == display_none || css.get_float() != float_none || child->src_el()->is_white_space() ||
+			is_one_of(css.get_position(), element_position_absolute, element_position_fixed)) continue;
+		if(css.get_display() == display_inline)
+		{
+			if(is_empty_inline(*child)) continue;
+			return false;
+		}
+		if(!child->src_el()->is_block_box() || !child->is_collapsed_through()) return false;
+	}
+	return true;
+}
+
+namespace
+{
+	// Floats, positioned parts and what holds no line have no baseline to give.
+	bool gives_baseline(const std::shared_ptr<litehtml::render_item>& el)
+	{
+		const auto& css = el->css();
+		return css.get_display() != litehtml::display_none && css.get_float() == litehtml::float_none &&
+			!is_one_of(css.get_position(), litehtml::element_position_absolute, litehtml::element_position_fixed) &&
+			el->has_baseline();
+	}
+}
+
+bool litehtml::render_item_block_context::has_baseline() const
+{
+	return std::any_of(m_children.begin(), m_children.end(), gives_baseline);
+}
+
 litehtml::pixel_t litehtml::render_item_block_context::get_first_baseline()
 {
-	if(m_children.empty())
-	{
-		return height() - margin_bottom();
-	}
-	const auto &item = m_children.front();
-	return content_offset_top() + item->top() + item->get_first_baseline();
+	const auto item = std::find_if(m_children.begin(), m_children.end(), gives_baseline);
+	if(item == m_children.end()) return height() - margin_bottom();
+	return content_offset_top() + (*item)->top() + (*item)->get_first_baseline();
 }
 
 litehtml::pixel_t litehtml::render_item_block_context::get_last_baseline()
 {
-	if(m_children.empty())
-	{
-		return height() - margin_bottom();
-	}
-	const auto &item = m_children.back();
-	return content_offset_top() + item->top() + item->get_last_baseline();
+	const auto item = std::find_if(m_children.rbegin(), m_children.rend(), gives_baseline);
+	if(item == m_children.rend()) return height();
+	return content_offset_top() + (*item)->top() + (*item)->get_last_baseline();
 }

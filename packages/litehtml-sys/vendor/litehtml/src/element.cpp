@@ -15,6 +15,8 @@ namespace litehtml
 
 element::element(const document::ptr& doc) : m_doc(doc)
 {
+	static const auto initial = std::make_shared<css_properties>();
+	m_css = initial;
 }
 
 position element::get_placement() const
@@ -45,6 +47,14 @@ position element::get_placement() const
 		}
 	}
 	return pos;
+}
+
+void element::insert_after(const ptr& child, const ptr& next)
+{
+	auto at = std::find(m_children.begin(), m_children.end(), child);
+	if(at != m_children.end()) ++at;
+	m_children.insert(at, next);
+	next->parent(shared_from_this());
 }
 
 bool element::is_inline() const
@@ -97,7 +107,7 @@ string element::dump_get_name()
 
 std::vector<std::tuple<string, string>> element::dump_get_attrs()
 {
-	return m_css.dump_get_attrs();
+	return css_w().dump_get_attrs();
 }
 
 void element::dump(dumper& cout)
@@ -176,11 +186,20 @@ std::shared_ptr<render_item> element::create_render_item(const std::shared_ptr<r
 		}
 
 		ret->parent(parent_ri);
+		// Better Mail: a run of collapsible spaces, such as the indentation of the source,
+		// shows as its first one, so the others need no box.
+		bool after_space = false;
 		for(const auto& el : m_children)
 		{
+			bool space = el->is_space() && el->is_white_space() && !el->is_break();
+			if(space && after_space)
+			{
+				continue;
+			}
 			auto ri = el->create_render_item(ret);
 			if(ri)
 			{
+				after_space = space;
 				ret->add_child(ri);
 			}
 		}
@@ -274,7 +293,7 @@ element::ptr element::_add_before_after(int type, const style& /*style*/)
 
 bool element::is_block_formatting_context() const
 {
-	if(m_css.get_display() == display_block)
+	if(css().get_display() == display_block)
 	{
 		auto par = parent();
 		if(par && (par->css().get_display() == display_inline_flex || par->css().get_display() == display_flex))
@@ -282,16 +301,16 @@ bool element::is_block_formatting_context() const
 			return true;
 		}
 	}
-	if(	m_css.get_display() == display_inline_block ||
-		   m_css.get_display() == display_table_cell ||
-		   m_css.get_display() == display_inline_flex ||
-		   m_css.get_display() == display_flex ||
-		   m_css.get_display() == display_table_caption ||
+	if(	css().get_display() == display_inline_block ||
+		   css().get_display() == display_table_cell ||
+		   css().get_display() == display_inline_flex ||
+		   css().get_display() == display_flex ||
+		   css().get_display() == display_table_caption ||
 		   is_root() ||
-		   m_css.get_float() != float_none ||
-		   m_css.get_position() == element_position_absolute ||
-		   m_css.get_position() == element_position_fixed ||
-		   m_css.get_overflow() > overflow_visible)
+		   css().get_float() != float_none ||
+		   css().get_position() == element_position_absolute ||
+		   css().get_position() == element_position_fixed ||
+		   css().get_overflow() > overflow_visible)
 	{
 		return true;
 	}

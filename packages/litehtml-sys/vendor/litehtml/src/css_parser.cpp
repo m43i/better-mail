@@ -53,9 +53,7 @@ void remove_whitespace_large(css_token_vector& tokens, keep_whitespace_fn keep_w
 		bool keep = true;
 		if (tok.type == ' ')
 		{
-			const auto &left = i > 0 ? tokens[i - 1] : css_token();
-			const auto &right = at(tokens, i + 1);
-			keep = keep_whitespace && keep_whitespace(left, right);
+			keep = keep_whitespace && keep_whitespace(i > 0 ? tokens[i - 1] : css_token(), at(tokens, i + 1));
 		}
 		else if (tok.is_component_value())
 		{
@@ -75,7 +73,7 @@ void remove_whitespace_large(css_token_vector& tokens, keep_whitespace_fn keep_w
 		css_token_vector tmp;
 		tmp.reserve(keep_idx.size());
 		for (auto idx : keep_idx)
-			tmp.push_back(tokens[idx]);
+			tmp.push_back(std::move(tokens[idx]));
 		tokens.swap(tmp);
 	}
 }
@@ -87,9 +85,7 @@ void remove_whitespace_small(css_token_vector& tokens, keep_whitespace_fn keep_w
 		auto& tok = tokens[i];
 		if (tok.type == ' ')
 		{
-			const auto& left = i > 0 ? tokens[i - 1] : css_token();
-			const auto& right = at(tokens, i + 1);
-			bool keep = keep_whitespace && keep_whitespace(left, right);
+			bool keep = keep_whitespace && keep_whitespace(i > 0 ? tokens[i - 1] : css_token(), at(tokens, i + 1));
 			if (!keep)
 				remove(tokens, i), i--;
 		}
@@ -113,15 +109,15 @@ void remove_whitespace(css_token_vector& tokens, keep_whitespace_fn keep_whitesp
 
 void componentize(css_token_vector& tokens)
 {
-	css_parser parser(tokens);
+	css_parser parser(std::move(tokens));
 	css_token_vector result;
 	while (true)
 	{
 		css_token tok = parser.consume_component_value();
 		if (tok.type == EOF) break;
-		result.push_back(tok);
+		result.push_back(std::move(tok));
 	}
-	tokens = result;
+	tokens = std::move(result);
 }
 
 // https://www.w3.org/TR/css-syntax-3/#normalize-into-a-token-stream
@@ -137,7 +133,7 @@ css_token_vector normalize(string input, int options, keep_whitespace_fn keep_wh
 {
 	filter_code_points(input);
 	auto tokens = tokenize(input);
-	return normalize(tokens, options, keep_whitespace);
+	return normalize(std::move(tokens), options, keep_whitespace);
 }
 
 // https://www.w3.org/TR/css-syntax-3/#parse-stylesheet
@@ -163,20 +159,30 @@ raw_rule::vector css_parser::parse_stylesheet(const css_token_vector& input, boo
 }
 
 // https://www.w3.org/TR/css-syntax-3/#consume-the-next-input-token
-css_token css_parser::next_token()
+static const css_token eof_token = css_token_type(EOF);
+
+const css_token& css_parser::next_token()
 {
 	if (m_index == (int)m_tokens.size())
-		return css_token_type(EOF);
+		return eof_token;
 	else
 		return m_tokens[m_index++];
 }
 
-css_token css_parser::peek_token()
+const css_token& css_parser::peek_token() const
+{
+	if (m_index == (int)m_tokens.size())
+		return eof_token;
+	else
+		return m_tokens[m_index];
+}
+
+css_token css_parser::take_token()
 {
 	if (m_index == (int)m_tokens.size())
 		return css_token_type(EOF);
 	else
-		return m_tokens[m_index];
+		return std::move(m_tokens[m_index++]);
 }
 
 // https://www.w3.org/TR/css-syntax-3/#consume-list-of-rules
@@ -188,7 +194,7 @@ raw_rule::vector css_parser::consume_list_of_rules(bool top_level)
 	while (true)
 	{
 		// Repeatedly consume the next input token:
-		css_token token = next_token();
+		const css_token& token = next_token();
 
 		switch (token.type)
 		{
@@ -236,7 +242,7 @@ raw_rule::ptr css_parser::consume_qualified_rule()
 	while (true)
 	{
 		// Repeatedly consume the next input token:
-		css_token token = next_token();
+		const css_token& token = next_token();
 
 		switch (token.type)
 		{
@@ -256,7 +262,7 @@ raw_rule::ptr css_parser::consume_qualified_rule()
 			// Reconsume the current input token. Consume a component value. Append the returned value to the qualified rule’s prelude.
 			m_index--;
 			css_token value = consume_component_value();
-			rule->prelude.push_back(value);
+			rule->prelude.push_back(std::move(value));
 		}
 	}
 }
@@ -266,13 +272,13 @@ raw_rule::ptr css_parser::consume_at_rule()
 {
 	// Consume the next input token. Create a new at-rule with its name set to the value of the current input token,
 	// its prelude initially set to an empty list, and its value initially set to nothing.
-	css_token token = next_token();
+	css_token token = take_token();
 	raw_rule::ptr rule = make_shared<raw_rule>(raw_rule::at, token.str);
 
 	while (true)
 	{
 		// Repeatedly consume the next input token:
-		token = next_token();
+		const css_token& token = next_token();
 
 		switch (token.type)
 		{
@@ -294,7 +300,7 @@ raw_rule::ptr css_parser::consume_at_rule()
 			// Reconsume the current input token. Consume a component value. Append the returned value to the at-rule’s prelude.
 			m_index--;
 			css_token value = consume_component_value();
-			rule->prelude.push_back(value);
+			rule->prelude.push_back(std::move(value));
 		}
 	}
 }
@@ -313,7 +319,7 @@ css_token css_parser::consume_simple_block(char opening_bracket)
 	while (true)
 	{
 		// Repeatedly consume the next input token and process it as follows:
-		css_token token = next_token();
+		const css_token& token = next_token();
 
 		if (token.type == closing_bracket)
 		{
@@ -329,7 +335,7 @@ css_token css_parser::consume_simple_block(char opening_bracket)
 			// Reconsume the current input token. Consume a component value and append it to the value of the block.
 			m_index--;
 			css_token val = consume_component_value();
-			block.value.push_back(val);
+			block.value.push_back(std::move(val));
 		}
 	}
 }
@@ -338,7 +344,7 @@ css_token css_parser::consume_simple_block(char opening_bracket)
 css_token css_parser::consume_component_value()
 {
 	// Consume the next input token.
-	css_token token = next_token();
+	css_token token = take_token();
 
 	switch (token.type)
 	{
@@ -348,7 +354,7 @@ css_token css_parser::consume_component_value()
 
 		// Otherwise, if the current input token is a <function-token>, consume a function and return it.
 	case FUNCTION:
-		return consume_function(token.name);
+		return consume_function(std::move(token.name));
 
 		// Otherwise, return the current input token.
 	default:
@@ -357,7 +363,7 @@ css_token css_parser::consume_component_value()
 }
 
 // https://www.w3.org/TR/css-syntax-3/#consume-function
-css_token css_parser::consume_function(const string& name)
+css_token css_parser::consume_function(string name)
 {
 	// Create a function with its name equal to the value of the current input token and with its value initially set to an empty list.
 	css_token function(CV_FUNCTION, name);
@@ -365,7 +371,7 @@ css_token css_parser::consume_function(const string& name)
 	while (true)
 	{
 		// Repeatedly consume the next input token and process it as follows:
-		css_token token = next_token();
+		const css_token& token = next_token();
 
 		switch (token.type)
 		{
@@ -380,7 +386,7 @@ css_token css_parser::consume_function(const string& name)
 			// Reconsume the current input token. Consume a component value and append the returned value to the function’s value.
 			m_index--;
 			css_token val = consume_component_value();
-			function.value.push_back(val);
+			function.value.push_back(std::move(val));
 		}
 	}
 }
@@ -401,7 +407,7 @@ raw_declaration css_parser::consume_declaration()
 {
 	// Consume the next input token. Create a new declaration with its name set to the value of
 	// the current input token and its value initially set to an empty list.
-	css_token token = next_token();
+	css_token token = take_token();
 	raw_declaration decl = {token.name};
 	auto& value = decl.value;
 
@@ -450,7 +456,7 @@ void css_parser::consume_style_block_contents(/*out*/ raw_declaration::vector& d
 	while (true)
 	{
 		// Repeatedly consume the next input token:
-		css_token token = next_token();
+		const css_token& token = next_token();
 
 		switch (token.type)
 		{
@@ -472,17 +478,19 @@ void css_parser::consume_style_block_contents(/*out*/ raw_declaration::vector& d
 		}
 		case IDENT: {
 			// Initialize a temporary list initially filled with the current input token.
-			css_token_vector temp = { token };
+			css_token_vector temp;
+			m_index--;
+			temp.push_back(take_token());
 			// As long as the next input token is anything other than a <semicolon-token> or <EOF-token>,
 			// consume a component value and append it to the temporary list.
 			while (!is_one_of(peek_token().type, ';', EOF))
 				temp.push_back(consume_component_value());
 
-			css_parser parser(temp);
+			css_parser parser(std::move(temp));
 			// Consume a declaration from the temporary list.
 			auto decl = parser.consume_declaration();
 			// If anything was returned, append it to decls.
-			if (decl) decls.push_back(decl);
+			if (decl) decls.push_back(std::move(decl));
 			break;
 		}
 		case '&': {

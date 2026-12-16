@@ -16,6 +16,74 @@ pub(super) struct Source {
     pub remote: Vec<String>,
 }
 
+/// How deep elements may nest. Newsletters nest layout tables, four elements each, about twenty
+/// deep; what lies deeper than this is left out, as layout recurses.
+const MAX_DEPTH: usize = 256;
+
+/// Attributes that take part in how a letter looks.
+const KEPT_ATTRIBUTES: &[&str] = &[
+    "class",
+    "id",
+    "style",
+    "align",
+    "valign",
+    "bgcolor",
+    "background",
+    "width",
+    "height",
+    "colspan",
+    "rowspan",
+    "span",
+    "nowrap",
+    "cellpadding",
+    "cellspacing",
+    "border",
+    "bordercolor",
+    "text",
+    "hspace",
+    "vspace",
+    "noshade",
+    "clear",
+    "color",
+    "face",
+    "size",
+    "dir",
+    "lang",
+    "media",
+    "type",
+    "start",
+    "value",
+    "alt",
+    "role",
+    "title",
+    "scope",
+    "aria-label",
+];
+
+/// The doctype decides between standards and quirks mode, which lay letters out differently.
+fn doctype(doc: &Html) -> String {
+    let found = doc
+        .tree
+        .root()
+        .children()
+        .find_map(|node| match node.value() {
+            Node::Doctype(doctype) => Some(doctype),
+            _ => None,
+        });
+    let Some(doctype) = found else {
+        return String::new();
+    };
+    // Identifiers cannot hold the quotes around them once the marks in them are gone.
+    let quoted = |id: &str| format!("\"{}\"", id.replace(['"', '>'], ""));
+    let ids = match (doctype.public_id(), doctype.system_id()) {
+        ("", "") => String::new(),
+        ("", system) => format!(" SYSTEM {}", quoted(system)),
+        (public, "") => format!(" PUBLIC {}", quoted(public)),
+        (public, system) => format!(" PUBLIC {} {}", quoted(public), quoted(system)),
+    };
+    format!("<!DOCTYPE {}{ids}>", doctype.name().replace('>', ""))
+}
+
 fn escaped(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -50,6 +118,7 @@ impl Source {
             remote: Vec::new(),
             regions: Vec::new(),
         };
+        source.html.push_str(&doctype(&doc));
         source.write(doc.root_element(), images, &mut 12_000_000, 0);
         Parsed::Designed(source)
     }
@@ -66,7 +135,7 @@ impl Source {
             "button" => "span",
             tag => tag,
         };
-        if depth > 64
+        if depth > MAX_DEPTH
             || el.attr("hidden").is_some()
             || matches!(
                 tag,
@@ -172,36 +241,7 @@ impl Source {
         self.html.push('<');
         self.html.push_str(tag);
         for (attr, value) in el.attrs() {
-            if matches!(
-                attr,
-                "class"
-                    | "id"
-                    | "style"
-                    | "align"
-                    | "valign"
-                    | "bgcolor"
-                    | "background"
-                    | "width"
-                    | "height"
-                    | "colspan"
-                    | "rowspan"
-                    | "cellpadding"
-                    | "cellspacing"
-                    | "border"
-                    | "color"
-                    | "face"
-                    | "size"
-                    | "dir"
-                    | "lang"
-                    | "media"
-                    | "type"
-                    | "start"
-                    | "alt"
-                    | "role"
-                    | "title"
-                    | "scope"
-                    | "aria-label"
-            ) {
+            if KEPT_ATTRIBUTES.contains(&attr) {
                 self.html
                     .push_str(&format!(" {attr}=\"{}\"", escaped(value)));
             }
@@ -241,5 +281,54 @@ impl Source {
             }
         }
         self.html.push_str(&format!("</{tag}>"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rewritten(html: &str) -> String {
+        match Source::parse(html, &mut ReaderImages::default()) {
+            Parsed::Designed(source) => source.html,
+            _ => panic!("not a designed letter: {html}"),
+        }
+    }
+
+    #[test]
+    fn the_doctype_should_reach_the_renderer() {
+        const LEGACY: &str = r#"<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">"#;
+        for doctype in ["", "<!DOCTYPE html>", LEGACY] {
+            let html = rewritten(&format!(
+                r#"{doctype}<table width="300"><tr><td>Text</td></tr></table>"#
+            ));
+            assert!(html.starts_with(&format!("{doctype}<html")), "{html}");
+        }
+    }
+
+    #[test]
+    fn attributes_that_place_things_should_reach_the_renderer() {
+        for attribute in [
+            r#"bordercolor="red""#,
+            r#"nowrap="""#,
+            r#"span="2""#,
+            r#"hspace="4""#,
+            r#"clear="all""#,
+        ] {
+            let html = rewritten(&format!(
+                "<table width=300><tr><td {attribute}>Text</td></tr></table>"
+            ));
+            assert!(html.contains(attribute), "{attribute} in {html}");
+        }
+    }
+
+    #[test]
+    fn text_in_deeply_nested_tables_should_stay() {
+        let html = format!(
+            "{}Deep text{}",
+            "<table width=300><tr><td>".repeat(40),
+            "</td></tr></table>".repeat(40)
+        );
+        assert!(rewritten(&html).contains("Deep text"));
     }
 }

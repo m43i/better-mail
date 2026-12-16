@@ -1,6 +1,7 @@
 #ifndef LH_STYLE_H
 #define LH_STYLE_H
 
+#include <algorithm>
 #include "background.h"
 #include "css_length.h"
 #include "css_position.h"
@@ -12,10 +13,15 @@ namespace litehtml
 {
 	struct invalid {}; // indicates "not found" condition in style::get_property
 	struct inherit {}; // "inherit" was specified as the value of this property
+	// Better Mail
+	struct initial {}; // "initial": the default value, even where the property is inherited
+	struct unset {};   // "unset": as if nothing had set the property
 
 	struct property_value : variant<
 		invalid,
 		inherit,
+		initial,
+		unset,
 		int,
 		int_vector,
 		css_length,
@@ -38,7 +44,47 @@ namespace litehtml
 	};
 
 	class html_tag;
-	typedef std::map<string_id, property_value>	props_map;
+
+	// Better Mail: properties sorted by name in one block of memory. An element has a few and
+	// looks up every property there is, so this beats a tree; iteration has the same order.
+	class props_map
+	{
+		typedef std::vector<std::pair<string_id, property_value>> items;
+		items m_items;
+
+		template<class Items> static auto position(Items& list, string_id name)
+		{
+			return std::lower_bound(list.begin(), list.end(), name,
+				[](const items::value_type& item, string_id key) { return item.first < key; });
+		}
+	public:
+		items::iterator			begin()			{ return m_items.begin(); }
+		items::iterator			end()			{ return m_items.end(); }
+		items::const_iterator	begin() const	{ return m_items.begin(); }
+		items::const_iterator	end() const		{ return m_items.end(); }
+		items::iterator find(string_id name)
+		{
+			auto it = position(m_items, name);
+			return it != m_items.end() && it->first == name ? it : m_items.end();
+		}
+		items::const_iterator find(string_id name) const
+		{
+			auto it = position(m_items, name);
+			return it != m_items.end() && it->first == name ? it : m_items.end();
+		}
+		property_value& operator[](string_id name)
+		{
+			auto it = position(m_items, name);
+			if(it == m_items.end() || it->first != name)
+			{
+				it = m_items.emplace(it, name, property_value());
+			}
+			return it->second;
+		}
+		void erase(items::iterator it)	{ m_items.erase(it); }
+		void clear()					{ m_items.clear(); }
+		bool empty() const				{ return m_items.empty(); }
+	};
 
 	// represents a style block, eg. "color: black; display: inline"
 	class style
@@ -49,7 +95,11 @@ namespace litehtml
 	private:
 		props_map							m_properties;
 		static std::map<string_id, string>	m_valid_values;
+		bool								m_is_quirky = false;
 	public:
+		/** Better Mail: reads lengths without a unit and colors without a hash, as quirks mode does */
+		void set_quirky(bool is_quirky) { m_is_quirky = is_quirky; }
+
 		void add(const css_token_vector& tokens, const string& baseurl = "", document_container* container = nullptr);
 		void add(const string& txt,              const string& baseurl = "", document_container* container = nullptr);
 
@@ -67,7 +117,8 @@ namespace litehtml
 		void subst_vars(const html_tag* el);
 
 	private:
-		void inherit_property(string_id name, bool important);
+		// Better Mail: gives a property, or all that a shorthand stands for, one value
+		void set_all(string_id name, const property_value& value);
 
 		void parse_background(const css_token_vector& tokens, const string& baseurl, bool important, document_container* container);
 		bool parse_bg_layer(const css_token_vector& tokens, document_container* container, background& bg, bool final_layer);

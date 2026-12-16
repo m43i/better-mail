@@ -32,7 +32,7 @@ void litehtml::el_font::parse_attributes()
 			m_style.add_property(_font_size_, "x-small");
 		} else if(sz >= 6)
 		{
-			m_style.add_property(_font_size_, "xx-large");
+			m_style.add_property(_font_size_, sz == 6 ? "xx-large" : "xxx-large");
 		} else
 		{
 			switch(sz)

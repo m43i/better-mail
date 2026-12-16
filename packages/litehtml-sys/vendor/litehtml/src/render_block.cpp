@@ -6,50 +6,22 @@
 #include "html_tag.h"
 #include "types.h"
 
-litehtml::pixel_t litehtml::render_item_block::place_float(const std::shared_ptr<render_item> &el, pixel_t top, const containing_block_context &self_size, formatting_context* fmt_ctx)
+void litehtml::render_item_block::place_float(const std::shared_ptr<render_item> &el, pixel_t top, const containing_block_context &self_size, formatting_context* fmt_ctx)
 {
-    pixel_t line_top	= fmt_ctx->get_cleared_top(el, top);
-    pixel_t line_left	= 0;
-    pixel_t line_right	= self_size.render_width;
-	fmt_ctx->get_line_left_right(line_top, self_size.render_width, line_left, line_right);
-
-    pixel_t ret_width = 0;
-
-	pixel_t min_rendered_width = el->render(line_left, line_top, self_size.new_width(line_right), fmt_ctx);
-	if(min_rendered_width < el->width() && el->src_el()->css().get_width().is_predefined())
+	// Better Mail: a float is never above an earlier one, and goes down to where it fits.
+	top = std::max(fmt_ctx->get_cleared_top(el, top), fmt_ctx->last_float_top());
+	pixel_t left = 0;
+	pixel_t right = self_size.render_width;
+	fmt_ctx->get_line_left_right(top, self_size.render_width, left, right);
+	if(el->width() > right - left + 0.02f && right - left < self_size.render_width)
 	{
-		el->render(line_left, line_top, self_size.new_width(min_rendered_width), fmt_ctx);
+		top = fmt_ctx->find_next_line_top(top, el->width(), self_size.render_width);
+		fmt_ctx->get_line_left_right(top, self_size.render_width, left, right);
 	}
-
-    if (el->src_el()->css().get_float() == float_left)
-    {
-        if(el->right() > line_right)
-        {
-			line_top = fmt_ctx->find_next_line_top(el->top(), el->width(), self_size.render_width);
-            el->pos().x = fmt_ctx->get_line_left(line_top) + el->content_offset_left();
-            el->pos().y = line_top + el->content_offset_top();
-        }
-		fmt_ctx->add_float(el, min_rendered_width, self_size.context_idx);
-		fix_line_width(float_left, self_size, fmt_ctx);
-
-		ret_width = fmt_ctx->find_min_left(line_top, self_size.context_idx);
-    } else if (el->src_el()->css().get_float() == float_right)
-    {
-        if(line_left + el->width() > line_right)
-        {
-            pixel_t new_top = fmt_ctx->find_next_line_top(el->top(), el->width(), self_size.render_width);
-            el->pos().x = fmt_ctx->get_line_right(new_top, self_size.render_width) - el->width() + el->content_offset_left();
-            el->pos().y = new_top + el->content_offset_top();
-        } else
-        {
-            el->pos().x = line_right - el->width() + el->content_offset_left();
-        }
-		fmt_ctx->add_float(el, min_rendered_width, self_size.context_idx);
-		fix_line_width(float_right, self_size, fmt_ctx);
-		line_right = fmt_ctx->find_min_right(line_top, self_size.render_width, self_size.context_idx);
-		ret_width = self_size.render_width - line_right;
-    }
-    return ret_width;
+	const bool is_left = el->src_el()->css().get_float() == float_left;
+	el->pos().x = (is_left ? left : right - el->width()) + el->content_offset_left();
+	el->pos().y = top + el->content_offset_top();
+	fmt_ctx->add_float(el);
 }
 
 std::shared_ptr<litehtml::render_item> litehtml::render_item_block::init()
@@ -191,81 +163,33 @@ litehtml::pixel_t litehtml::render_item_block::_render(pixel_t x, pixel_t y, con
 {
 	containing_block_context self_size = calculate_containing_block_context(containing_block_size);
 
-    //*****************************************
-    // Render content
-    //*****************************************
-	pixel_t ret_width = _render_content(x, y, second_pass, self_size, fmt_ctx);
-    //*****************************************
-
-	if (src_el()->css().get_display() == display_list_item)
+	// Better Mail: limits on the width count before the content is laid out, not in a second pass.
+	// With one at each level of nesting, every pass doubled the work.
+	if(!(containing_block_size.size_mode & containing_block_context::size_mode_exact_width))
 	{
-		if(m_pos.height == 0)
-		{
-			m_pos.height = css().line_height().computed_value;
-		}
+		self_size.render_width = self_size.limited_width();
+	}
+	// Children see the content box.
+	containing_block_context content_size = self_size;
+	content_size.width.value = self_size.render_width;
+	if(content_size.height.type != containing_block_context::cbc_value_type_auto) content_size.height.value -= box_sizing_height();
+
+	pixel_t ret_width = _render_content(x, y, second_pass, content_size, fmt_ctx);
+
+	if (css().get_display() == display_list_item && (css().get_list_style_type() != list_style_type_none || !css().get_list_style_image().empty()))
+	{
+		// The marker stands on a line of its own if there is no other.
+		m_pos.height = std::max(m_pos.height, css().line_height().computed_value);
 	}
 
-	bool requires_rerender = false;		// when true, the second pass for content rendering is required
+	m_content_height = m_pos.height;
+	if(src_el()->is_block_formatting_context()) m_content_height = std::max(m_content_height, fmt_ctx->get_floats_height());
 
-	// Set block width
-	if(!(containing_block_size.size_mode & containing_block_context::size_mode_content))
-	{
-		if(self_size.width.type == containing_block_context::cbc_value_type_absolute)
-		{
-			ret_width = m_pos.width = self_size.render_width;
-		} else
-		{
-			m_pos.width = self_size.render_width;
-		}
-	} else
-	{
-		m_pos.width = ret_width;
-		if(self_size.width.type == containing_block_context::cbc_value_type_absolute && ret_width > self_size.width)
-		{
-			ret_width = self_size.width;
-		}
-	}
-
-	// Fix width with max-width attribute
-	if(self_size.max_width.type != containing_block_context::cbc_value_type_none)
-	{
-		if(m_pos.width > self_size.max_width)
-		{
-			m_pos.width = self_size.max_width;
-			requires_rerender = true;
-		}
-	}
-
-	// Fix width with min-width attribute
-	if(self_size.min_width.type != containing_block_context::cbc_value_type_none)
-	{
-		if(m_pos.width < self_size.min_width)
-		{
-			m_pos.width = self_size.min_width;
-			requires_rerender = true;
-		}
-	} else if(m_pos.width < 0)
-	{
-		m_pos.width = 0;
-	}
-
-	// re-render content with new width if required
-	if (requires_rerender && !second_pass && !is_root())
-	{
-		if(src_el()->is_block_formatting_context())
-		{
-			fmt_ctx->clear_floats(-1);
-		} else
-		{
-			fmt_ctx->clear_floats(self_size.context_idx);
-		}
-
-		_render_content(x, y, true, self_size.new_width(m_pos.width), fmt_ctx);
-	}
+	m_pos.width = self_size.render_width;
+	if(self_size.width.type == containing_block_context::cbc_value_type_absolute) ret_width = m_pos.width;
 
 	// Set block height
-	if (self_size.height.type != containing_block_context::cbc_value_type_auto &&
-	    !(containing_block_size.size_mode & containing_block_context::size_mode_content))
+	if (self_size.height.type != containing_block_context::cbc_value_type_auto)
 	{
 		// TODO: Something wrong here
 		// Percentage height from undefined containing block height is usually <= 0
@@ -289,17 +213,6 @@ litehtml::pixel_t litehtml::render_item_block::_render(pixel_t x, pixel_t y, con
 			m_pos.height = floats_height;
 		}
 	}
-	if(containing_block_size.size_mode & containing_block_context::size_mode_content)
-	{
-		if(self_size.height.type == containing_block_context::cbc_value_type_absolute)
-		{
-			if(m_pos.height > self_size.height)
-			{
-				m_pos.height = self_size.height;
-			}
-		}
-	}
-
 	// Fix height with min-height attribute
 	if(self_size.min_height.type != containing_block_context::cbc_value_type_none)
 	{
@@ -342,4 +255,23 @@ litehtml::pixel_t litehtml::render_item_block::_render(pixel_t x, pixel_t y, con
     }
 
     return ret_width + content_offset_width();
+}
+
+void litehtml::render_item_block::shift_content(pixel_t shift)
+{
+	for(const auto& child : m_children) child->y_shift(shift);
+}
+
+litehtml::pixel_t litehtml::render_item_block::cell_baseline()
+{
+	return has_baseline() ? get_first_baseline() : content_offset_top() + m_content_height;
+}
+
+void litehtml::render_item_block::align_cell(pixel_t row_baseline)
+{
+	pixel_t shift = 0;
+	if(is_baseline_cell()) shift = row_baseline - cell_baseline();
+	else if(css().get_vertical_align() == va_middle) shift = (m_pos.height - m_content_height) / 2;
+	else if(css().get_vertical_align() == va_bottom) shift = m_pos.height - m_content_height;
+	if(shift > 0) shift_content(shift);
 }

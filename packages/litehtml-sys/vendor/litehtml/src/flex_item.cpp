@@ -137,13 +137,12 @@ void litehtml::flex_item_row_direction::direction_specific_init(const litehtml::
 	{
 		auto_margin_cross_end = true;
 	}
-	def_value<pixel_t> content_size(0);
 	if (el->css().get_min_width().is_predefined())
 	{
-		min_size = el->render(0, 0,
-							  self_size.new_width(el->content_offset_width(),
-												  containing_block_context::size_mode_content), fmt_ctx);
-		content_size = min_size;
+		// Better Mail: an item shrinks to its narrowest content or its own width, whichever is less, and
+		// to nothing when it clips its content (CSS Flexbox 1, 4.5).
+		min_size = el->content_offset_width();
+		if(el->css().get_overflow() == overflow_visible) min_size = std::min(el->outer_width().min, min_size + el->content_width().min);
 	} else
 	{
 		min_size = el->css().get_min_width().calc_percent(self_size.render_width) +
@@ -183,24 +182,11 @@ void litehtml::flex_item_row_direction::direction_specific_init(const litehtml::
 				break;
 			case flex_basis_fit_content:
 			case flex_basis_content:
-				base_size = el->render(0, 0, self_size.new_width(self_size.render_width + el->content_offset_width(),
-																 containing_block_context::size_mode_content |
-																 containing_block_context::size_mode_exact_width),
-									   fmt_ctx);
+			case flex_basis_max_content:
+				base_size = el->outer_width().max;
 				break;
 			case flex_basis_min_content:
-				if(content_size.is_default())
-				{
-					content_size = el->render(0, 0,
-											  self_size.new_width(el->content_offset_width(),
-																  containing_block_context::size_mode_content),
-											  fmt_ctx);
-				}
-				base_size = content_size;
-				break;
-			case flex_basis_max_content:
-				el->render(0, 0, self_size, fmt_ctx);
-				base_size = el->width();
+				base_size = el->outer_width().min;
 				break;
 			default:
 				base_size = 0;
@@ -268,7 +254,7 @@ void litehtml::flex_item_row_direction::align_stretch(flex_line &ln, const conta
 													  formatting_context *fmt_ctx)
 {
 	set_cross_position(ln.cross_start);
-	if (el->css().get_height().is_predefined())
+	if (render_item::is_unresolved_height(el->css().get_height(), self_size))
 	{
 		el->render(el->left(), el->top(), self_size.new_width_height(
 				el->pos().width + el->box_sizing_width(),
@@ -324,16 +310,16 @@ void litehtml::flex_item_column_direction::direction_specific_init(const litehtm
 	{
 		auto_margin_cross_end = true;
 	}
-	if (el->css().get_min_height().is_predefined())
+	if (render_item::is_unresolved_height(el->css().get_min_height(), self_size))
 	{
-		el->render(0, 0, self_size.new_width(self_size.render_width, containing_block_context::size_mode_content), fmt_ctx);
+		el->render(0, 0, self_size, fmt_ctx);
 		min_size = el->height();
 	} else
 	{
 		min_size = el->css().get_min_height().calc_percent(self_size.height) +
 				   el->render_offset_height();
 	}
-	if (!el->css().get_max_height().is_predefined())
+	if (!render_item::is_unresolved_height(el->css().get_max_height(), self_size))
 	{
 		max_size = el->css().get_max_height().calc_percent(self_size.height) +
 				   el->render_offset_height();
@@ -354,7 +340,7 @@ void litehtml::flex_item_column_direction::direction_specific_init(const litehtm
 
 	if (flex_basis_predefined)
 	{
-		if(predef == flex_basis_auto && el->css().get_height().is_predefined())
+		if(predef == flex_basis_auto && render_item::is_unresolved_height(el->css().get_height(), self_size))
 		{
 			predef = flex_basis_fit_content;
 		}

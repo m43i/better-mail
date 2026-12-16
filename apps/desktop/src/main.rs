@@ -372,6 +372,7 @@ fn main() {
             s.tray = tray::install(handle.clone());
             s.handle = Some(handle);
             s.start();
+            ui::html_mail::warm_up();
             s.receive_mail_links(std::env::args_os().skip(1));
         });
     })

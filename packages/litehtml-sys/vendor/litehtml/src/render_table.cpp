@@ -15,164 +15,33 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y, con
     if (!m_grid) return 0;
 
 	containing_block_context self_size = calculate_containing_block_context(containing_block_size);
-    // Constrain the available width before intrinsic column sizing and cell layout.
+    const bool is_fixed_layout = css().get_table_layout() == table_layout_fixed && !css().get_width().is_predefined();
+
+    // Better Mail: the table takes the width it is given, or as much of the container as its content
+    // can use, and never less than its content needs.
+    content_width();
+    const pixel_t spacing = column_spacing();
+    const pixel_t narrowest = m_grid->min_columns_width() + spacing;
+    pixel_t table_width = self_size.render_width;
+    if (self_size.width.type == containing_block_context::cbc_value_type_auto)
+    {
+        table_width = std::min(table_width, m_grid->max_columns_width(true) + spacing);
+    }
     if (self_size.max_width.type != containing_block_context::cbc_value_type_none)
     {
-        self_size.render_width.value = std::min(self_size.render_width.value, self_size.max_width.value);
+        table_width = std::min(table_width, self_size.max_width.value);
     }
-
-
-    // Calculate table spacing
-    pixel_t table_width_spacing = 0;
-    if (src_el()->css().get_border_collapse() == border_collapse_separate)
+    if (self_size.min_width.type != containing_block_context::cbc_value_type_none)
     {
-        table_width_spacing = m_border_spacing_x * (m_grid->cols_count() + 1);
+        table_width = std::max(table_width, self_size.min_width.value);
     }
-    else
-    {
-        table_width_spacing = 0;
-
-        if (m_grid->cols_count())
-        {
-            table_width_spacing -= std::min(border_left(), m_grid->column(0).border_left);
-            table_width_spacing -= std::min(border_right(), m_grid->column(m_grid->cols_count() - 1).border_right);
-        }
-
-        for (int col = 1; col < m_grid->cols_count(); col++)
-        {
-            table_width_spacing -= std::min(m_grid->column(col).border_left, m_grid->column(col - 1).border_right);
-        }
-    }
-
-
-    // Calculate the minimum content width (MCW) of each cell: the formatted content may span any number of lines but may not overflow the cell box.
-    // If the specified 'width' (W) of the cell is greater than MCW, W is the minimum cell width. A value of 'auto' means that MCW is the minimum
-    // cell width.
-    //
-    // Also, calculate the "maximum" cell width of each cell: formatting the content without breaking lines other than where explicit line breaks occur.
-
-    if (m_grid->cols_count() == 1 && self_size.width.type != containing_block_context::cbc_value_type_auto)
-    {
-        for (int row = 0; row < m_grid->rows_count(); row++)
-        {
-            table_cell* cell = m_grid->cell(0, row);
-            if (cell && cell->el)
-            {
-                cell->min_width = cell->max_width = cell->el->render(0, 0, self_size.new_width(self_size.render_width - table_width_spacing), fmt_ctx);
-                cell->el->pos().width = cell->min_width - cell->el->content_offset_left() -
-						cell->el->content_offset_right();
-            }
-        }
-    }
-    else
-    {
-        for (int row = 0; row < m_grid->rows_count(); row++)
-        {
-            for (int col = 0; col < m_grid->cols_count(); col++)
-            {
-                table_cell* cell = m_grid->cell(col, row);
-                if (cell && cell->el)
-                {
-                    if (!m_grid->column(col).css_width.is_predefined() && m_grid->column(col).css_width.units() != css_units_percentage)
-                    {
-                        pixel_t css_w = m_grid->column(col).css_width.calc_percent(self_size.width);
-                        pixel_t el_w = cell->el->render(0, 0, self_size.new_width(css_w),fmt_ctx);
-                        cell->min_width = cell->max_width = std::max(css_w, el_w);
-                        cell->el->pos().width = cell->min_width - cell->el->content_offset_left() -
-								cell->el->content_offset_right();
-                    }
-                    else
-                    {
-                        // calculate minimum content width
-                        cell->min_width = cell->el->render(0, 0, self_size.new_width(cell->el->content_offset_width()), fmt_ctx);
-                        // calculate maximum content width
-                        cell->max_width = cell->el->render(0, 0, self_size.new_width(self_size.render_width - table_width_spacing), fmt_ctx);
-                    }
-                }
-            }
-        }
-    }
-
-    // For each column, determine a maximum and minimum column width from the cells that span only that column.
-    // The minimum is that required by the cell with the largest minimum cell width (or the column 'width', whichever is larger).
-    // The maximum is that required by the cell with the largest maximum cell width (or the column 'width', whichever is larger).
-
-    for (int col = 0; col < m_grid->cols_count(); col++)
-    {
-        m_grid->column(col).max_width = 0;
-        m_grid->column(col).min_width = 0;
-        for (int row = 0; row < m_grid->rows_count(); row++)
-        {
-            if (m_grid->cell(col, row)->colspan <= 1)
-            {
-                m_grid->column(col).max_width = std::max(m_grid->column(col).max_width, m_grid->cell(col, row)->max_width);
-                m_grid->column(col).min_width = std::max(m_grid->column(col).min_width, m_grid->cell(col, row)->min_width);
-            }
-        }
-    }
-
-    // For each cell that spans more than one column, increase the minimum widths of the columns it spans so that together,
-    // they are at least as wide as the cell. Do the same for the maximum widths.
-    // If possible, widen all spanned columns by approximately the same amount.
-
-    for (int col = 0; col < m_grid->cols_count(); col++)
-    {
-        for (int row = 0; row < m_grid->rows_count(); row++)
-        {
-            if (m_grid->cell(col, row)->colspan > 1)
-            {
-                pixel_t max_total_width = m_grid->column(col).max_width;
-                pixel_t min_total_width = m_grid->column(col).min_width;
-                for (int col2 = col + 1; col2 < col + m_grid->cell(col, row)->colspan; col2++)
-                {
-                    max_total_width += m_grid->column(col2).max_width;
-                    min_total_width += m_grid->column(col2).min_width;
-                }
-                if (min_total_width < m_grid->cell(col, row)->min_width)
-                {
-                    m_grid->distribute_min_width(m_grid->cell(col, row)->min_width - min_total_width, col, col + m_grid->cell(col, row)->colspan - 1);
-                }
-                if (max_total_width < m_grid->cell(col, row)->max_width)
-                {
-                    m_grid->distribute_max_width(m_grid->cell(col, row)->max_width - max_total_width, col, col + m_grid->cell(col, row)->colspan - 1);
-                }
-            }
-        }
-    }
-
-    // If the 'table' or 'inline-table' element's 'width' property has a computed value (W) other than 'auto', the used width is the
-    // greater of W, CAPMIN, and the minimum width required by all the columns plus cell spacing or borders (MIN).
-    // If the used width is greater than MIN, the extra width should be distributed over the columns.
-    //
-    // If the 'table' or 'inline-table' element has 'width: auto', the used width is the greater of the table's containing block width,
-    // CAPMIN, and MIN. However, if either CAPMIN or the maximum width required by the columns plus cell spacing or borders (MAX) is
-    // less than that of the containing block, use max(MAX, CAPMIN).
-
-
-    pixel_t table_width = 0;
-    pixel_t min_table_width = 0;
-    pixel_t max_table_width = 0;
-
-    if (self_size.width.type == containing_block_context::cbc_value_type_absolute)
-    {
-        table_width = m_grid->calc_table_width(self_size.render_width - table_width_spacing, false, min_table_width, max_table_width);
-    }
-    else
-    {
-        table_width = m_grid->calc_table_width(self_size.render_width - table_width_spacing, self_size.width.type == containing_block_context::cbc_value_type_auto, min_table_width, max_table_width);
-    }
-
-    min_table_width += table_width_spacing;
-    max_table_width += table_width_spacing;
-    table_width += table_width_spacing;
-    m_grid->calc_horizontal_positions(m_borders, src_el()->css().get_border_collapse(), m_border_spacing_x);
-
-    bool row_span_found = false;
+    table_width = std::max(table_width, narrowest);
+    m_grid->distribute_columns_width(table_width - spacing, is_fixed_layout);
+    m_grid->calc_horizontal_positions(m_border_spacing_x, css().is_rtl());
 
     // render cells with computed width
     for (int row = 0; row < m_grid->rows_count(); row++)
     {
-        m_grid->row(row).height = 0;
         for (int col = 0; col < m_grid->cols_count(); col++)
         {
             table_cell* cell = m_grid->cell(col, row);
@@ -183,86 +52,27 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y, con
                 {
                     span_col = m_grid->cols_count() - 1;
                 }
-                pixel_t cell_width = m_grid->column(span_col).right - m_grid->column(col).left;
+                const pixel_t cell_left = std::min(m_grid->column(col).left, m_grid->column(span_col).left);
+                const pixel_t cell_width = std::max(m_grid->column(col).right, m_grid->column(span_col).right) - cell_left;
+                cell->el->outlines_base(table_width);
 
-                //if (cell->el->pos().width != cell_width - cell->el->content_offset_left() -
-				//									 cell->el->content_offset_right())
-                {
-                    cell->el->render(m_grid->column(col).left, 0, self_size.new_width(cell_width), fmt_ctx, true);
-                    cell->el->pos().width = cell_width - cell->el->content_offset_left() -
-							cell->el->content_offset_right();
-                }
-                /*else
-                {
-                    cell->el->pos().x = m_grid->column(col).left + cell->el->content_offset_left();
-                }*/
+                cell->el->render(cell_left, 0, self_size.new_width(cell_width), fmt_ctx);
+                cell->el->pos().width = cell_width - cell->el->content_offset_width();
 
-                if (cell->rowspan <= 1)
+                // Better Mail: a cell is at least as tall as its height property. Percentages of the
+                // table's height apply to rows only.
+                const css_length& cell_height = cell->el->css().get_height();
+                if (!cell_height.is_predefined() && cell_height.units() != css_units_percentage)
                 {
-                    m_grid->row(row).height = std::max(m_grid->row(row).height, cell->el->height());
-                }
-                else
-                {
-                    row_span_found = true;
-                }
-
-            }
-        }
-    }
-
-    if (row_span_found)
-    {
-        for (int col = 0; col < m_grid->cols_count(); col++)
-        {
-            for (int row = 0; row < m_grid->rows_count(); row++)
-            {
-                table_cell* cell = m_grid->cell(col, row);
-                if (cell->el)
-                {
-                    int span_row = row + cell->rowspan - 1;
-                    if (span_row >= m_grid->rows_count())
-                    {
-                        span_row = m_grid->rows_count() - 1;
-                    }
-                    if (span_row != row)
-                    {
-                        pixel_t h = 0;
-                        for (int i = row; i <= span_row; i++)
-                        {
-                            h += m_grid->row(i).height;
-                        }
-                        if (h < cell->el->height())
-                        {
-                            m_grid->row(span_row).height += cell->el->height() - h;
-                        }
-                    }
+                    pixel_t specified = src_el()->get_document()->to_pixels(cell_height, cell->el->css().get_font_metrics(), 0);
+                    // https://quirks.spec.whatwg.org/#the-table-cell-height-box-sizing-quirk
+                    const pixel_t edges = src_el()->get_document()->mode() == quirks_mode ?
+                            cell->el->content_offset_height() : cell->el->box_sizing_height();
+                    cell->el->pos().height = std::max(cell->el->pos().height, specified - edges);
                 }
             }
         }
     }
-
-    // Calculate vertical table spacing
-    pixel_t table_height_spacing = 0;
-    if (src_el()->css().get_border_collapse() == border_collapse_separate)
-    {
-        table_height_spacing = m_border_spacing_y * (m_grid->rows_count() + 1);
-    }
-    else
-    {
-        table_height_spacing = 0;
-
-        if (m_grid->rows_count())
-        {
-            table_height_spacing -= std::min(border_top(), m_grid->row(0).border_top);
-            table_height_spacing -= std::min(border_bottom(), m_grid->row(m_grid->rows_count() - 1).border_bottom);
-        }
-
-        for (int row = 1; row < m_grid->rows_count(); row++)
-        {
-            table_height_spacing -= std::min(m_grid->row(row).border_top, m_grid->row(row - 1).border_bottom);
-        }
-    }
-
 
     // calculate block height
     pixel_t block_height = 0;
@@ -273,21 +83,18 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y, con
 
     // calculate minimum height from m_css.get_min_height()
     pixel_t min_height = 0;
-    if (!src_el()->css().get_min_height().is_predefined() && src_el()->css().get_min_height().units() == css_units_percentage)
+    if (!is_unresolved_height(css().get_min_height(), containing_block_size))
     {
-		min_height = src_el()->css().get_min_height().calc_percent(containing_block_size.height);
-    }
-    else
-    {
-        min_height = (pixel_t)src_el()->css().get_min_height().val();
+		min_height = css().get_min_height().calc_percent(containing_block_size.height);
     }
 
     pixel_t minimum_table_height = std::max(block_height, min_height);
 
-    m_grid->calc_rows_height(minimum_table_height - table_height_spacing, m_border_spacing_y);
-    m_grid->calc_vertical_positions(m_borders, src_el()->css().get_border_collapse(), m_border_spacing_y);
+    m_grid->calc_rows_height(minimum_table_height, m_border_spacing_y);
+    m_grid->calc_vertical_positions(m_border_spacing_y);
 
-    pixel_t table_height = 0;
+    // Better Mail: rows count without cells, and so does the height of a table without rows.
+    pixel_t table_height = m_grid->rows_count() ? m_grid->row(m_grid->rows_count() - 1).bottom + m_border_spacing_y : minimum_table_height;
 
     // place cells vertically
     for (int col = 0; col < m_grid->cols_count(); col++)
@@ -302,26 +109,26 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y, con
                 {
                     span_row = m_grid->rows_count() - 1;
                 }
+                const pixel_t cell_height = m_grid->row(span_row).bottom - m_grid->row(row).top;
+                // Better Mail: content with a percentage height sized the row as if its height were
+                // auto. It fills the row now that the row is sized, but as in browsers only in a
+                // cell or table that has a height of its own, even one that came to nothing.
+                const css_length& own_height = cell->el->css().get_height();
+                if (((!own_height.is_predefined() && own_height.units() != css_units_percentage) ||
+                        !css().get_height().is_predefined()) &&
+                    cell->el->has_percentage_height())
+                {
+                    const pixel_t left = cell->el->pos().x - cell->el->content_offset_left();
+                    const pixel_t content_width = cell->el->pos().width;
+                    cell->el->render(left, 0, self_size.new_width_height(content_width + cell->el->content_offset_width(),
+                            cell_height, containing_block_context::size_mode_exact_height), fmt_ctx, true);
+                    cell->el->pos().width = content_width;
+                }
                 cell->el->pos().y = m_grid->row(row).top + cell->el->content_offset_top();
-                cell->el->pos().height = m_grid->row(span_row).bottom - m_grid->row(row).top -
-						cell->el->content_offset_top() -
-										 cell->el->content_offset_bottom();
-                table_height = std::max(table_height, m_grid->row(span_row).bottom);
-                cell->el->apply_vertical_align();
+                cell->el->pos().height = cell_height - cell->el->content_offset_height();
+                cell->el->align_cell(m_grid->row(row).baseline);
             }
         }
-    }
-
-    if (src_el()->css().get_border_collapse() == border_collapse_collapse)
-    {
-        if (m_grid->rows_count())
-        {
-            table_height -= std::min(border_bottom(), m_grid->row(m_grid->rows_count() - 1).border_bottom);
-        }
-    }
-    else
-    {
-        table_height += m_border_spacing_y;
     }
 
     // Render table captions
@@ -375,15 +182,45 @@ litehtml::pixel_t litehtml::render_item_table::_render(pixel_t x, pixel_t y, con
 	m_pos.width = table_width;
 	m_pos.height = table_height + top_captions + bottom_captions;
 
-	if(self_size.width.type != containing_block_context::cbc_value_type_absolute)
+	return narrowest + content_offset_width();
+}
+
+litehtml::pixel_t litehtml::render_item_table::column_spacing() const
+{
+	return m_grid->cols_count() ? m_border_spacing_x * (pixel_t) (m_grid->spaced_columns() + 1) : 0;
+}
+
+litehtml::intrinsic_width litehtml::render_item_table::measure_content()
+{
+	intrinsic_width ret;
+	if(!m_grid) return ret;
+	const bool is_fixed_layout = css().get_table_layout() == table_layout_fixed && !css().get_width().is_predefined();
+	m_grid->measure_columns(is_fixed_layout, src_el()->get_document()->mode() == quirks_mode, m_border_spacing_x);
+	const pixel_t spacing = column_spacing();
+	ret.min = m_grid->min_columns_width() + spacing;
+	ret.max = std::max(ret.min, m_grid->max_columns_width(false) + spacing);
+	// Better Mail: the columns of a fixed table ignore their content, so in browsers a table with a
+	// share of its container asks for all the room there is.
+	if(is_fixed_layout && css().get_width().units() == css_units_percentage) ret.max = table_grid::widest;
+	for(const auto& caption : m_grid->captions())
 	{
-		return std::min(table_width, max_table_width) + content_offset_width();
+		ret.min = std::max(ret.min, caption->outer_width().min);
+		ret.max = std::max(ret.max, ret.min);
 	}
-	return table_width + content_offset_width();
+	return ret;
 }
 
 std::shared_ptr<litehtml::render_item> litehtml::render_item_table::init()
 {
+    // Better Mail: the header goes above the other rows and the footer below them, wherever they are
+    // in the document.
+    const auto rank = [](const std::shared_ptr<render_item>& el)
+    {
+        const auto display = el->css().get_display();
+        return display == display_table_header_group ? 0 : display == display_table_footer_group ? 2 : 1;
+    };
+    m_children.sort([&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+
     // Initialize Grid
     m_grid = std::make_unique<table_grid>();
 
@@ -418,23 +255,66 @@ std::shared_ptr<litehtml::render_item> litehtml::render_item_table::init()
         }
     }
 
+	// Better Mail: widths on column elements
+	for(const auto& el : m_children)
+	{
+		if(el->css().get_display() == display_table_column)
+		{
+			m_grid->add_column_element(el->src_el());
+		} else if(el->css().get_display() == display_table_column_group)
+		{
+			bool has_columns = false;
+			for(const auto& child : el->children())
+			{
+				if(child->css().get_display() != display_table_column) continue;
+				m_grid->add_column_element(child->src_el());
+				has_columns = true;
+			}
+			if(!has_columns) m_grid->add_column_element(el->src_el());
+		}
+	}
+
     m_grid->finish();
 
 	if(src_el()->css().get_border_collapse() == border_collapse_separate)
 	{
+		// Better Mail: spacing goes around columns, there is none without them.
 		auto fm = css().get_font_metrics();
 		document::ptr doc = src_el()->get_document();
 		m_border_spacing_x = doc->to_pixels(src_el()->css().get_border_spacing_x(), fm, 0);
-		m_border_spacing_y = doc->to_pixels(src_el()->css().get_border_spacing_y(), fm, 0);
+		m_border_spacing_y = m_grid->cols_count() ? doc->to_pixels(src_el()->css().get_border_spacing_y(), fm, 0) : 0;
 	} else
 	{
 		m_border_spacing_x	= 0;
 		m_border_spacing_y	= 0;
+		m_shared_borders = std::make_unique<table_borders>(*m_grid, css());
+		collapse_borders(m_shared_borders->outer_half());
 	}
 
     src_el()->add_render(shared_from_this());
 
     return shared_from_this();
+}
+
+// Better Mail: an inline table stands on the baseline of its first row.
+litehtml::pixel_t litehtml::render_item_table::get_first_baseline()
+{
+	if(!m_grid || !m_grid->rows_count()) return render_item::get_first_baseline();
+	const auto& row = m_grid->row(0);
+	pixel_t baseline = row.baseline;
+	bool is_on_baseline = false;
+	for(int col = 0; col < m_grid->cols_count(); col++)
+	{
+		const auto& cell = m_grid->cell(col, 0)->el;
+		is_on_baseline = is_on_baseline || (cell && cell->is_baseline_cell());
+	}
+	// Without a cell on the baseline the row stands on the lowest content edge.
+	for(int col = 0; col < m_grid->cols_count() && !is_on_baseline; col++)
+	{
+		const auto& cell = m_grid->cell(col, 0)->el;
+		if(cell) baseline = std::max(baseline, cell->pos().bottom() - m_grid->top_captions_height() - row.top);
+	}
+	return content_offset_top() + row.top + baseline + m_grid->top_captions_height();
 }
 
 void litehtml::render_item_table::draw_children(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip, draw_flag flag, int zindex)
@@ -470,6 +350,10 @@ void litehtml::render_item_table::draw_children(uint_ptr hdc, pixel_t x, pixel_t
                 cell->el->draw_children(hdc, pos.x, pos.y, clip, flag, zindex);
             }
         }
+    }
+    if (flag == draw_block && m_shared_borders)
+    {
+        m_shared_borders->draw(hdc, pos.x, pos.y, clip, *m_grid, src_el()->get_document()->container());
     }
 }
 

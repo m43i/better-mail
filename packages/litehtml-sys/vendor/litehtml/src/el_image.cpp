@@ -1,10 +1,11 @@
 #include "el_image.h"
 #include "render_image.h"
 #include "document_container.h"
+#include <map>
 
 litehtml::el_image::el_image(const document::ptr& doc) : html_tag(doc)
 {
-	m_css.set_display(display_inline_block);
+	css_w().set_display(display_inline_block);
 }
 
 void litehtml::el_image::get_content_size( size& sz, pixel_t /*max_width*/ )
@@ -29,6 +30,34 @@ void litehtml::el_image::parse_attributes()
 	str = get_attr("height");
 	if (str)
 		map_to_dimension_property(_height_, str);
+
+	// Better Mail: the attributes old mail places pictures with
+	if((str = get_attr("hspace")))
+	{
+		map_to_dimension_property(_margin_left_, str);
+		map_to_dimension_property(_margin_right_, str);
+	}
+	if((str = get_attr("vspace")))
+	{
+		map_to_dimension_property(_margin_top_, str);
+		map_to_dimension_property(_margin_bottom_, str);
+	}
+	if((str = get_attr("border")) && atoi(str) > 0)
+	{
+		map_to_pixel_length_property(_border_width_, str);
+		m_style.add_property(_border_style_, "solid");
+	}
+	if((str = get_attr("valign"))) m_style.add_property(_vertical_align_, str);
+	if((str = get_attr("align")))
+	{
+		static const std::map<string, const char*> places = {
+			{"absmiddle", "middle"}, {"center", "-webkit-baseline-middle"}, {"middle", "-webkit-baseline-middle"}, {"absbottom", "bottom"},
+			{"texttop", "text-top"}, {"top", "top"}, {"bottom", "baseline"}};
+		string align = str;
+		lcase(align);
+		const auto place = places.find(align);
+		if(place != places.end()) m_style.add_property(_vertical_align_, place->second);
+	}
 }
 
 void litehtml::el_image::draw(uint_ptr hdc, pixel_t x, pixel_t y, const position *clip, const std::shared_ptr<render_item> &ri)
