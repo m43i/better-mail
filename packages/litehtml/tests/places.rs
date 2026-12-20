@@ -1187,6 +1187,49 @@ fn a_picture_should_keep_its_proportions() {
     );
 }
 
+/// `max-width:stretch` is how the reader keeps pictures inside the pane. Small ones stand as they
+/// do in Chromium without a limit, where `max-width:100%` would squeeze them.
+#[test]
+fn a_small_picture_should_keep_its_width_beside_a_cell_that_takes_the_rest() {
+    let row = |limit: &str| {
+        format!(
+            r#"<style>img{{max-width:{limit}}}</style><table cellspacing=0 cellpadding=0><tr><td>
+            <img id=a src=wide.png align=left width=60 height=60 style="margin-right:15px">
+            <td id=b width="100%"><i class=w style="width:200px;height:10px"></i>
+            <i class=w style="width:280px;height:10px"></i></table>"#
+        )
+    };
+    for limit in ["none", "stretch"] {
+        assert_places(
+            STANDARD,
+            &row(limit),
+            &[("a", [0., 0., 60., 60.]), ("b", [75., 0., 425., 60.])],
+        );
+    }
+}
+
+#[test]
+fn a_wide_picture_should_shrink_to_its_container_as_a_whole() {
+    let limited =
+        |body: &str| format!("<style>img{{display:block;max-width:stretch}}</style>{body}");
+    for (body, place) in [
+        (
+            r#"<div style="padding:0 50px"><img id=a src=wide.png width=800 height=300></div>"#,
+            [50., 0., 400., 150.],
+        ),
+        (
+            r#"<table cellspacing=0 cellpadding=20><tr><td><img id=a src=wide.png width=920></table>"#,
+            [20., 20., 460., 115.],
+        ),
+        (
+            r#"<img id=a src=wide.png width=600 style="margin:0 10px;border:5px solid red">"#,
+            [15., 5., 470., 117.5],
+        ),
+    ] {
+        assert_places(STANDARD, &limited(body), &[("a", place)]);
+    }
+}
+
 #[test]
 fn a_picture_without_a_source_should_take_its_attributes() {
     assert_places(

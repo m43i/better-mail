@@ -186,7 +186,7 @@ fn sender_decisions_move_existing_mail_route_future_mail_and_survive_restarts() 
         })
         .unwrap()
         .id;
-    e.edit_conversation(later, ThreadEdit::File(Pile::ReplyLater))
+    e.edit_conversation(later, ThreadEdit::File(Pile::ReplyLater, None))
         .unwrap();
     assert_eq!(
         e.screen_sender("NEWS <News@Paper.example>", Screening::Inbox)

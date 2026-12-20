@@ -41,7 +41,7 @@ fn a_mailbox_snapshot_loads_the_whole_visible_thread_and_filed_mail_without_unre
     ];
     e.index_messages(account, "Archive", &items, false).unwrap();
     let filed = e.conversations().unwrap().containing(&key("4")).unwrap().id;
-    e.edit_conversation(filed, ThreadEdit::File(Pile::SetAside))
+    e.edit_conversation(filed, ThreadEdit::File(Pile::SetAside, None))
         .unwrap();
     let book = e
         .conversation_snapshot(&ConversationScope::Mailbox(vec![key("2")]))
@@ -353,7 +353,7 @@ fn unrelated_mail_can_join_a_private_conversation_and_split_again_after_a_restar
         .unwrap();
     e.edit_conversation(other, ThreadEdit::MoveMessage(b1.clone(), target))
         .unwrap();
-    e.edit_conversation(target, ThreadEdit::File(Pile::ReplyLater))
+    e.edit_conversation(target, ThreadEdit::File(Pile::ReplyLater, None))
         .unwrap();
     drop(e);
     let mut e = Engine::open_at(dir.path()).unwrap();
@@ -385,13 +385,13 @@ fn unrelated_mail_can_join_a_private_conversation_and_split_again_after_a_restar
     assert_eq!(split.pile, Pile::Inbox);
     e.edit_conversation(split.id, ThreadEdit::MergeInto(target))
         .unwrap();
-    e.edit_conversation(target, ThreadEdit::File(Pile::SetAside))
+    e.edit_conversation(target, ThreadEdit::File(Pile::SetAside, None))
         .unwrap();
     assert_eq!(
         e.conversations().unwrap().containing(&b1).unwrap().pile,
         Pile::SetAside
     );
-    e.edit_conversation(target, ThreadEdit::File(Pile::Inbox))
+    e.edit_conversation(target, ThreadEdit::File(Pile::Inbox, None))
         .unwrap();
     assert_eq!(
         e.conversations()
@@ -545,7 +545,7 @@ fn unread_badge_counts_indexed_mail_in_provider_inboxes_and_excludes_filed_threa
     };
     assert_eq!(e.indexed_summary(&key).unwrap().unwrap().subject, "unread");
     let thread = e.conversations().unwrap().containing(&key).unwrap().id;
-    e.edit_conversation(thread, ThreadEdit::File(Pile::SetAside))
+    e.edit_conversation(thread, ThreadEdit::File(Pile::SetAside, None))
         .unwrap();
     assert_eq!(e.unread_inbox_count().unwrap(), 1);
     e.db.execute_batch("DROP INDEX unread_by_mailbox; PRAGMA user_version=2;")

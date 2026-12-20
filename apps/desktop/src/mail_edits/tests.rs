@@ -84,7 +84,7 @@ fn tag_and_pile_changes_should_be_visible_and_roll_back_independently() {
     let target = TagTarget::Conversation(id);
     let on = !s.has_tag(&target, tag);
     let t = s.stage_choice(Choice::Tag(target.clone(), tag, on));
-    let p = s.stage_choice(Choice::Pile(id, Pile::ReplyLater));
+    let p = s.stage_choice(Choice::Pile(id, Pile::ReplyLater, None));
     assert_eq!(s.has_tag(&target, tag), on);
     assert!(!s.list_rows().iter().any(|r| r.key == key));
     s.show_pile(Pile::ReplyLater);

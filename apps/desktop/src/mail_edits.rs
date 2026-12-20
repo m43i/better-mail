@@ -7,6 +7,7 @@ use crate::{
 use mail_core::{FolderRole, Result, Summary, Uuid};
 use mail_engine::{
     Engine,
+    comeback::Comeback,
     tags::{Tag, TagTarget},
     threads::{MessageKey, Pile},
 };
@@ -76,11 +77,24 @@ struct Arrival {
     mail: Summary,
     confirmed: bool,
 }
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Choice {
-    Pile(Uuid, Pile),
+    /// File, and return to the inbox at a time in Unix milliseconds if there is one.
+    Pile(Uuid, Pile, Option<i64>),
     Rename(Uuid, String),
     Tag(TagTarget, Uuid, bool),
+}
+
+impl Choice {
+    /// Where this files the conversation `thread`, and when it returns.
+    fn place(&self, thread: Uuid) -> Option<(Pile, Comeback)> {
+        match self {
+            Self::Pile(id, pile, until) if *id == thread => {
+                Some((*pile, until.map_or(Comeback::None, Comeback::At)))
+            }
+            _ => None,
+        }
+    }
 }
 
 impl MailEdits {
@@ -306,7 +320,7 @@ impl State {
                             .choices
                             .iter()
                             .rev()
-                            .any(|(_, c)| matches!(c,Choice::Pile(id,_) if *id==t.id))
+                            .any(|(_, c)| c.place(t.id).is_some())
                             && !self.keeps_in_view(t)
                     })
         })
@@ -410,7 +424,11 @@ impl State {
             added = true;
         }
         if added {
-            rows.sort_by_key(|row| std::cmp::Reverse(row.date));
+            // Returned conversations stay above the others in Inboxes.
+            let back = |row: &ListRow<'_>| {
+                self.inbox_view_open() && self.thread_for(&row.key).is_some_and(|t| self.is_back(t))
+            };
+            rows.sort_by_key(|row| (!back(row), std::cmp::Reverse(row.date)));
         }
     }
 }

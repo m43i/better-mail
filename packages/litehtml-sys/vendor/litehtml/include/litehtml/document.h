@@ -95,6 +95,8 @@ namespace litehtml
 		// Better Mail: the parsed `style` attribute `text`.
 		const style&						inline_style(const char* text);
 		uint32_t							layout_pass() const { return m_layout_pass; }
+		// Better Mail: the width of the window, in pixels
+		pixel_t							window_width() const { return m_media.width; }
 		void							draw(uint_ptr hdc, pixel_t x, pixel_t y, const position* clip);
 		web_color						get_def_color()	{ return m_def_color; }
 		void 							cvt_units(css_length& val, const font_metrics& metrics, pixel_t size) const;

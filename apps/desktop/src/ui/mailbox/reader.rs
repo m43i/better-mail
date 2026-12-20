@@ -26,7 +26,8 @@ pub(super) fn measure_reader(pane: El, compact: bool) -> El {
     })
 }
 
-pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
+/// The reading pane, `width` wide.
+pub(super) fn reader(s: &State, p: Palette, compact: bool, width: f32) -> El {
     let pane = col().key("reader").grow(1.).min_w(0.).h_full().fill(p.bg);
     let mut pane = if compact {
         pane
@@ -38,24 +39,26 @@ pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
     }
     let Some((item, letter)) = s.selected.as_ref().filter(|_| !s.reader_leaving()) else {
         if s.reader.pending.is_some() && !s.reader_leaving() {
-            return pane.children(opening_header(s, p, compact));
+            return pane.children(opening_header(s, p, compact, width));
         }
-        let (glyph, title, hint) = if s.triage.as_ref().is_some_and(|t| t.finished()) {
-            (&THREAD_CHECK, L::TriageDone, Some(L::TriageDoneHint))
-        } else {
-            (&MAIL, L::Select, None)
-        };
-        return pane.child(
-            col()
-                .grow(1.)
+        let done = s.triage.as_ref().is_some_and(|t| t.finished()).then(|| {
+            row()
+                .key("triage-done")
                 .w_full()
-                .center()
-                .gap(10.)
-                .px(24.)
-                .child(icon(glyph, 28.).color(p.muted))
-                .child(label(title.get(), BODY, p.muted))
-                .children(hint.map(|h| label(h.get(), META, p.faint).wrap())),
-        );
+                .pb(14.)
+                .gap(12.)
+                .center_y()
+                .child(icon(&THREAD_CHECK, 24.).color(p.accent))
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(2.)
+                        .child(label(L::TriageDone.get(), STRONG, p.ink))
+                        .child(label(L::TriageDoneHint.get(), META, p.muted).wrap()),
+                )
+        });
+        return pane.child(crate::calendar::overview::view(s, p, done));
     };
     let item = s
         .selected_key
@@ -91,6 +94,7 @@ pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
     if let Some(panel) = screening_panel(s, p, item) {
         content = content.child(panel);
     }
+    content = content.children(return_note(s, p));
     if s.current_thread().is_some_and(|t| t.members.len() > 1) {
         content = content.child(thread_header(s, p));
     }
@@ -129,7 +133,7 @@ pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
         ));
     }
     let pane = pane
-        .child(toolbar(s, p, compact, item))
+        .child(toolbar(s, p, compact, width, Some(item)))
         .child(el().w_full().h(1.).fill(p.line))
         .child(
             scroll(
@@ -153,18 +157,15 @@ pub(super) fn reader(s: &State, p: Palette, compact: bool) -> El {
 
 /// What the list row already knows, laid out where the opened message will show it, so a
 /// click answers on the next frame while the body loads.
-fn opening_header(s: &State, p: Palette, compact: bool) -> [El; 3] {
-    let mut bar = row()
-        .key("reader-toolbar")
-        .h(HEADER_H)
-        .px(if compact { 6. } else { 12. })
-        .center_y();
-    if compact {
-        bar = bar.child(icon_button(p, "back-list", L::Back, &BACK, |s| {
-            s.stop_triage();
-            s.clear_reader()
-        }));
-    }
+fn opening_header(s: &State, p: Palette, compact: bool, width: f32) -> [El; 3] {
+    // Power through keeps its controls in place while the next message opens.
+    let bar = toolbar(
+        s,
+        p,
+        compact,
+        width,
+        s.reader.opening.as_ref().filter(|_| s.triage.is_some()),
+    );
     let mut content = col()
         .key("message-content")
         .w_full()
@@ -225,7 +226,15 @@ fn opening_header(s: &State, p: Palette, compact: bool) -> [El; 3] {
     ]
 }
 
-fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> El {
+/// What can be done with the open message, or with the one that is opening. In Power through the
+/// ways to deal with it come first, named and with their keys when they fit.
+fn toolbar(
+    s: &State,
+    p: Palette,
+    compact: bool,
+    width: f32,
+    item: Option<&mail_core::Summary>,
+) -> El {
     let mut bar = row()
         .key("reader-toolbar")
         .h(HEADER_H)
@@ -238,15 +247,55 @@ fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> E
             s.clear_reader()
         }));
     }
-    if s.reader_folders()
-        .any(|f| f.inbox && s.selected_key.as_ref().is_some_and(|k| k.folder == f.id))
-    {
-        bar = bar.child(icon_button(p, "archive", L::Archive, &ARCHIVE_BOX, |s| {
-            s.change(Action::Archive)
+    let (Some(item), Some(key)) = (item, &s.selected_key) else {
+        return bar;
+    };
+    let stepping = s.stepping_at(key);
+    let tool = Tool {
+        p,
+        hints: stepping,
+        width,
+    };
+    let deletes = s.delete_label(key.account);
+    let archives = matches!(deletes, L::Archive);
+    if !archives && s.reader_folders().any(|f| f.inbox && key.folder == f.id) {
+        bar = bar.child(tool.button("archive", L::Archive, &ARCHIVE_BOX, "E", |s| {
+            s.remove_open_message(Action::Archive)
         }));
     }
+    bar = bar
+        .child(tool.button(
+            "trash",
+            if archives { L::Archive } else { L::Delete },
+            if archives { &ARCHIVE_BOX } else { &TRASH },
+            "D",
+            |s| s.remove_open_message(Action::Trash),
+        ))
+        .child(tool.button("move", L::MoveShort, &FOLDER, "M", State::open_move));
+    let thread = s.thread_for(key);
+    if let Some(t) = thread {
+        for (pile, key, glyph) in [
+            (Pile::SetAside, "file-aside", &BOOKMARK),
+            (Pile::ReplyLater, "file-later", &CLOCK),
+        ] {
+            let active = s.shown_pile(t) == pile;
+            let hint = crate::comeback::pile_key(pile);
+            bar = bar.child(
+                tool.button(key, pile_name(pile), glyph, hint, move |s| {
+                    s.file_open_message(pile)
+                })
+                .has_popup(rune::HasPopup::Menu)
+                .checked(active)
+                .fill(if active {
+                    p.selected
+                } else {
+                    Color::TRANSPARENT
+                }),
+            );
+        }
+    }
     let starred = item.starred;
-    bar = bar.child(
+    bar = bar.child(el().grow(1.)).child(
         icon_button(
             p,
             "star-flag",
@@ -261,56 +310,18 @@ fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> E
             Color::TRANSPARENT
         }),
     );
-    if let Some(t) = s.current_thread() {
-        for (pile, key, glyph) in [
-            (Pile::ReplyLater, "file-later", &CLOCK),
-            (Pile::SetAside, "file-aside", &BOOKMARK),
-        ] {
-            let active = s.shown_pile(t) == pile;
-            let target = if active { Pile::Inbox } else { pile };
-            bar = bar.child(
-                icon_button(
-                    p,
-                    key,
-                    if active {
-                        L::ToInbox
-                    } else {
-                        pile_name(target)
-                    },
-                    glyph,
-                    move |s| {
-                        if s.triage.as_ref().is_some_and(|t| !t.finished()) {
-                            s.triage(Step::File(target));
-                        } else {
-                            s.edit_thread(ThreadEdit::File(target));
-                        }
-                    },
-                )
-                .checked(active)
-                .fill(if active {
-                    p.selected
-                } else {
-                    Color::TRANSPARENT
-                }),
-            );
-        }
-        bar = bar.child(el().grow(1.)).child(icon_button(
+    if thread.is_some() {
+        bar = bar.child(icon_button(
             p,
             "organize-thread",
             L::Organize,
             &THREAD,
             State::open_organizer,
         ));
-    } else {
-        bar = bar.child(el().grow(1.));
     }
     let open = s.more_mail_actions;
     if open {
         let read = item.read;
-        let trash = s
-            .selected_key
-            .as_ref()
-            .map_or(L::Trash, |k| s.delete_label(k.account));
         let menu = col()
             .gap(2.)
             .child(menu_item(
@@ -328,12 +339,6 @@ fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> E
                     &REMINDERS,
                     State::remind_mail,
                 )
-            }))
-            .child(menu_item(p, "move", L::Move, &FOLDER, |s| {
-                s.screen = Screen::Move
-            }))
-            .child(menu_item(p, "trash", trash, &TRASH, |s| {
-                s.change(Action::Trash)
             }));
         crate::ui::select::float(
             crate::ui::select::popover(
@@ -359,6 +364,65 @@ fn toolbar(s: &State, p: Palette, compact: bool, item: &mail_core::Summary) -> E
         .expanded(open)
         .fill(if open { p.selected } else { Color::TRANSPARENT }),
     )
+    // A narrow window has its way back at the start, and Power through its own way out.
+    .children((!compact && s.triage.is_none()).then(|| {
+        icon_button(
+            p,
+            "close-message",
+            L::CloseMessage,
+            &CLOSE,
+            State::clear_reader,
+        )
+        .help(format!("{} (Esc)", L::CloseMessage.get()))
+    }))
+}
+
+/// From these pane widths on, Power through shows the keys of its controls, then their names.
+const KEYED_TOOLS_WIDTH: f32 = 500.;
+const NAMED_TOOLS_WIDTH: f32 = 900.;
+
+/// How the reader's toolbar draws what deals with a message.
+struct Tool {
+    p: Palette,
+    /// Show the key in the tooltip, and beside the icon when there is room.
+    hints: bool,
+    width: f32,
+}
+
+impl Tool {
+    fn button(
+        &self,
+        key: &str,
+        name: L,
+        glyph: &'static rune::Icon,
+        hint: &str,
+        act: impl Fn(&mut State) + 'static,
+    ) -> El {
+        let p = self.p;
+        let help = format!("{} ({hint})", name.get());
+        if !self.hints {
+            return icon_button(p, key, name, glyph, act);
+        } else if self.width < KEYED_TOOLS_WIDTH {
+            return icon_button(p, key, name, glyph, act).help(help);
+        }
+        let named = self.width >= NAMED_TOOLS_WIDTH;
+        press(
+            row()
+                .h(32.)
+                .px(8.)
+                .gap(6.)
+                .center_y()
+                .radius(6.)
+                .hover(p.hover)
+                .child(icon(glyph, 16.).color(p.muted))
+                .children(named.then(|| label(name.get(), NAV, p.ink)))
+                .child(crate::ui::return_menu::key_cap(p, hint)),
+            key,
+            name.get(),
+            act,
+        )
+        .help(help)
+    }
 }
 
 /// One action of the reader's More menu; choosing it closes the menu.
@@ -546,6 +610,40 @@ fn response_bar(s: &State, p: Palette, compact: bool) -> El {
         .child(actions)
 }
 
+/// Says that the conversation returned to the inbox, or when it will.
+fn return_note(s: &State, p: Palette) -> Option<El> {
+    let thread = s.current_thread()?;
+    let (glyph, text, key, act) = if s.is_back(thread) {
+        (&INBOX, L::BackNow.get().to_owned(), "return-done", L::Done)
+    } else {
+        let at = s.returns_at(thread)?;
+        let pile = s.shown_pile(thread);
+        let when = format!(
+            "{} · {} {}",
+            pile_name(pile).get(),
+            L::Returns.get(),
+            crate::comeback::returns(at)
+        );
+        (pile_glyph(pile), when, "return-early", L::ToInbox)
+    };
+    Some(
+        row()
+            .key("return-note")
+            .w_full()
+            .gap(10.)
+            .pl(14.)
+            .pr(8.)
+            .py(7.)
+            .radius(9.)
+            .fill(p.card)
+            .border(1., p.line)
+            .center_y()
+            .child(icon(glyph, 16.).color(p.accent))
+            .child(label(text, NAV, p.ink).wrap().grow(1.).shrink())
+            .child(button(p, key, act, false, State::settle_open_message)),
+    )
+}
+
 /// Screener choices for a conversation awaiting a decision or screened out.
 fn screening_panel(s: &State, p: Palette, item: &mail_core::Summary) -> Option<El> {
     let thread = s.current_thread()?;
@@ -604,7 +702,7 @@ fn screening_panel(s: &State, p: Palette, item: &mail_core::Summary) -> Option<E
 
 glyph!(SKIP, "M4 5l10 7-10 7z M18 5v14");
 
-/// Power through new: position, filing shortcuts and the step controls in one quiet row.
+/// Power through: position and the step controls in one quiet row.
 fn triage_bar(s: &State, p: Palette, compact: bool) -> Option<El> {
     let triage = s.triage.as_ref()?;
     let total = triage.queue.len();

@@ -56,3 +56,20 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.litehtml-sys]
 opt-level = 2
+
+# What ships, built by `bun run build:release`: optimized across crates with thin LTO. Fat LTO is
+# left out because it lengthens every platform's release build for a gain nobody has measured.
+# Panics unwind: the reader catches them around litehtml and falls back to the plain letter.
+[profile.release]
+lto = "thin"
+codegen-units = 16
+
+# An optimized build without cross-crate LTO, to try near-release speed without the release wait.
+[profile.release-quick]
+inherits = "release"
+lto = false
+
+# `release-quick` with line info, for profilers.
+[profile.perf]
+inherits = "release-quick"
+debug = "line-tables-only"

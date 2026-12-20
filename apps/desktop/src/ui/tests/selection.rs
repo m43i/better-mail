@@ -147,6 +147,7 @@ fn bulk_actions_file_the_chosen_rows() {
     click_with(&mut rt, &format!("message-{a}-0"), PRIMARY);
     click_with(&mut rt, &format!("message-{b}-4"), PRIMARY);
     press(&mut rt, "bulk-later");
+    press(&mut rt, "return-none");
     assert!(rt.find(&format!("message-{a}-0")).is_none());
     assert!(rt.find(&format!("message-{b}-4")).is_none());
     assert!(!rt.state.selecting());
@@ -318,6 +319,7 @@ fn the_context_menu_files_the_whole_selection_when_opened_on_a_chosen_row() {
     frames(&mut rt, 20);
     assert!(rt.find("context-reply").is_none());
     press(&mut rt, "context-aside");
+    press(&mut rt, "return-none");
     for key in [row_key(a, "0"), row_key(b, "3")] {
         assert_eq!(rt.state.thread_for(&key).unwrap().pile, Pile::SetAside);
     }

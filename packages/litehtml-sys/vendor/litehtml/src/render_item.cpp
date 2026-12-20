@@ -1482,7 +1482,7 @@ litehtml::containing_block_context litehtml::render_item::calculate_containing_b
 	// Better Mail: widths that follow the content
 	const auto fit_content = [&](const css_length& len, containing_block_context::typed_pixel& out_value)
 	{
-		if(!len.is_predefined() || len.predef() == width_auto || src_el()->is_replaced() || css().get_display() == display_table_cell) return;
+		if(!len.is_predefined() || is_one_of(len.predef(), width_auto, width_stretch) || src_el()->is_replaced() || css().get_display() == display_table_cell) return;
 		const auto content = content_width();
 		out_value.value = len.predef() == width_min_content ? content.min : len.predef() == width_max_content ? content.max :
 				content.fit(cb_context.width - content_offset_width());

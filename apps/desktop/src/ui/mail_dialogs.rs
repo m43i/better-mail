@@ -6,6 +6,21 @@ use crate::{
 };
 use rune::{Color, El, Icon, col, icon, row};
 
+impl State {
+    /// Folders the open message can move to whose name contains what was typed.
+    fn move_destinations(&self) -> impl Iterator<Item = &mail_core::Folder> {
+        let typed = self.folder_filter.text.trim().to_lowercase();
+        self.reader_folders()
+            .filter(|f| self.selected_key.as_ref().is_some_and(|k| k.folder != f.id))
+            .filter(move |f| {
+                super::folders::presentation(f)
+                    .0
+                    .to_lowercase()
+                    .contains(&typed)
+            })
+    }
+}
+
 fn dismiss(s: &mut State) {
     if s.busy.is_none() {
         s.screen = Screen::Mail;
@@ -60,14 +75,25 @@ pub(super) fn view(s: &State, p: Palette, [width, height]: [f32; 2]) -> El {
                 );
         }
         _ => {
-            for f in s
-                .reader_folders()
-                .filter(|f| s.selected_key.as_ref().is_some_and(|k| k.folder != f.id))
-            {
+            let folders: Vec<_> = s.move_destinations().collect();
+            body = body.child(
+                field!(s, p, "folder-filter", L::FilterFolders.get(), folder_filter)
+                    .autofocus()
+                    .on_submit(|s: &mut State, _| {
+                        let first = s.move_destinations().next().map(|f| f.id.clone());
+                        if let Some(id) = first {
+                            s.remove_open_message(Action::Move(id));
+                        }
+                    }),
+            );
+            if folders.is_empty() {
+                body = body.child(label(L::NoFolders.get(), META, p.muted).px(8.).py(10.));
+            }
+            for f in folders {
                 let (name, glyph) = super::folders::presentation(f);
                 let id = f.id.clone();
                 body = body.child(choice(p, format!("move-{id}"), name, glyph, move |s| {
-                    s.change(Action::Move(id.clone()))
+                    s.remove_open_message(Action::Move(id.clone()))
                 }));
             }
         }

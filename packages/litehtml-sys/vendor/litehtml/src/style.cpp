@@ -201,7 +201,7 @@ static string_id common_property(string_id name)
 }
 
 // Better Mail: the keyword behind a name that some browser put its prefix on.
-static css_token without_vendor(css_token token)
+static css_token without_vendor(css_token token, const char* stretched = "auto")
 {
 	if(token.type != IDENT) return token;
 	string name = lowcase(token.name);
@@ -210,7 +210,7 @@ static css_token without_vendor(css_token token)
 		if(name.compare(0, strlen(prefix), prefix) == 0) name.erase(0, strlen(prefix));
 	}
 	// As wide as there is room, which is what auto does for blocks.
-	if(is_one_of(name, "fill-available", "available", "stretch")) name = "auto";
+	if(is_one_of(name, "fill-available", "available", "stretch")) name = stretched;
 	token.name = name;
 	return token;
 }
@@ -403,9 +403,9 @@ void style::add_property(string_id name, const css_token_vector& _value, const s
 	case _min_height_:
 		return add_length_property(name, val, "auto", f_length_percentage|f_positive, important);
 
-	// none | min-content | max-content | fit-content | <length-percentage [0,∞]>   https://developer.mozilla.org/en-US/docs/Web/CSS/max-width#formal_syntax
+	// none | min-content | max-content | fit-content | stretch | <length-percentage [0,∞]>   https://developer.mozilla.org/en-US/docs/Web/CSS/max-width#formal_syntax
 	case _max_width_:
-		return add_length_property(name, without_vendor(val), "none" width_keywords, f_length_percentage|f_positive, important);
+		return add_length_property(name, without_vendor(val, "stretch"), "none" width_keywords ";stretch", f_length_percentage|f_positive, important);
 	case _max_height_:
 		return add_length_property(name, val, "none", f_length_percentage|f_positive, important);
 

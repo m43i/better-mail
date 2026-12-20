@@ -31,10 +31,12 @@ conversations, piles, tags, a calendar and contacts.
 Scripts live in `package.json`; Turborepo maps Rust tasks to Cargo. Run `bun run lint` and
 `bun run test` before calling work done; `bun run format` formats.
 
-- Start the app with `bun run dev:desktop`.
+- Start the app with `bun run dev:desktop` (`dev` profile). `bun run build:release` builds what
+  ships; `build:quick` and `build:perf` are optimized builds for local speed checks and profilers.
 - Headless UI check: `cargo run -p better-mail-desktop -- --snap shot.png --scene <scene>`, then
   look at the PNG. Scenes are listed in `apps/desktop/src/main.rs` (`mailbox`, `html-mail`,
   `settings`, …). `--tree` dumps the element tree.
+  Debug builds only: an optimized build ignores these flags and opens the app on the real mail store.
 - Live network tests are `#[ignore]`d: `cargo test -p <crate> -- --ignored`.
 - Build cache: with `cargo-reapi` installed (Linux, macOS), Turbo's Cargo tasks restore library
   compiles from one cache shared by every worktree. Run other Cargo commands as

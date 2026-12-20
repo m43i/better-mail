@@ -571,7 +571,8 @@ namespace litehtml
 		width_auto,		// or none
 		width_min_content,
 		width_max_content,
-		width_fit_content
+		width_fit_content,
+		width_stretch	// only as a max-width: an image is no wider than its container and keeps its proportions
 	};
 
 #define  border_width_strings	"thin;medium;thick"

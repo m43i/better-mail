@@ -1,5 +1,5 @@
 //! Private organization of indexed messages. None of these operations modifies a server message.
-use crate::Engine;
+use crate::{Engine, comeback::Comeback};
 use mail_core::{MailError, Result, Summary, Uuid, service};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::HashMap;
@@ -77,6 +77,8 @@ pub struct Conversation {
     pub id: Uuid,
     pub name: String,
     pub pile: Pile,
+    /// Whether it returns to the inbox by itself, or already did.
+    pub comeback: Comeback,
     pub members: Vec<Member>,
 }
 impl Conversation {
@@ -122,9 +124,23 @@ impl ThreadBook {
             self.revision = next_revision();
         }
     }
-    pub fn set_pile(&mut self, id: Uuid, pile: Pile) {
+    /// Files a conversation, returning to the inbox at `until` in Unix milliseconds. Without a
+    /// time this ends a return it was waiting for or had made.
+    pub fn set_pile(&mut self, id: Uuid, pile: Pile, until: Option<i64>) {
+        self.place(id, pile, until.map_or(Comeback::None, Comeback::At));
+    }
+    /// The user dealt with a returned conversation; it is ordinary inbox mail again.
+    pub fn end_comeback(&mut self, id: Uuid) {
+        if let Some(thread) = self.threads.get(&id)
+            && thread.comeback == Comeback::Back
+        {
+            self.place(id, thread.pile, Comeback::None);
+        }
+    }
+    fn place(&mut self, id: Uuid, pile: Pile, comeback: Comeback) {
         if let Some(thread) = self.threads.get_mut(&id) {
             thread.pile = pile;
+            thread.comeback = comeback;
             self.revision = next_revision();
         }
     }
@@ -196,15 +212,16 @@ impl FromIterator<Conversation> for ThreadBook {
         book
     }
 }
-/// A mailbox snapshot includes complete conversations for loaded rows, filed or tagged mail, and
-/// the mail Focus lists: unread inbox messages and starred messages in any folder.
+/// A mailbox snapshot includes complete conversations for loaded rows, filed, returned or tagged
+/// mail, and the mail Focus lists: unread inbox messages and starred messages in any folder.
 pub enum ConversationScope {
     All,
     Mailbox(Vec<MessageKey>),
 }
 pub enum ThreadEdit {
     Rename(String),
-    File(Pile),
+    /// File, and return to the inbox at a time in Unix milliseconds if there is one.
+    File(Pile, Option<i64>),
     MergeInto(Uuid),
     MoveMessage(MessageKey, Uuid),
     Split(MessageKey),
@@ -247,6 +264,7 @@ impl Engine {
             .map_err(db)?;
         let rules = crate::rules::for_inbox(&tx, account, folder)?;
         let screen = crate::screener::Screen::load(&tx, account, folder)?;
+        let incoming_folder = crate::rules::is_inbox(&tx, account, folder)?;
         let account = account.to_string();
         if complete_folder {
             let ids: Vec<_> = items.iter().map(|m| &m.id).collect();
@@ -308,6 +326,9 @@ impl Engine {
                 tx.query_row("SELECT initial_pile FROM pending_filing WHERE account=? AND folder=? AND remote=?",
                     params![account,folder,item.id],|r|r.get(0)).optional().map_err(db)?
             };
+            if new_in_folder && !created {
+                crate::comeback::return_on_reply(&tx, incoming_folder, item, &thread)?;
+            }
             let complete = if new_in_folder || pending.is_some() {
                 let incoming = crate::rules::Incoming {
                     account: &account,
@@ -424,7 +445,7 @@ impl Engine {
     }
 
     pub fn conversation_snapshot(&self, scope: &ConversationScope) -> Result<ThreadBook> {
-        const SELECT: &str = "SELECT t.id,t.title,t.pile,m.account,m.folder,m.remote,m.data FROM thread_messages m JOIN threads t ON t.id=m.thread";
+        const SELECT: &str = "SELECT t.id,t.title,t.pile,m.account,m.folder,m.remote,m.data,t.returns_at,t.returned_at FROM thread_messages m JOIN threads t ON t.id=m.thread";
         let mut book = ThreadBook::default();
         let mut stmt;
         let mut rows = match scope {
@@ -441,6 +462,7 @@ impl Engine {
                 stmt=self.db.prepare(&format!("{SELECT} WHERE m.thread IN (
                     SELECT v.thread FROM json_each(?1) j JOIN thread_messages v ON v.account=json_extract(j.value,'$[0]') AND v.folder=json_extract(j.value,'$[1]') AND v.remote=json_extract(j.value,'$[2]')
                     UNION SELECT id FROM threads WHERE pile!='inbox'
+                    UNION SELECT id FROM threads WHERE returned_at IS NOT NULL
                     UNION SELECT thread FROM conversation_tags
                     UNION SELECT thread FROM thread_messages INDEXED BY starred_messages WHERE json_extract(CAST(data AS TEXT),'$.starred')=1
                     UNION SELECT m.thread {UNREAD_INBOX}
@@ -466,6 +488,7 @@ impl Engine {
                 .map_err(service("Conversation message"))?;
             let name = row.get(1).map_err(db)?;
             let pile = Pile::from_key(&row.get::<_, String>(2).map_err(db)?);
+            let comeback = Comeback::stored(row.get(7).map_err(db)?, row.get(8).map_err(db)?);
             let members = &mut book
                 .threads
                 .entry(id)
@@ -473,6 +496,7 @@ impl Engine {
                     id,
                     name,
                     pile,
+                    comeback,
                     members: vec![],
                 })
                 .members;
@@ -515,22 +539,7 @@ impl Engine {
                     params![title.trim(), source],
                 )
                 .map_err(db)?,
-            ThreadEdit::File(pile) => {
-                let changed = tx
-                    .execute(
-                        "UPDATE threads SET pile=? WHERE id=?",
-                        params![pile.key(), source],
-                    )
-                    .map_err(db)?;
-                if changed > 0 {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO manually_filed_threads(thread) VALUES(?)",
-                        [&source],
-                    )
-                    .map_err(db)?;
-                }
-                changed
-            }
+            ThreadEdit::File(pile, until) => file(&tx, &source, pile, until)?,
             ThreadEdit::MergeInto(target) => {
                 let target = target.to_string();
                 tx.execute(
@@ -560,6 +569,23 @@ impl Engine {
         }
         tx.commit().map_err(db)
     }
+}
+/// Files a conversation by hand, which filing rules respect from then on.
+fn file(tx: &Transaction<'_>, thread: &str, pile: Pile, until: Option<i64>) -> Result<usize> {
+    let changed = tx
+        .execute(
+            "UPDATE threads SET pile=?,returns_at=?,returned_at=NULL WHERE id=?",
+            params![pile.key(), until, thread],
+        )
+        .map_err(db)?;
+    if changed > 0 {
+        tx.execute(
+            "INSERT OR IGNORE INTO manually_filed_threads(thread) VALUES(?)",
+            [thread],
+        )
+        .map_err(db)?;
+    }
+    Ok(changed)
 }
 // Keep the destination identifiable even if the incoming message is newer and has an unrelated subject.
 fn keep_destination_title(tx: &Transaction<'_>, target: &str) -> Result<()> {

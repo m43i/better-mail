@@ -62,8 +62,14 @@ pub enum BulkMenu {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Filing {
     Pile(Pile),
+    /// A pile, and when the conversations return to the inbox, in Unix milliseconds. Unlike
+    /// [`Filing::Pile`], this also changes or ends the return of conversations already there.
+    PileUntil(Pile, Option<i64>),
     Tag(Uuid),
-    Folder { account: Uuid, folder: String },
+    Folder {
+        account: Uuid,
+        folder: String,
+    },
     Archive,
     Trash,
     Read(bool),
@@ -72,7 +78,7 @@ pub enum Filing {
 
 impl Filing {
     fn per_conversation(&self) -> bool {
-        matches!(self, Self::Pile(_) | Self::Tag(_))
+        matches!(self, Self::Pile(_) | Self::PileUntil(..) | Self::Tag(_))
     }
     /// Whether finished rows leave the list they were chosen in.
     fn removes_rows(&self) -> bool {
@@ -89,7 +95,7 @@ impl Filing {
             },
             Self::Read(read) => Action::Read(*read),
             Self::Star(starred) => Action::Star(*starred),
-            Self::Pile(_) | Self::Tag(_) => Action::Read(true),
+            Self::Pile(_) | Self::PileUntil(..) | Self::Tag(_) => Action::Read(true),
         }
     }
 }
@@ -279,16 +285,29 @@ impl State {
             return self.focus_rows(self.timeline_limit);
         }
         if self.unified {
-            return self
-                .inbox_rows()
-                .into_iter()
-                .take(self.timeline_limit)
-                .map(|(a, mail, date, key)| ListRow {
-                    key,
-                    mail,
-                    date,
-                    address: Some(&a.email),
-                })
+            // Returned conversations come first, however old their mail is.
+            let back = self.focus();
+            let back = back.returned();
+            let grouped = self.preferences.group_by_conversation;
+            let listed_above = |key: &MessageKey| {
+                back.contains(key)
+                    || grouped && self.thread_for(key).is_some_and(|t| self.is_back(t))
+            };
+            return back
+                .iter()
+                .filter_map(|key| self.book_row(key))
+                .chain(
+                    self.inbox_rows()
+                        .into_iter()
+                        .filter(|(.., key)| !listed_above(key))
+                        .take(self.timeline_limit)
+                        .map(|(a, mail, date, key)| ListRow {
+                            key,
+                            mail,
+                            date,
+                            address: Some(&a.email),
+                        }),
+                )
                 .collect();
         }
         let Some(id) = self.active else {
@@ -604,7 +623,10 @@ impl State {
                     continue;
                 };
                 let already = match filing {
-                    Filing::Pile(pile) => self.shown_pile(thread) == *pile,
+                    Filing::Pile(pile) => self.shown_pile(thread) == *pile && !self.is_back(thread),
+                    Filing::PileUntil(pile, at) => {
+                        self.shown_pile(thread) == *pile && self.returns_at(thread) == *at
+                    }
                     Filing::Tag(tag) => self.has_tag(&TagTarget::Conversation(thread.id), *tag),
                     _ => false,
                 };
@@ -748,7 +770,12 @@ impl State {
                 };
                 for id in conversations {
                     let result = match &filing {
-                        Filing::Pile(pile) => e.edit_conversation(id, ThreadEdit::File(*pile)),
+                        Filing::Pile(pile) => {
+                            e.edit_conversation(id, ThreadEdit::File(*pile, None))
+                        }
+                        Filing::PileUntil(pile, until) => {
+                            e.edit_conversation(id, ThreadEdit::File(*pile, *until))
+                        }
                         Filing::Tag(tag) => e.set_tag(&TagTarget::Conversation(id), *tag, true),
                         _ => Ok(()),
                     };
@@ -775,7 +802,10 @@ impl State {
             .into_iter()
             .filter_map(|id| {
                 let choice = match plan.filing {
-                    Filing::Pile(pile) => crate::mail_edits::Choice::Pile(id, pile),
+                    Filing::Pile(pile) => crate::mail_edits::Choice::Pile(id, pile, None),
+                    Filing::PileUntil(pile, until) => {
+                        crate::mail_edits::Choice::Pile(id, pile, until)
+                    }
                     Filing::Tag(tag) => {
                         crate::mail_edits::Choice::Tag(TagTarget::Conversation(id), tag, true)
                     }
@@ -862,10 +892,16 @@ impl State {
         let mut parts = Vec::new();
         if done > 0 {
             let headline = match &plan.filing {
-                Filing::Pile(pile) => Some(format!(
+                Filing::Pile(pile) | Filing::PileUntil(pile, None) => Some(format!(
                     "{} {}",
                     Label::MovedTo.get(),
                     crate::ui::pile_label(*pile).get()
+                )),
+                Filing::PileUntil(pile, Some(at)) => Some(format!(
+                    "{} {} · {}",
+                    Label::MovedTo.get(),
+                    crate::ui::pile_label(*pile).get(),
+                    crate::comeback::returns(*at)
                 )),
                 Filing::Tag(tag) => self
                     .tags

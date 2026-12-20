@@ -278,7 +278,9 @@ impl State {
         };
         let id = thread.id;
         let choice = match &edit {
-            ThreadEdit::File(pile) => Some(crate::mail_edits::Choice::Pile(id, *pile)),
+            ThreadEdit::File(pile, until) => {
+                Some(crate::mail_edits::Choice::Pile(id, *pile, *until))
+            }
             ThreadEdit::Rename(name) => {
                 Some(crate::mail_edits::Choice::Rename(id, name.trim().into()))
             }

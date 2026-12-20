@@ -3,6 +3,7 @@
 use super::components::*;
 use crate::ui::select::LightDismiss;
 use crate::{
+    comeback::{Anchor, Target},
     i18n::Label as L,
     selection::{BulkMenu, DropTarget, Filing, MailDrag, Place, SPRING_LOAD},
     state::State,
@@ -210,6 +211,13 @@ pub(super) fn actions(s: &State, p: Palette) -> El {
         })
         .disabled(none)
     };
+    let later = |key: &'static str, name: L, glyph: &'static rune::Icon, pile: Pile| {
+        icon_button(p, key, name, glyph, move |s| {
+            s.open_return_menu(pile, Target::Selection, Anchor::Control(key))
+        })
+        .has_popup(rune::HasPopup::Menu)
+        .disabled(none)
+    };
     let menu = |key: &'static str, name: L, glyph: &'static rune::Icon, kind: BulkMenu| {
         let open = s.selection.menu == Some(kind);
         icon_button(p, key, name, glyph, move |s| {
@@ -241,18 +249,8 @@ pub(super) fn actions(s: &State, p: Palette) -> El {
         .child(file("bulk-archive", L::Archive, &INBOX, Filing::Archive))
         .child(file("bulk-trash", L::Trash, &TRASH, Filing::Trash))
         .child(el().w(1.).h(18.).mx(3.).fill(p.line))
-        .child(file(
-            "bulk-later",
-            L::ReplyLater,
-            &CLOCK,
-            Filing::Pile(Pile::ReplyLater),
-        ))
-        .child(file(
-            "bulk-aside",
-            L::SetAside,
-            &BOOKMARK,
-            Filing::Pile(Pile::SetAside),
-        ))
+        .child(later("bulk-later", L::ReplyLater, &CLOCK, Pile::ReplyLater))
+        .child(later("bulk-aside", L::SetAside, &BOOKMARK, Pile::SetAside))
         .child(menu(
             "bulk-tag",
             L::AddTag,

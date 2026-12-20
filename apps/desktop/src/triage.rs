@@ -1,9 +1,13 @@
-//! Power through new: open each unread message of Focus or Inboxes in turn and decide on it.
-use crate::state::{Action, Screen, State};
+//! Power through: open each returned conversation and unread message of Focus (or the unread ones
+//! of Inboxes) in turn and decide on it: archive, delete, move, file for later, or go on.
+use crate::{
+    mail_edits::Choice,
+    state::{Action, Screen, State},
+};
 use mail_core::Summary;
 use mail_engine::threads::{MessageKey, Pile};
 
-/// The unread messages captured when the session started, so arriving mail cannot reorder it.
+/// The messages captured when the session started, so arriving mail cannot reorder it.
 /// Each is checked again against the open list before it opens.
 pub struct Triage {
     pub queue: Vec<MessageKey>,
@@ -30,24 +34,27 @@ impl Triage {
 }
 
 /// What to do with the open message before moving on.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Step {
-    /// Mark it read.
+    /// Mark it read. A returned conversation is done.
     Next,
-    /// Leave it unread.
+    /// Leave it as it was, for the next session.
     Skip,
-    File(Pile),
+    /// File it, and return it to the inbox at a time in Unix milliseconds if there is one.
+    File(Pile, Option<i64>),
+    /// Archive, delete or move it.
+    Remove(Action),
 }
 
 impl State {
-    /// The unread messages Power through would step through from the open list, newest first.
-    /// Empty outside Focus and Inboxes. Inboxes lists messages rather than conversations here,
-    /// so older unread replies count even when a conversation starts with read mail.
+    /// The messages Power through would step through from the open list, in its order. Empty
+    /// outside Focus and Inboxes. Inboxes lists messages rather than conversations here, so older
+    /// unread replies count even when a conversation starts with read mail.
     pub fn power_through_queue(&self) -> Vec<MessageKey> {
         if !self.inbox_view_open() {
             Vec::new()
         } else if self.in_focus() {
-            self.focus().unread.clone()
+            self.focus().queue.clone()
         } else {
             self.inbox_messages(false)
                 .filter(|(_, m, _, _)| !m.read)
@@ -61,7 +68,7 @@ impl State {
         if !self.inbox_view_open() {
             0
         } else if self.in_focus() {
-            self.focus().unread.len()
+            self.focus().queue.len()
         } else {
             self.inbox_messages(false)
                 .filter(|(_, m, ..)| !m.read)
@@ -69,15 +76,14 @@ impl State {
         }
     }
 
-    /// A queued message as the open list shows it now, if it is still unread there, with the
+    /// A queued message as the open list shows it now, if it still waits there, with the
     /// key to open it under: in Focus another label of a Gmail message can stand in for the
     /// queued one.
-    fn still_unread(&self, key: &MessageKey) -> Option<(MessageKey, Summary)> {
+    fn still_queued(&self, key: &MessageKey) -> Option<(MessageKey, Summary)> {
         if !self.inbox_view_open() {
             None
         } else if self.in_focus() {
-            self.focus_unread_message(key)
-                .map(|(key, mail)| (key, mail.clone()))
+            self.focus_step(key).map(|(key, mail)| (key, mail.clone()))
         } else {
             self.inbox_messages(false)
                 .find(|(.., k)| k == key)
@@ -113,7 +119,7 @@ impl State {
     }
 
     /// Opens the current entry as the list shows it now, passing over messages that were read,
-    /// filed or removed meanwhile. While other work holds the app the entry waits.
+    /// dealt with, filed or removed meanwhile. While other work holds the app the entry waits.
     fn open_triage(&mut self) {
         let busy = self.busy.is_some();
         if let Some(triage) = &mut self.triage {
@@ -127,7 +133,7 @@ impl State {
                 self.clear_reader();
                 return;
             };
-            if let Some((key, mail)) = self.still_unread(&key) {
+            if let Some((key, mail)) = self.still_queued(&key) {
                 if let Some(triage) = &mut self.triage {
                     triage.queue[triage.position] = key.clone();
                 }
@@ -172,18 +178,26 @@ impl State {
             .or(self.reader.opening.as_ref())
             .filter(|_| self.selected_key.as_ref() == Some(&key) && !self.selecting());
         let open = shown.map(|mail| mail.read);
+        let (thread, back) = self
+            .thread_for(&key)
+            .map_or((None, false), |t| (Some(t.id), self.is_back(t)));
         let read = match step {
             Step::Next if open != Some(true) => Some(true),
             // Opening may have marked it read. Skipping keeps it new: it was unread when it
-            // opened.
-            Step::Skip if open == Some(true) => Some(false),
+            // opened, unless it is queued because it returned.
+            Step::Skip if open == Some(true) && !back => Some(false),
             _ => None,
         };
-        let thread = match step {
-            Step::File(pile) => self.thread_for(&key).map(|t| (t.id, pile)),
+        let choice = thread.and_then(|id| match step {
+            Step::File(pile, until) => Some(Choice::Pile(id, pile, until)),
+            Step::Next if back => Some(Choice::Pile(id, Pile::Inbox, None)),
+            _ => None,
+        });
+        let removal = match step {
+            Step::Remove(action) => Some(action),
             _ => None,
         };
-        if read.is_none() && thread.is_none() {
+        if read.is_none() && choice.is_none() && removal.is_none() {
             self.advance_triage();
             return;
         }
@@ -193,16 +207,43 @@ impl State {
             self.open_triage();
             return;
         }
+        if let Some(action) = removal {
+            // Goes on by itself once the message leaves, so a declined or pointless change
+            // (asking before a permanent deletion, archiving an archived message) stays here.
+            self.change_at(key, action);
+            return;
+        }
         if let Some(read) = read {
             self.change_at(key, Action::Read(read));
         }
-        if let Some((id, pile)) = thread {
-            self.save_choice(crate::mail_edits::Choice::Pile(id, pile));
+        if let Some(choice) = choice {
+            self.save_choice(choice);
         }
         self.advance_triage();
     }
 
-    /// Single-key triage while the reader or its controls have focus.
+    /// Whether Power through is at this message.
+    pub fn stepping_at(&self, key: &MessageKey) -> bool {
+        self.triage.as_ref().and_then(Triage::current) == Some(key)
+    }
+
+    /// Archives, deletes or moves the message the reader shows, going on to the next one during
+    /// Power through.
+    pub fn remove_open_message(&mut self, action: Action) {
+        match self.selected_key.clone() {
+            Some(key) if self.stepping_at(&key) => self.triage(Step::Remove(action)),
+            Some(_) => self.change(action),
+            None => {}
+        }
+    }
+
+    /// Asks which folder the open message moves to.
+    pub fn open_move(&mut self) {
+        self.folder_filter = Default::default();
+        self.screen = Screen::Move;
+    }
+
+    /// Single-key steps while the reader or its controls have focus.
     pub fn triage_key(&mut self, event: &rune::KeyEvent) -> bool {
         use rune::Key;
         let drafting = self
@@ -229,10 +270,23 @@ impl State {
             Key::Text(t) => match t.to_lowercase().as_str() {
                 "j" => Step::Next,
                 "s" => Step::Skip,
-                "l" => Step::File(Pile::ReplyLater),
-                "a" => Step::File(Pile::SetAside),
+                "e" => Step::Remove(Action::Archive),
+                "d" | "#" => Step::Remove(Action::Trash),
+                "m" => {
+                    self.open_move();
+                    return true;
+                }
+                "l" => {
+                    self.file_open_message(Pile::ReplyLater);
+                    return true;
+                }
+                "a" => {
+                    self.file_open_message(Pile::SetAside);
+                    return true;
+                }
                 _ => return false,
             },
+            Key::Delete | Key::Backspace => Step::Remove(Action::Trash),
             _ => return false,
         };
         self.triage(step);

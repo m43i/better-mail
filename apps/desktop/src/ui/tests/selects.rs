@@ -373,6 +373,7 @@ fn a_conversations_letters_should_open_on_the_letter_being_read() {
         id: mail_core::Uuid::from_u128(99),
         name: String::new(),
         pile: Pile::Inbox,
+        comeback: Default::default(),
         members,
     };
     // The first entry files the inbox copy under the conversation, as the engine does for
@@ -395,7 +396,7 @@ fn a_conversations_letters_should_open_on_the_letter_being_read() {
 fn a_menu_should_highlight_only_the_action_the_keyboard_moved_to() {
     let mut rt = reader();
     press(&mut rt, "more-mail-actions");
-    let (x, y) = rt.find("trash").expect("Trash");
+    let (x, y) = rt.find("remind-mail").expect("New reminder");
     rt.pointer_move(x, y);
     for _ in 0..10 {
         rt.frame(1. / 60.);
@@ -412,9 +413,9 @@ fn a_menu_should_highlight_only_the_action_the_keyboard_moved_to() {
         .into_iter()
         .filter(|e| e.hover > 0.5)
         .filter_map(|e| e.key)
-        .filter(|k| ["move", "trash", "read-flag"].contains(&k.as_str()))
+        .filter(|k| ["remind-mail", "read-flag"].contains(&k.as_str()))
         .collect();
-    assert_eq!(lit, ["move"]);
+    assert_eq!(lit, ["read-flag"]);
 }
 
 #[test]

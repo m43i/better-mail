@@ -259,8 +259,9 @@ impl Source {
         }
         self.html.push('>');
         if tag == "head" {
+            // `stretch` fits pictures into the pane without squeezing small ones in table cells.
             self.html.push_str(
-                "<style>body{margin:0;font:15px sans-serif}img,a{max-width:100%}</style>",
+                "<style>body{margin:0;font:15px sans-serif}img{max-width:stretch}a{max-width:100%}</style>",
             );
         }
         if matches!(

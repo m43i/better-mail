@@ -46,7 +46,7 @@ fn focus_leaves_out_read_unstarred_mail_and_conversations_filed_elsewhere() {
         .thread_for(&key(a, "Inbox", "2"))
         .map(|t| t.id)
         .expect("thread");
-    s.book.set_pile(later, Pile::ReplyLater);
+    s.book.set_pile(later, Pile::ReplyLater, None);
     assert_eq!(listed(&s), ["1", "7", "8"]);
 }
 
@@ -61,9 +61,9 @@ fn reading_a_message_takes_it_out_of_focus() {
 fn a_starred_message_stays_in_focus_once_read_and_leaves_when_unstarred() {
     let (mut s, a, b) = focus();
     s.change_at(key(a, "Inbox", "1"), Action::Read(true));
-    assert_eq!(listed(&s), ["1", "2", "7", "8"]);
+    assert_eq!(listed(&s), ["2", "7", "1", "8"], "now among the starred");
     s.change_at(key(b, "Archive", "8"), Action::Star(false));
-    assert_eq!(listed(&s), ["1", "2", "7"]);
+    assert_eq!(listed(&s), ["2", "7", "1"]);
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn taking_a_conversation_out_of_set_aside_takes_it_out_of_focus() {
         .thread_for(&key(a, "Archive", "7"))
         .map(|t| t.id)
         .expect("thread");
-    s.save_choice(Choice::Pile(aside, Pile::Inbox));
+    s.save_choice(Choice::Pile(aside, Pile::Inbox, None));
     assert_eq!(listed(&s), ["1", "2", "8"]);
 }
 
@@ -256,7 +256,7 @@ fn a_failed_read_during_power_through_marks_and_files_nothing() {
     s.selected_key = Some(current.clone());
     s.selected = None;
     s.triage(crate::triage::Step::Next);
-    s.triage(crate::triage::Step::File(Pile::SetAside));
+    s.triage(crate::triage::Step::File(Pile::SetAside, None));
     assert_eq!(s.focus_unread(), 2, "nothing was marked read");
     let thread = s.thread_for(&current).expect("in the book");
     assert_eq!(s.shown_pile(thread), Pile::Inbox, "nothing was filed");
@@ -369,6 +369,7 @@ fn add_copies(s: &mut State, pile: Pile, copies: &[(MessageKey, bool, bool)]) {
             id: Uuid::from_u128(300),
             name: String::new(),
             pile,
+            comeback: Default::default(),
             members: vec![member],
         }])
         .collect();
@@ -504,14 +505,14 @@ fn archiving_a_starred_gmail_message_keeps_it_in_focus_under_its_other_label() {
     );
     let ticket = s.stage_message(&inbox, &Action::Archive);
     assert_eq!(
-        s.focus().rows.iter().find(|k| k.id == "g1"),
-        Some(&label),
+        listed_keys(&s).into_iter().find(|k| k.id == "g1"),
+        Some(label.clone()),
         "while pending"
     );
     s.finish_message(ticket, &inbox, &Action::Archive, true);
     assert_eq!(
-        s.focus().rows.iter().find(|k| k.id == "g1"),
-        Some(&label),
+        listed_keys(&s).into_iter().find(|k| k.id == "g1"),
+        Some(label.clone()),
         "once archived"
     );
 }

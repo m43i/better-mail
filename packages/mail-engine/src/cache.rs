@@ -583,6 +583,7 @@ impl Engine {
             change,
             Change::Permanent | Change::Move(_) | Change::Trash | Change::Archive
         ) {
+            crate::comeback::dealt_with(&tx, &account, folder, message)?;
             tx.execute(
                 "DELETE FROM cache WHERE account=? AND kind='letter' AND (folder=? OR ?4) AND resource=?3",
                 params![account, folder, message,all_labels],
@@ -619,8 +620,8 @@ impl Engine {
     }
 }
 
-/// Keeps a message Focus shows in its destination (starred, in a Set aside conversation, or
-/// unread in an inbox) findable after the server moved it. A Gmail message keeps its ID under the new label, so its
+/// Keeps a message Focus shows in its destination (starred, in a Set aside conversation or
+/// one that will return, or unread in an inbox) findable after the server moved it. A Gmail message keeps its ID under the new label, so its
 /// entry is copied there. Elsewhere the moved copy has a new ID only the destination knows, so
 /// that folder is scanned again, and until then its account doesn't count as indexed.
 fn follow_move(
@@ -633,7 +634,7 @@ fn follow_move(
 ) -> Result<()> {
     let kept = "FROM thread_messages m JOIN threads t ON t.id=m.thread
         WHERE m.account=?1 AND m.folder=?2 AND m.remote=?3
-        AND (json_extract(CAST(m.data AS TEXT),'$.starred')=1 OR t.pile='aside'
+        AND (json_extract(CAST(m.data AS TEXT),'$.starred')=1 OR t.pile='aside' OR t.returns_at IS NOT NULL
             OR ?5 AND json_extract(CAST(m.data AS TEXT),'$.read')=0)";
     let sql = if labels {
         format!(

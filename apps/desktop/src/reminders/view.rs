@@ -241,7 +241,7 @@ fn item(s: &State, p: Palette, r: &Reminder, agenda: bool, grouped: bool) -> El 
     }
     let mut due = String::new();
     if let Some(date) = r.date
-        && !agenda
+        && (!agenda || grouped)
         && (!grouped || date < today)
     {
         due = date_label(date, today);
@@ -311,7 +311,14 @@ fn item(s: &State, p: Palette, r: &Reminder, agenda: bool, grouped: bool) -> El 
                     lines.py(3.).hover(p.hover).radius(5.),
                     format!("reminder-{id}"),
                     &r.title,
-                    move |s| s.edit_reminder(id),
+                    move |s| {
+                        // The day overview edits in place, over the Mail page.
+                        if s.screen == Screen::Mail {
+                            s.open_reminder_editor(id);
+                        } else {
+                            s.edit_reminder(id);
+                        }
+                    },
                 ))
                 .children(r.message.as_deref().cloned().map(|link| {
                     icon_button(
@@ -404,6 +411,42 @@ pub(crate) fn agenda(s: &State, p: Palette, day: NaiveDate) -> El {
         );
     for r in items {
         body = body.child(agenda_item(s, p, r));
+    }
+    body
+}
+
+/// What is due today or overdue, for the day overview, with a way to add one.
+pub(crate) fn overview(s: &State, p: Palette) -> El {
+    let today = Local::now().date_naive();
+    let mut items: Vec<_> = s
+        .reminders
+        .book
+        .items
+        .iter()
+        .filter(|r| Filter::Today.accepts(r, today))
+        .collect();
+    items.sort_by_key(|r| (r.date, r.time.is_none(), r.time));
+    let mut body = col().key("overview-reminders").w_full().child(
+        row()
+            .w_full()
+            .pl(8.)
+            .pt(6.)
+            .center_y()
+            .child(
+                label(L::Reminders.get(), CAPTION, p.muted)
+                    .role("heading")
+                    .grow(1.),
+            )
+            .child(icon_button(
+                p,
+                "overview-add-reminder",
+                L::NewReminder,
+                &PLUS,
+                State::new_reminder,
+            )),
+    );
+    for r in items {
+        body = body.child(item(s, p, r, true, true));
     }
     body
 }

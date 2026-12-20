@@ -242,7 +242,7 @@ fn delivery_and_drafts_should_remain_scoped_to_their_account() -> Result<()> {
     let source = book.containing(&source_key).unwrap().id;
     engine.edit_conversation(target, ThreadEdit::Rename("Winter issue".into()))?;
     engine.edit_conversation(source, ThreadEdit::MoveMessage(source_key.clone(), target))?;
-    engine.edit_conversation(target, ThreadEdit::File(Pile::ReplyLater))?;
+    engine.edit_conversation(target, ThreadEdit::File(Pile::ReplyLater, None))?;
     drop(engine);
     let mut engine = Engine::open_at(directory.path())?;
     engine.messages(sender.id, "INBOX", "", None)?;
