@@ -77,7 +77,7 @@ fn rules_scope_and_precedence_survive_restart_and_respect_manual_filing() {
         book.containing(&key(personal, "INBOX", "a")).unwrap().pile,
         Pile::SetAside
     );
-    e.edit_conversation(current.id, ThreadEdit::File(Pile::Inbox))
+    e.edit_conversation(current.id, ThreadEdit::File(Pile::Inbox, None))
         .unwrap();
     drop(e);
     let mut e = Engine::open_at(dir.path()).unwrap();

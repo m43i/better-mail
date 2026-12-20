@@ -2,6 +2,7 @@
 use super::components::*;
 use crate::ui::select::LightDismiss;
 use crate::{
+    comeback::{Anchor, Target},
     i18n::Label as L,
     state::{Action, Screen, State},
 };
@@ -20,6 +21,12 @@ glyph!(FILTER_LINES, "M3 5h18l-7 8v5l-4 2v-7z");
 glyph!(COPY, "M8 8h12v13H8z M15 5V3H4v13h1");
 glyph!(EXTERNAL, "M14 3h7v7 M21 3l-9 9 M10 5H4v15h15v-7");
 glyph!(CHECKED, "m5 12 4 4L19 6");
+
+/// The piles that keep a conversation for later; each asks when it returns.
+const PILES: [(&str, L, &Icon, Pile); 2] = [
+    ("context-later", L::ReplyLater, &CLOCK, Pile::ReplyLater),
+    ("context-aside", L::SetAside, &BOOKMARK, Pile::SetAside),
+];
 
 pub(crate) struct MessageMenu {
     key: MessageKey,
@@ -164,18 +171,6 @@ fn selection_actions(s: &State, p: Palette, count: usize) -> El {
             &STAR,
             Filing::Star(star),
         ),
-        (
-            "context-later",
-            L::ReplyLater,
-            &CLOCK,
-            Filing::Pile(Pile::ReplyLater),
-        ),
-        (
-            "context-aside",
-            L::SetAside,
-            &BOOKMARK,
-            Filing::Pile(Pile::SetAside),
-        ),
         ("context-archive", L::Archive, &INBOX, Filing::Archive),
         ("context-trash", L::Trash, &TRASH, Filing::Trash),
     ] {
@@ -185,6 +180,14 @@ fn selection_actions(s: &State, p: Palette, count: usize) -> El {
         }));
     }
     list = list.child(separator(p));
+    for (key, name, glyph, pile) in PILES {
+        list = list.child(item(p, key, name.get(), glyph, move |s| {
+            if let Some(menu) = s.message_menu.take() {
+                let anchor = Anchor::Point(menu.point, menu.return_to);
+                s.open_return_menu(pile, Target::Selection, anchor);
+            }
+        }));
+    }
     for (key, name, glyph, kind) in [
         ("context-tags", L::AddTag, &super::tags::TAG, BulkMenu::Tag),
         ("context-move", L::Move, &FOLDER, BulkMenu::Move),
@@ -290,18 +293,19 @@ fn actions(s: &State, p: Palette, menu: &MessageMenu) -> El {
         ));
     if let Some(thread) = s.thread_for(&menu.key) {
         list = list.child(separator(p));
-        for (pile, key, name, glyph) in [
-            (Pile::ReplyLater, "context-later", L::ReplyLater, &CLOCK),
-            (Pile::SetAside, "context-aside", L::SetAside, &BOOKMARK),
-        ] {
-            let (destination, name) = if s.shown_pile(thread) == pile {
-                (Pile::Inbox, L::ToInbox)
-            } else {
-                (pile, name)
-            };
+        for (key, name, glyph, pile) in PILES {
             list = list.child(item(p, key, name.get(), glyph, move |s| {
                 if let Some(menu) = s.message_menu.take() {
-                    s.edit_thread_for(&menu.key, ThreadEdit::File(destination));
+                    let anchor = Anchor::Point(menu.point, menu.return_to);
+                    s.open_return_menu(pile, Target::Message(menu.key), anchor);
+                }
+            }));
+        }
+        let pile = s.shown_pile(thread);
+        if matches!(pile, Pile::ReplyLater | Pile::SetAside) {
+            list = list.child(item(p, "context-inbox", L::ToInbox.get(), &INBOX, |s| {
+                if let Some(menu) = s.message_menu.take() {
+                    s.edit_thread_for(&menu.key, ThreadEdit::File(Pile::Inbox, None));
                 }
             }));
         }

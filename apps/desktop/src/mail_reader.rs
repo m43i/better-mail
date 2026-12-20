@@ -208,6 +208,8 @@ pub(crate) struct Reader {
     pub pending: Option<Arc<()>>,
     /// The list row being opened, shown as the reader's header until the body is ready.
     pub opening: Option<Summary>,
+    /// Whether the open message was unread when it opened.
+    pub opened_unread: bool,
     network: Arc<NetworkReads>,
 }
 
@@ -217,6 +219,7 @@ impl State {
         self.reader.document = None;
         self.reader.pending = None;
         self.reader.opening = None;
+        self.reader.opened_unread = false;
         self.selected = None;
         self.selected_key = None;
         self.reader_images = Default::default();
@@ -240,7 +243,9 @@ impl State {
             item.read = opening.read;
             item.starred = opening.starred;
         }
-        if self.screen != Screen::Mail || self.selected_key.as_ref() != Some(&key) {
+        if !matches!(self.screen, Screen::Mail | Screen::Move)
+            || self.selected_key.as_ref() != Some(&key)
+        {
             return;
         }
         match result {
@@ -304,6 +309,7 @@ impl State {
         let token = Arc::new(());
         let request = Arc::downgrade(&token);
         self.reader.pending = Some(token);
+        self.reader.opened_unread = !item.read;
         self.reader.opening = Some(item.clone());
         let viewport = (self.reader.viewport_width, self.reader.viewport_scale);
         let network = self.reader.network.clone();

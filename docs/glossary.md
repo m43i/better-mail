@@ -2,7 +2,8 @@
 
 - An **in-app banner** announces new mail while Better Mail has focus. A **desktop notification** comes from the operating system.
 - **Inboxes** is the Mail view combining messages from every account's inbox in newest-first order.
-- **Focus** is the Mail view the app opens on and the sidebar lists first: unread inbox mail, conversations in Set aside and starred mail from every account, newest first. Mail leaves it once read (unless set aside or starred), unstarred or taken out of Set aside, but the open message stays until another opens. An empty Focus is inbox zero.
+- **Focus** is the Mail view the app opens on and the sidebar lists first: in sections, conversations that returned to the inbox, new (unread) inbox mail, conversations in Set aside without a return time, and starred mail, from every account and newest first in each. Mail leaves it once dealt with, read (unless returned, set aside or starred), unstarred or taken out of Set aside, but the open message stays until another opens. An empty Focus is inbox zero.
+- The **day overview** takes the reading pane while no message is open: the next appointment with its way to join, the rest of today's appointments, and reminders due today or overdue. Shortly before an appointment, while a message is open, one line above the message list announces it.
 - **Account** identifies one configured mailbox and its credentials.
 - **Folder** is a provider mailbox, label or virtual collection within an account.
 - **Local draft** is an editable outgoing message stored on this device for one sending account.
@@ -11,9 +12,10 @@
 - An **appointment alert** is a notification at or before an appointment's start. A **guest** is someone the organizer invites to an appointment. Their reply can be accepted, tentative, declined or still pending.
 - **Conversation** is a private grouping of messages. Its display title, membership and filing state belong to this client.
 - **Reply later** holds conversations awaiting a reply. **Set aside** holds conversations kept for reference.
+- A **return time** can go with either: the conversation then waits in its pile and comes back to the inbox at that time, or earlier when a new message arrives in it. It is then a **returned** conversation, listed first in Focus and Inboxes until it is done, filed, moved, archived or deleted.
 - **Screener** holds conversations started by unfamiliar senders in an account that screens new senders. **Screened out** keeps mail from senders you declined. Neither changes the server.
 - **Sender decision** remembers whether a sender's new conversations go to the inbox or Screened out.
-- **Power through new** steps through the unread messages Focus or Inboxes lists, one message at a time. It shows above the list only when there is unread mail to step through.
+- **Power through** steps through the returned conversations and unread messages Focus lists, or the unread messages of Inboxes, one at a time, with every way to deal with one at hand: archive, delete, move, set aside, reply later, skip or next. It shows above the list only when there is something to step through.
 - **Local appointment** is an editable calendar event saved on the device. Provider appointments appear in the same calendar views. A **calendar collection** is one named calendar on a connected account.
 - **Tag** is a named color saved on this device that marks conversations and appointments. Provider labels, categories and calendars are separate and unchanged.
 - **Selection** is the set of message-list rows chosen together with Ctrl/Cmd-click, Shift-click, Ctrl/Cmd+A, Shift+arrow keys or the context menu's Select; chosen rows show it on their card, and Escape clears it. **Bulk actions** and dragging rows onto a pile, tag or account folder in the sidebar file the whole selection.

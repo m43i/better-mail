@@ -6,6 +6,8 @@
   "scripts": {
     "build": "turbo run build",
     "build:release": "turbo run build:release --filter=better-mail-desktop",
+    "build:quick": "turbo run build:quick --filter=better-mail-desktop",
+    "build:perf": "turbo run build:perf --filter=better-mail-desktop",
     "bundle:macos": "bun scripts/bundle-macos.ts",
     "dev": "turbo run dev --filter=better-mail-desktop",
     "dev:desktop": "bun run dev",

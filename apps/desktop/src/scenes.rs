@@ -184,6 +184,7 @@ pub fn mailbox(s: &mut State) {
                     id: Uuid::from_u128(10 + u128::from(message.id.as_bytes()[0])),
                     name: String::new(),
                     pile: Pile::Inbox,
+                    comeback: Default::default(),
                     members,
                 }
             })
@@ -416,15 +417,10 @@ pub fn calendar(s: &mut State) {
         timed
             .into_iter()
             .map(|(offset, time, minutes, title, place, source, tag)| {
-                (
-                    d + Days::new(offset),
-                    time,
-                    minutes,
-                    title,
-                    place,
-                    source,
-                    tag,
-                )
+                // This week's appointments stay in it when today is late in the week.
+                let late = offset < 7 && d + Days::new(offset) >= monday + Days::new(7);
+                let day = if late { monday } else { d } + Days::new(offset);
+                (day, time, minutes, title, place, source, tag)
             })
             .chain(relative.into_iter().map(
                 |(offset, time, minutes, title, place, source, tag)| {
@@ -661,6 +657,7 @@ pub fn screener(s: &mut State) {
             id: Uuid::from_u128(200 + n as u128),
             name: String::new(),
             pile,
+            comeback: Default::default(),
             members: vec![Member {
                 key: MessageKey {
                     account,
@@ -747,11 +744,120 @@ pub fn focus(s: &mut State) {
                 id: Uuid::from_u128(100 + u128::from(id.as_bytes()[0])),
                 name: String::new(),
                 pile,
+                comeback: Default::default(),
                 members: vec![Member::new(key, mail)],
             }])
             .collect();
     }
     open_unread(s);
+}
+
+/// Focus with a conversation that returned to the inbox and two that will return, one of them
+/// tomorrow morning.
+pub fn focus_returns(s: &mut State) {
+    use mail_engine::{
+        comeback::Comeback,
+        threads::{Conversation, Member, MessageKey, Pile},
+    };
+    focus(s);
+    let account = s.accounts[0].id;
+    let tomorrow = crate::comeback::choices()
+        .into_iter()
+        .find(|(name, _)| matches!(name, crate::i18n::Label::Tomorrow));
+    let Some((_, next)) = tomorrow else {
+        return;
+    };
+    let last = next + 3 * 24 * 60 * 60 * 1000;
+    let mut book: Vec<Conversation> = s.book.conversations().cloned().collect();
+    for (n, (from, subject, snippet, pile, comeback)) in [
+        (
+            "Jonas Weber <jonas@example.org>",
+            "Contract for the exhibition space",
+            "Could you send the signed copy back by Friday?",
+            Pile::Inbox,
+            Comeback::Back,
+        ),
+        (
+            "Lea Park <lea@example.org>",
+            "Train tickets for Lisbon",
+            "The prices drop again at the start of the week.",
+            Pile::SetAside,
+            Comeback::At(next),
+        ),
+        (
+            "Coastal Review <desk@example.org>",
+            "Questions about the interview",
+            "Here are the three questions we still have for you.",
+            Pile::ReplyLater,
+            Comeback::At(last),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("r{n}");
+        let key = MessageKey {
+            account,
+            folder: "Inbox".into(),
+            id: id.clone(),
+        };
+        let mail = Summary {
+            id,
+            from: from.into(),
+            to: "alex@example.org".into(),
+            subject: subject.into(),
+            snippet: snippet.into(),
+            date: format!("2026-12-0{}T09:15:00Z", 3 - n),
+            read: true,
+            ..Default::default()
+        };
+        book.push(Conversation {
+            id: Uuid::from_u128(300 + n as u128),
+            name: String::new(),
+            pile,
+            comeback,
+            members: vec![Member::new(key, mail)],
+        });
+    }
+    s.book = book.into_iter().collect();
+    open_unread(s);
+}
+
+/// Power through asking when the open conversation should return.
+pub fn return_menu(s: &mut State) {
+    focus_returns(s);
+    s.triage = Some(crate::triage::Triage::new(s.power_through_queue()));
+    s.file_open_message(mail_engine::threads::Pile::SetAside);
+}
+
+/// An order confirmation whose line items put a small picture beside text that takes the rest.
+pub fn order_mail(s: &mut State) {
+    mailbox(s);
+    let Some((_, letter)) = &mut s.selected else {
+        return;
+    };
+    let item = |name: &str, price: &str| {
+        format!(
+            r##"<tr style="width:100%"><td style="padding-bottom:15px"><table style="border-spacing:0;border-collapse:collapse"><tr>
+            <td><img src="cid:coast-inks@example.org" align="left" width="60" height="60" style="margin-right:15px;border-radius:8px;border:1px solid #e5e5e5"></td>
+            <td style="width:100%"><span style="font-size:16px;font-weight:600;line-height:1.4;color:#555">{name}</span><br><span style="font-size:14px;color:#999">Black</span></td>
+            <td style="white-space:nowrap"><p style="color:#555;line-height:150%;font-size:16px;font-weight:600;margin:0 0 0 15px" align="right">{price}</p></td></tr></table></td></tr>"##
+        )
+    };
+    let template = format!(
+        r##"<html><head><style>.row {{width:100%}}</style></head><body style="margin:0;background:#fff;font-family:Arial,sans-serif">
+        <table class="row" style="width:100%;border-spacing:0"><tr><td align="center"><table style="width:560px;text-align:left"><tr><td>
+        <h3 style="font-weight:normal;font-size:20px;margin:0 0 25px">Order summary</h3></td></tr></table>
+        <table style="width:560px;text-align:left"><tr><td><table class="row" style="width:100%">{}{}</table></td></tr></table></td></tr></table></body></html>"##,
+        item(
+            "Walking pad with remote, foldable, 1 to 6 km/h × 1",
+            "€189.00"
+        ),
+        item("Silicone oil × 2", "€12.00"),
+    );
+    s.reader.document = crate::ui::html_mail::Document::parse(&template, &mut s.reader_images);
+    letter.html = Some(template);
+    letter.themed_html_version = 0;
 }
 
 /// Opens the newest unread message the list shows, as Power through would.

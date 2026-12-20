@@ -14,8 +14,8 @@ impl State {
         self.edits.changed();
         if success {
             match choice {
-                Choice::Pile(id, pile) => {
-                    self.book.set_pile(id, pile);
+                Choice::Pile(id, pile, until) => {
+                    self.book.set_pile(id, pile, until);
                     if self.unified
                         && self.tags.mail.is_none()
                         && self
@@ -61,16 +61,32 @@ impl State {
             name
         }
     }
-    pub(crate) fn shown_pile(&self, thread: &mail_engine::threads::Conversation) -> Pile {
+    fn shown_place(&self, thread: &mail_engine::threads::Conversation) -> (Pile, Comeback) {
         self.edits
             .choices
             .iter()
             .rev()
-            .find_map(|(_, c)| match c {
-                Choice::Pile(id, pile) if *id == thread.id => Some(*pile),
-                _ => None,
-            })
-            .unwrap_or(thread.pile)
+            .find_map(|(_, c)| c.place(thread.id))
+            .unwrap_or((thread.pile, thread.comeback))
+    }
+    pub(crate) fn shown_pile(&self, thread: &mail_engine::threads::Conversation) -> Pile {
+        self.shown_place(thread).0
+    }
+    /// When a filed conversation returns to the inbox by itself, in Unix milliseconds.
+    pub(crate) fn returns_at(&self, thread: &mail_engine::threads::Conversation) -> Option<i64> {
+        match self.shown_place(thread).1 {
+            Comeback::At(at) => Some(at),
+            Comeback::None | Comeback::Back => None,
+        }
+    }
+    /// Whether a conversation returned to the inbox and still waits to be dealt with. Moving,
+    /// archiving or deleting one of its messages deals with it, as filing it again does.
+    pub(crate) fn is_back(&self, thread: &mail_engine::threads::Conversation) -> bool {
+        self.shown_place(thread) == (Pile::Inbox, Comeback::Back)
+            && !thread
+                .members
+                .iter()
+                .any(|m| m.copies().any(|(key, _)| self.edits.removing(key)))
     }
     pub(crate) fn has_tag(&self, target: &TagTarget, tag: Uuid) -> bool {
         self.edits
@@ -116,8 +132,8 @@ impl State {
         }
         self.write_mail(
             move |e| match choice {
-                Choice::Pile(id, pile) => {
-                    e.edit_conversation(id, mail_engine::threads::ThreadEdit::File(pile))
+                Choice::Pile(id, pile, until) => {
+                    e.edit_conversation(id, mail_engine::threads::ThreadEdit::File(pile, until))
                 }
                 Choice::Rename(id, name) => {
                     e.edit_conversation(id, mail_engine::threads::ThreadEdit::Rename(name))

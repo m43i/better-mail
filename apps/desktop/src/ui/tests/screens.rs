@@ -109,7 +109,7 @@ fn a_menu_choice_that_switches_screens_should_leave_no_menu_behind() {
     crate::scenes::mailbox(&mut s);
     let mut rt = runtime(s, 1180.);
     press(&mut rt, "more-mail-actions");
-    switches_at_once(&mut rt, "move", &[], &["more-mail-actions-list"]);
+    switches_at_once(&mut rt, "remind-mail", &[], &["more-mail-actions-list"]);
 }
 
 #[test]

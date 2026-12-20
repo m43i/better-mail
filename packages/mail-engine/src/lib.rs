@@ -5,6 +5,7 @@ mod delivery;
 pub use delivery::DeliveryReceipt;
 mod cache;
 mod calendar;
+pub mod comeback;
 pub mod history;
 mod local_calendar;
 mod search;

@@ -2,13 +2,14 @@ use super::components::*;
 use super::folders::SEND as SENT_FOLDER;
 use super::selection::{Look, decorate, drop_target, look};
 use super::threads::*;
+use crate::focus::Section;
 use crate::selection::{DropTarget, Place};
 use crate::{
     i18n::Label as L,
     state::{Action, Screen, State},
 };
 use mail_core::{Draft, ReplyMode, SpecialFolder};
-use mail_engine::threads::{MessageKey, Pile, ThreadEdit};
+use mail_engine::threads::{MessageKey, Pile};
 use rune::{Color, El, TextStyle, col, el, icon, row};
 glyph!(BOLT, "M13 3 5 14h6l-1 7 8-11h-6z");
 glyph!(
@@ -17,6 +18,9 @@ glyph!(
 );
 
 pub(super) const COMPACT_WIDTH: f32 = 870.;
+/// The panes beside the reader in a wide window.
+const SIDEBAR_WIDTH: f32 = 232.;
+const LIST_WIDTH: f32 = 316.;
 
 impl State {
     fn reading_mail(&self) -> bool {
@@ -46,7 +50,12 @@ pub fn workspace(s: &State, p: Palette, width: f32) -> El {
     if !compact && s.selected_rows().len() > 1 {
         panes = panes.child(super::selection::summary(s, p));
     } else if !compact || (!show_folders && reading) {
-        panes = panes.child(reader(s, p, compact));
+        let side = if compact {
+            0.
+        } else {
+            SIDEBAR_WIDTH + LIST_WIDTH
+        };
+        panes = panes.child(reader(s, p, compact, width - side));
     }
     let mut root = col()
         .key("mail-shell")
@@ -260,7 +269,7 @@ fn sidebar(s: &State, p: Palette, compact: bool) -> El {
     let inboxes_active = s.inbox_view_open() && !focus_active;
     let sidebar = col()
         .key("sidebar")
-        .w(232.)
+        .w(SIDEBAR_WIDTH)
         .h_full()
         .fill(p.side)
         .border_sides([0., 1., 0., 0.], p.rule)
@@ -476,6 +485,52 @@ fn pile_link(s: &State, p: Palette, pile: Pile, key: &str) -> El {
         None => link,
     }
 }
+/// Names a section of Focus above its first row.
+fn section_heading(p: Palette, section: Section, count: usize, first: bool) -> El {
+    let (key, name) = match section {
+        Section::Back => ("focus-back", L::BackNow),
+        Section::New => ("focus-new", L::NewMailSection),
+        Section::Aside => ("focus-aside", L::SetAside),
+        Section::Starred => ("focus-starred", L::FilterStarred),
+    };
+    row()
+        .key(key)
+        .w_full()
+        .px(12.)
+        .pt(if first { 4. } else { 14. })
+        .pb(4.)
+        .gap(6.)
+        .center_y()
+        .role("heading")
+        .child(label(name.get(), CAPTION, p.muted).truncate().shrink())
+        .child(label(count.to_string(), FIGURE, p.faint))
+}
+/// When the next conversation returns by itself, opening the pile it waits in.
+fn next_return(s: &State, p: Palette) -> Option<El> {
+    let waiting = s.waiting()?;
+    let text = format!(
+        "{}: {}",
+        L::NextReturn.get(),
+        crate::comeback::returns(waiting.next)
+    );
+    Some(press(
+        row()
+            .w_full()
+            .min_h(34.)
+            .mt(10.)
+            .px(12.)
+            .gap(8.)
+            .center_y()
+            .radius(8.)
+            .hover(p.hover)
+            .child(icon(&CLOCK, 14.).color(p.faint))
+            .child(label(&text, META, p.muted).truncate().grow(1.).min_w(0.))
+            .child(label(waiting.count.to_string(), FIGURE, p.faint)),
+        "next-return",
+        &text,
+        move |s| s.show_pile(waiting.pile),
+    ))
+}
 /// Inbox zero: what an empty Focus says instead of "No messages".
 fn focus_empty(p: Palette) -> El {
     col()
@@ -494,8 +549,8 @@ fn focus_empty(p: Palette) -> El {
                 .align(rune::Align::Center),
         )
 }
-/// Power through new as a labelled bar under the list header, with the number of unread
-/// messages it steps through. It shows only when there is something to power through.
+/// Power through as a labelled bar under the list header, with the number of messages it steps
+/// through. It shows only when there is something to power through.
 fn power_through_bar(s: &State, p: Palette) -> Option<El> {
     if s.triage.is_some() || s.selecting() {
         return None;
@@ -694,8 +749,23 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
             }
         }
         let shown = rows.len();
+        let focus = s.focus();
+        // New mail alone needs no heading: the list is already called Focus.
+        let headed = focus
+            .rows
+            .iter()
+            .any(|(section, _)| *section != Section::New);
+        let mut section = None;
         for row in rows {
+            let starts = focus.section(&row.key).filter(|at| Some(*at) != section);
+            if let Some(at) = starts.filter(|_| headed) {
+                list = list.child(section_heading(p, at, focus.count(at), section.is_none()));
+            }
+            section = starts.or(section);
             list = list.child(entry(s, p, row.key, row.mail, row.date, row.address));
+        }
+        if s.filters.applied == Default::default() {
+            list = list.children(next_return(s, p));
         }
         list = account_warnings(s, p, list);
         if shown >= s.timeline_limit && s.focus().rows.len() > s.timeline_limit {
@@ -756,6 +826,13 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
         .border_sides([0., 1., 0., 0.], p.rule)
         .child(title)
         .children(selecting.then(|| super::selection::actions(s, p)))
+        .children(
+            // The day overview says it already, when the reader has room for it.
+            (compact || s.reading_mail())
+                .then(|| crate::calendar::overview::announcement(s, p))
+                .flatten()
+                .map(|line| row().w_full().px(8.).pb(8.).child(line)),
+        )
         .children(power_through_bar(s, p))
         .children(super::mail_search::chips(s, p).map(|chips| col().px(12.).pb(10.).child(chips)))
         .child(scroll(list).grow(1.))
@@ -763,7 +840,7 @@ fn message_list(s: &State, p: Palette, compact: bool) -> El {
     if compact {
         pane.grow(1.).shrink().min_w(0.)
     } else {
-        pane.w(316.)
+        pane.w(LIST_WIDTH)
     }
 }
 fn collection_rows(s: &State, p: Palette, role: SpecialFolder, mut list: El) -> El {
@@ -908,7 +985,19 @@ fn entry(
         top =
             top.child(dot(p.accent, 7.).key(format!("unread-{account}-{}-{}", key.folder, key.id)));
     }
-    if let Some(timestamp) = date.and_then(chrono::DateTime::from_timestamp_millis) {
+    let filed = s.thread_for(&key);
+    // Focus lists returned conversations under their own heading.
+    if !s.in_focus() && filed.is_some_and(|t| s.is_back(t)) {
+        top = top.child(icon(&CLOCK, 12.).color(p.accent).help(L::BackNow.get()));
+    }
+    if let Some(at) = filed.and_then(|t| s.returns_at(t)) {
+        // What waits is read by when it returns, not by when it arrived.
+        let when = crate::comeback::returns(at);
+        let help = format!("{} {when}", L::Returns.get());
+        top = top
+            .child(icon(&CLOCK, 12.).color(p.muted))
+            .child(label(when, FIGURE, p.muted).help(help));
+    } else if let Some(timestamp) = date.and_then(chrono::DateTime::from_timestamp_millis) {
         top = top.child(label(
             s.calendar.message_date(timestamp),
             FIGURE,

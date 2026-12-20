@@ -9,7 +9,7 @@
 [![CI](https://github.com/m43i/better-mail/actions/workflows/ci.yml/badge.svg)](https://github.com/m43i/better-mail/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/m43i/better-mail?include_prereleases)](https://github.com/m43i/better-mail/releases/latest)
 
-![Better Mail: Focus, the mail that needs you, and the reader](docs/desktop.png)
+![Better Mail: Focus, the mail that needs you, and the day overview](docs/desktop.png)
 
 </div>
 
@@ -17,15 +17,16 @@
 
 - **Every account at once.** IMAP and SMTP, Gmail, Microsoft 365 and Outlook.com, Exchange Server,
   iCloud and Fastmail in one window. Start with an address; Better Mail finds the servers and the
-  sign-in. **Focus** opens on what still needs you (unread, starred and set-aside mail from every
-  account); **Inboxes** shows every account newest first. Google and Microsoft sign-in use an
+  sign-in. **Focus** opens on what still needs you (returned, unread, starred and set-aside mail from
+  every account); **Inboxes** shows every account newest first. Google and Microsoft sign-in use an
   OAuth client of your own (see [Sign-in with Google and Microsoft](#sign-in-with-google-and-microsoft))
   unless your build carries one.
 - **Your mail, sorted by you.** Conversations are yours to title and group. **Reply later** and
-  **Set aside** hold what's waiting. Use account folders for newsletters and receipts.
-  The **Screener** asks before a new sender reaches the inbox. Tags and filing rules do
-  the rest, and **Power through new** steps through what's unread. Conversations, piles, screening,
-  filing rules and tags stay on your computer and leave your server as it is.
+  **Set aside** hold what's waiting and bring it back to the inbox when you choose. Use account
+  folders for newsletters and receipts. The **Screener** asks before a new sender reaches the inbox.
+  Tags and filing rules do the rest, and **Power through** steps through what's new, with archive,
+  delete, move and later one key away. Conversations, piles, screening, filing rules and tags stay
+  on your computer and leave your server as it is.
 - **Search across views.** Press Ctrl+K or ⌘K to find saved mail, contacts, appointments, folders
   reminders and tags from any view. Choose a section to narrow results or use the sliders for detailed mail filters.
 - **Calendar and contacts.** Your accounts' calendars and address books next to your mail, with
@@ -139,7 +140,10 @@ bun run dev:desktop    # run the desktop app (dev is an alias)
 bun run test           # Rust workspace tests
 bun run lint           # clippy, formatting and the third-party list
 bun run format         # rustfmt
-bun run build          # debug build; build:release for release
+bun run build          # debug build (dev profile)
+bun run build:release  # what ships: optimized, thin LTO
+bun run build:quick    # optimized without LTO, to try near-release speed
+bun run build:perf     # build:quick with line info, for profilers
 ```
 
 To look at the UI without a window, render a scene to a PNG:

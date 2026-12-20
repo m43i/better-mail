@@ -81,6 +81,12 @@ pub struct State {
     pub expanded_accounts: std::collections::HashSet<Uuid>,
     pub timeline_limit: usize,
     pub folder_name: TextEdit,
+    /// Narrows the folders offered when moving a message.
+    pub folder_filter: TextEdit,
+    /// The open choice of when a filed conversation returns.
+    pub return_menu: Option<crate::comeback::ReturnMenu>,
+    /// The date and time typed into that menu.
+    pub return_time: crate::comeback::CustomTime,
     pub notifications: crate::notifications::Notifications,
     pub contacts: crate::contacts::Directory,
     pub reminders: crate::reminders::Reminders,
@@ -196,9 +202,11 @@ impl State {
                     Err(err) => s.notice = err.to_string(),
                 }
                 s.check_alerts();
+                s.return_due();
                 s.sync_native_calendar(true);
                 s.reload_tags();
                 s.reload_contacts();
+                s.reload_calendar();
                 s.open_accounts();
             },
         );
@@ -469,6 +477,10 @@ impl State {
             self.screen = Screen::Mail;
         }
         let ticket = self.stage_message(&key, &action);
+        // Power through goes on at once; a change the provider refuses shows the message again.
+        if action.removes() {
+            self.removed_from_triage(&key);
+        }
         if self.handle.is_none() {
             self.finish_message(ticket, &key, &action, true);
             return;
@@ -504,6 +516,11 @@ impl State {
         } else {
             Vec::new()
         };
+        if action.removes()
+            && let Some(id) = self.thread_for(key).map(|t| t.id)
+        {
+            self.book.end_comeback(id);
+        }
         for copy in std::iter::once(key).chain(&labels) {
             self.book.update_member(copy, |row| action.update_row(row));
         }
@@ -537,10 +554,7 @@ impl State {
         {
             self.clear_reader();
         }
-        if matches!(
-            action,
-            Action::Move(_) | Action::Trash | Action::Archive | Action::Permanent
-        ) {
+        if action.removes() {
             self.removed_from_triage(key);
         }
     }
@@ -895,6 +909,13 @@ impl Action {
         matches!(
             self,
             Self::Read(_) | Self::Star(_) | Self::Trash | Self::Permanent
+        )
+    }
+    /// Whether the message leaves its folder.
+    pub(crate) fn removes(&self) -> bool {
+        matches!(
+            self,
+            Self::Move(_) | Self::Archive | Self::Trash | Self::Permanent
         )
     }
     pub(crate) fn update_row(&self, row: &mut Summary) -> bool {

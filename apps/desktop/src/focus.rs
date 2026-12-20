@@ -1,5 +1,6 @@
-//! Focus: the cross-account view Better Mail opens on. It lists what still needs attention
-//! (unread inbox mail, Set aside conversations and starred mail) and empties toward inbox zero.
+//! Focus: the cross-account view Better Mail opens on. It lists what still needs attention in
+//! sections ([`Section`]): conversations that returned to the inbox, unread inbox mail, Set aside
+//! conversations without a return time, and starred mail. It empties toward inbox zero.
 //!
 //! Focus is a variant of the unified inbox view ([`InboxView`]): it refreshes the same inbox
 //! sections and reads its rows from the conversation book, whose mailbox snapshot includes the
@@ -12,11 +13,23 @@ use std::{cell::RefCell, rc::Rc};
 /// Which messages the cross-account inbox view (`unified` with [`Pile::Inbox`]) lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InboxView {
-    /// Unread inbox mail, Set aside conversations and starred mail. The app opens here.
+    /// What needs attention, in sections. The app opens here.
     #[default]
     Focus,
     /// Every inbox message, newest first.
     Inboxes,
+}
+
+/// Why Focus lists a row, in the order the sections show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Section {
+    /// Returned to the inbox and not dealt with yet.
+    Back,
+    /// Unread in the inbox.
+    New,
+    /// Set aside without a return time.
+    Aside,
+    Starred,
 }
 
 /// Focus as last projected, with what it was projected from.
@@ -30,6 +43,8 @@ pub struct FocusInputs {
     edits: u64,
     search: MailSearch,
     reading: Option<MessageKey>,
+    /// Whether the open message was unread when it opened, which keeps its row in place.
+    reading_new: bool,
     grouped: bool,
     /// Each account's ID, address, inbox folder and Trash and Spam folders.
     accounts: Vec<(Uuid, String, Option<String>, Vec<String>)>,
@@ -37,14 +52,37 @@ pub struct FocusInputs {
 
 /// Focus projected from the book and pending edits.
 pub(crate) struct FocusList {
-    /// Listed rows, newest first; one per conversation when the list groups them.
-    pub rows: Vec<MessageKey>,
-    /// Unread messages a qualifying copy of which the search accepts, newest first: what
-    /// Power through steps through and counts. The open copy, kept listed for display only,
-    /// is not among them once it no longer qualifies.
-    pub unread: Vec<MessageKey>,
-    /// Unread Focus mail before search filters: the sidebar count.
+    /// Listed rows by section, newest first in each; one per conversation when the list groups
+    /// them.
+    pub rows: Vec<(Section, MessageKey)>,
+    /// What Power through steps through and counts: the newest message of each returned
+    /// conversation, then unread messages, newest first. Of each the search accepts a
+    /// qualifying copy. The open copy, kept listed for display only, is not among them once it
+    /// no longer qualifies.
+    pub queue: Vec<MessageKey>,
+    /// Returned conversations and unread Focus mail before search filters: the sidebar count.
     pub badge: usize,
+}
+
+impl FocusList {
+    pub fn section(&self, key: &MessageKey) -> Option<Section> {
+        self.rows
+            .iter()
+            .find(|(_, row)| row == key)
+            .map(|(section, _)| *section)
+    }
+    /// How many rows a section has, shown or not.
+    pub fn count(&self, section: Section) -> usize {
+        self.rows.iter().filter(|(s, _)| *s == section).count()
+    }
+    /// The rows of returned conversations.
+    pub fn returned(&self) -> Vec<MessageKey> {
+        self.rows
+            .iter()
+            .filter(|(section, _)| *section == Section::Back)
+            .map(|(_, key)| key.clone())
+            .collect()
+    }
 }
 
 impl State {
@@ -66,23 +104,40 @@ impl State {
         self.inbox_view_open() && self.inbox_view == InboxView::Focus
     }
 
-    /// Whether a message belongs in Focus, by its conversation's pile and its current flags:
-    /// every message of a Set aside conversation, unread inbox mail, and starred mail outside
-    /// the Screener, Trash and Spam.
-    fn belongs_in_focus(&self, thread: &Conversation, key: &MessageKey, mail: &Summary) -> bool {
+    /// The section a message belongs in, by its conversation's place and its current flags, or
+    /// `None` when Focus leaves it out: a returned conversation, unread inbox mail, every message
+    /// of a Set aside conversation that does not return by itself, and starred mail. The
+    /// Screener, Trash and Spam are left out.
+    fn focus_section(
+        &self,
+        thread: &Conversation,
+        key: &MessageKey,
+        mail: &Summary,
+    ) -> Option<Section> {
         match self.shown_pile(thread) {
-            Pile::SetAside => true,
-            Pile::Screener | Pile::ScreenedOut => false,
-            pile @ (Pile::Inbox | Pile::ReplyLater) => {
-                (mail.starred && !self.discarded(key))
-                    || (pile == Pile::Inbox
-                        && !mail.read
-                        && self
-                            .sections
-                            .get(&key.account)
-                            .is_some_and(|g| g.inbox == key.folder))
+            Pile::SetAside if self.returns_at(thread).is_none() => Some(Section::Aside),
+            Pile::Screener | Pile::ScreenedOut => None,
+            Pile::Inbox if self.is_back(thread) => {
+                // Its inbox messages stand for it, so acting on the row never touches a sent or
+                // archived copy while there is one in the inbox.
+                let has_inbox_mail = thread.members.iter().any(|m| {
+                    m.copies().any(|(key, mail)| {
+                        self.in_inbox(key) && self.edits.in_book(key, mail).is_some()
+                    })
+                });
+                let stands = self.in_inbox(key) || !has_inbox_mail && !self.discarded(key);
+                stands.then_some(Section::Back)
             }
+            Pile::Inbox if !mail.read && self.in_inbox(key) => Some(Section::New),
+            _ => (mail.starred && !self.discarded(key)).then_some(Section::Starred),
         }
+    }
+
+    /// Whether a copy is in its account's inbox folder.
+    pub(crate) fn in_inbox(&self, key: &MessageKey) -> bool {
+        self.sections
+            .get(&key.account)
+            .is_some_and(|g| g.inbox == key.folder)
     }
 
     fn discarded(&self, key: &MessageKey) -> bool {
@@ -102,6 +157,7 @@ impl State {
                 .selected_key
                 .clone()
                 .filter(|_| self.selected.is_some()),
+            reading_new: self.reader.opened_unread,
             grouped: self.preferences.group_by_conversation,
             accounts: self
                 .accounts
@@ -134,11 +190,14 @@ impl State {
     fn project_focus(&self, inputs: &FocusInputs) -> FocusList {
         let mut badge = 0;
         let mut listed = Vec::new();
-        let mut unread = Vec::new();
+        let mut queue = Vec::new();
         for t in self.book.conversations() {
             let title = self.shown_title(t);
             let searched =
                 |key: &MessageKey, mail: &Summary| self.focus_search_accepts(title, key, mail);
+            let back = self.is_back(t);
+            badge += usize::from(back);
+            let mut back_queued = false;
             for m in &t.members {
                 // The copies that qualify for Focus, and the open copy, which stays listed
                 // until another opens even once it no longer qualifies.
@@ -147,31 +206,40 @@ impl State {
                     .filter_map(|(key, mail)| {
                         let mail = self.edits.in_book(key, mail)?;
                         let open = inputs.reading.as_ref() == Some(key);
-                        let belongs = self.belongs_in_focus(t, key, mail);
-                        (open || belongs).then_some((key, mail, open, belongs))
+                        let section = self.focus_section(t, key, mail);
+                        (open || section.is_some()).then_some((key, mail, open, section))
                     })
                     .collect();
-                // A message counts when an unread copy qualifies, whatever the search.
+                // A message counts when an unread copy qualifies, whatever the search. A
+                // returned conversation counts once.
                 badge += usize::from(
-                    copies
-                        .iter()
-                        .any(|(_, mail, _, belongs)| *belongs && !mail.read),
+                    !back
+                        && copies
+                            .iter()
+                            .any(|(_, mail, _, section)| section.is_some() && !mail.read),
                 );
                 // The row shows the open copy, else a copy the search accepts, unread first.
                 let shown = copies
                     .iter()
                     .filter(|(key, mail, ..)| searched(key, mail))
                     .min_by_key(|(_, mail, open, _)| (!open, mail.read));
-                if let Some(&(key, mail, ..)) = shown {
-                    listed.push((t.id, key, mail));
+                if let Some(&(key, mail, open, section)) = shown {
+                    // Reading a message does not move its row while it is open.
+                    let section = match section {
+                        Some(Section::Starred) | None if open && inputs.reading_new => Section::New,
+                        section => section.unwrap_or(Section::New),
+                    };
+                    listed.push((section, t.id, key, mail));
                 }
-                // Power through steps through a qualifying unread copy the search accepts,
-                // whichever copy the row shows: keeping the open copy listed is for display.
-                if let Some(&(key, mail, ..)) = copies
-                    .iter()
-                    .find(|(key, mail, _, belongs)| *belongs && !mail.read && searched(key, mail))
-                {
-                    unread.push((key, mail));
+                // Power through steps through a qualifying copy the search accepts, whichever
+                // copy the row shows: keeping the open copy listed is for display. One step
+                // deals with a whole returned conversation, at its newest message.
+                let step = copies.iter().find(|(key, mail, _, section)| {
+                    section.is_some() && (back || !mail.read) && searched(key, mail)
+                });
+                if let Some(&(key, mail, ..)) = step.filter(|_| !back_queued) {
+                    queue.push((!back, key, mail));
+                    back_queued = back;
                 }
             }
         }
@@ -184,42 +252,53 @@ impl State {
                 .then_with(|| a.folder.cmp(&b.folder))
                 .then_with(|| a.id.cmp(&b.id))
         };
-        listed.sort_by(|(_, a, a_mail), (_, b, b_mail)| newest_first((a, a_mail), (b, b_mail)));
-        unread.sort_by(|a, b| newest_first(*a, *b));
+        listed.sort_by(|(a_section, _, a, a_mail), (b_section, _, b, b_mail)| {
+            a_section
+                .cmp(b_section)
+                .then_with(|| newest_first((a, a_mail), (b, b_mail)))
+        });
+        queue.sort_by(|(a_new, a, a_mail), (b_new, b, b_mail)| {
+            a_new
+                .cmp(b_new)
+                .then_with(|| newest_first((a, a_mail), (b, b_mail)))
+        });
         let mut seen = std::collections::HashSet::new();
         FocusList {
             rows: listed
                 .iter()
-                .filter(|(thread, ..)| !inputs.grouped || seen.insert(*thread))
-                .map(|(_, key, _)| (*key).clone())
+                .filter(|(_, thread, ..)| !inputs.grouped || seen.insert(*thread))
+                .map(|(section, _, key, _)| (*section, (*key).clone()))
                 .collect(),
-            unread: unread.into_iter().map(|(key, _)| key.clone()).collect(),
+            queue: queue.into_iter().map(|(_, key, _)| key.clone()).collect(),
             badge,
         }
     }
 
-    /// The first `limit` rows of Focus, newest first: one per conversation (its newest Focus
-    /// message) when the list groups conversations, otherwise one per message.
+    /// The first `limit` rows of Focus by section: one per conversation (its newest message in
+    /// its first section) when the list groups conversations, otherwise one per message.
     pub(crate) fn focus_rows(&self, limit: usize) -> Vec<ListRow<'_>> {
         self.focus()
             .rows
             .iter()
             .take(limit)
-            .filter_map(|key| {
-                let (_, mail) = self.book.copy(key)?;
-                let mail = self.edits.in_book(key, mail)?;
-                Some(ListRow {
-                    key: key.clone(),
-                    mail,
-                    date: mail.timestamp_ms(),
-                    address: self
-                        .accounts
-                        .iter()
-                        .find(|a| a.id == key.account)
-                        .map(|a| a.email.as_str()),
-                })
-            })
+            .filter_map(|(_, key)| self.book_row(key))
             .collect()
+    }
+
+    /// A message in the book as a list row, with its pending edits.
+    pub(crate) fn book_row(&self, key: &MessageKey) -> Option<ListRow<'_>> {
+        let (_, mail) = self.book.copy(key)?;
+        let mail = self.edits.in_book(key, mail)?;
+        Some(ListRow {
+            key: key.clone(),
+            mail,
+            date: mail.timestamp_ms(),
+            address: self
+                .accounts
+                .iter()
+                .find(|a| a.id == key.account)
+                .map(|a| a.email.as_str()),
+        })
     }
 
     /// The other labels' copies of a Gmail message in the book: one message with one ID and
@@ -247,13 +326,14 @@ impl State {
     }
 
     /// A copy Power through can step to in Focus, as pending edits leave it: in the book,
-    /// unread, qualifying for Focus and accepted by the applied search.
-    fn focus_unread_copy(&self, key: &MessageKey) -> Option<&Summary> {
+    /// unread or of a returned conversation, qualifying for Focus and accepted by the applied
+    /// search.
+    fn focus_step_copy(&self, key: &MessageKey) -> Option<&Summary> {
         let thread = self.book.containing(key)?;
         let (_, mail) = self.book.copy(key)?;
         let mail = self.edits.in_book(key, mail)?;
-        (!mail.read
-            && self.belongs_in_focus(thread, key, mail)
+        ((!mail.read || self.is_back(thread))
+            && self.focus_section(thread, key, mail).is_some()
             && self.focus_search_accepts(self.shown_title(thread), key, mail))
         .then_some(mail)
     }
@@ -262,8 +342,8 @@ impl State {
     /// Focus happened to queue: the queued copy while it can be stepped to, otherwise another
     /// label of the same Gmail message that can (a newer label indexed meanwhile, or a new
     /// snapshot without the queued one).
-    pub(crate) fn focus_unread_message(&self, key: &MessageKey) -> Option<(MessageKey, &Summary)> {
-        if let Some(mail) = self.focus_unread_copy(key) {
+    pub(crate) fn focus_step(&self, key: &MessageKey) -> Option<(MessageKey, &Summary)> {
+        if let Some(mail) = self.focus_step_copy(key) {
             return Some((key.clone(), mail));
         }
         if !self.is_gmail(key.account) {
@@ -274,7 +354,7 @@ impl State {
             .flat_map(|t| &t.members)
             .flat_map(|m| m.copies())
             .filter(|(other, _)| other.account == key.account && other.id == key.id)
-            .find_map(|(other, _)| Some((other.clone(), self.focus_unread_copy(other)?)))
+            .find_map(|(other, _)| Some((other.clone(), self.focus_step_copy(other)?)))
     }
 
     /// Whether an account's folders are Gmail labels on one message with one ID.
@@ -284,7 +364,8 @@ impl State {
             .any(|a| a.id == account && a.provider == mail_core::Provider::Gmail)
     }
 
-    /// Unread Focus mail regardless of search filters, for the sidebar count.
+    /// Unread Focus mail and returned conversations regardless of search filters, for the
+    /// sidebar count.
     pub fn focus_unread(&self) -> usize {
         self.focus().badge
     }
@@ -313,7 +394,7 @@ impl State {
             m.copies().any(|(key, mail)| {
                 self.edits
                     .in_book(key, mail)
-                    .is_some_and(|mail| self.belongs_in_focus(thread, key, mail))
+                    .is_some_and(|mail| self.focus_section(thread, key, mail).is_some())
             })
         })
     }

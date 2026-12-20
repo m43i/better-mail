@@ -160,6 +160,7 @@ fn focus_does_not_claim_inbox_zero_while_its_last_starred_message_is_being_archi
         id: mail_core::Uuid::from_u128(1),
         name: String::new(),
         pile: mail_engine::threads::Pile::Inbox,
+        comeback: Default::default(),
         members: vec![mail_engine::threads::Member::new(starred.clone(), mail)],
     }]
     .into_iter()
@@ -244,9 +245,9 @@ fn delete_leaves_chosen_rows_alone_while_a_narrow_window_shows_the_reader() {
     assert!(rt.find("messages").is_none());
     shortcut(&mut rt, rune::Key::Delete, rune::Mods::default());
     assert!(rt.state.selection.confirm_permanent.is_none());
-    let listed = rt.state.focus().rows.clone();
+    let listed = rt.state.focus();
     for key in &chosen {
-        assert!(listed.contains(key), "{} was not trashed", key.id);
+        assert!(listed.section(key).is_some(), "{} was not trashed", key.id);
     }
 }
 

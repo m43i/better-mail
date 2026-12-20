@@ -185,7 +185,6 @@ fn mailbox_behavior_is_per_account_and_permanent_delete_requires_a_second_action
         mail_engine::DeleteBehavior::Trash
     );
     press(&mut rt, "settings-close");
-    press(&mut rt, "more-mail-actions");
     press(&mut rt, "trash");
     assert_eq!(rt.state.delete_prompt, Some(source));
     press(&mut rt, "cancel-delete");

@@ -120,6 +120,7 @@ jobs:
           bun-version-file: package.json
       - uses: Swatinem/rust-cache@v2
       - run: bun install --frozen-lockfile
+      # The `release` profile (Cargo.toml); `bundle:macos --release` below builds the same on macOS.
       - if: runner.os != 'macOS'
         run: bun run build:release
       - name: Build Linux packages

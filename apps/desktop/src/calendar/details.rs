@@ -6,7 +6,7 @@ use super::{
 use crate::{i18n::Label as L, state::State, ui::components::*};
 use mail_core::{
     Uuid,
-    calendar::{Appointment, MeetingLink, When, find_meeting_link},
+    calendar::{Appointment, MeetingLink, When},
 };
 use mail_engine::LocalAppointment;
 use rune::{El, TextStyle, Tx, col, el, icon, row};
@@ -446,10 +446,7 @@ pub(super) fn view(
     }
     card = card.children(super::invites::pending(s, p, source, event));
     // An on-device appointment's notes may hold the link when its location names the room.
-    let link = event
-        .meeting_link()
-        .or_else(|| record.and_then(|r| find_meeting_link(&r.notes)));
-    if let Some(link) = link {
+    if let Some(link) = s.join_link(event) {
         card = card.child(meeting(p, &link, narrow));
     }
     if !event.scheduling.guests.is_empty() {

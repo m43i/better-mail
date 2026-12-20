@@ -61,6 +61,14 @@ litehtml::pixel_t litehtml::render_item_image::_render(pixel_t x, pixel_t y, con
 			height *= grow;
 		}
 	}
+	// An image with a width and a height of its own keeps those proportions in a narrow container.
+	const css_length& max_width = css().get_max_width();
+	const pixel_t room = parent_width - content_offset_width();
+	if(max_width.is_predefined() && max_width.predef() == width_stretch && width > room && room > 0)
+	{
+		height *= room / width;
+		width = room;
+	}
 	m_pos.width = widths.clamp(width);
 	m_pos.height = heights.clamp(height);
 	m_pos.move_to(x + content_offset_left(), y + content_offset_top());

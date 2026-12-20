@@ -13,7 +13,7 @@ use mail_engine::{
     tags::TagColor,
 };
 use rune::TextEdit;
-pub(crate) use view::{agenda, agenda_item, lane, view};
+pub(crate) use view::{agenda, agenda_item, lane, overview, view};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Filter {
@@ -289,6 +289,11 @@ impl State {
             r.list = None;
             r.flagged = false;
             "agenda-add-reminder"
+        } else if self.screen == Screen::Mail {
+            r.date = Some(Local::now().date_naive());
+            r.list = None;
+            r.flagged = false;
+            "overview-add-reminder"
         } else {
             "new-reminder"
         };
@@ -316,6 +321,13 @@ impl State {
                     });
                 }
             }
+            self.open_reminder_editor(id);
+        }
+    }
+    /// Edits a reminder over the page that shows it.
+    fn open_reminder_editor(&mut self, id: Uuid) {
+        let item = self.reminders.book.items.iter().find(|r| r.id == id);
+        if let Some(r) = item.cloned() {
             self.reminders.editor = Some(Editor::new(Subject::Item(r), format!("reminder-{id}")));
             self.notice.clear();
         }

@@ -346,6 +346,11 @@ intrinsic_width render_item::outer_width()
 	{
 		ret.min = 0;
 	}
+	// Unlike with a percentage, only a large image gives way to what stands beside it in a table.
+	if(is_replaced && is_keyword(css.get_max_width(), width_stretch))
+	{
+		ret.min = std::min(ret.min, src_el()->get_document()->window_width() / 4);
+	}
 	if(is_fixed(css.get_min_width()))
 	{
 		const pixel_t limit = content_box(css.get_min_width());

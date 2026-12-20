@@ -5,6 +5,7 @@ pub(crate) mod gesture;
 pub(crate) mod invites;
 mod native;
 mod options;
+pub(crate) mod overview;
 pub(crate) mod picker;
 mod place_map;
 mod sidebar;
@@ -192,14 +193,19 @@ impl Calendar {
         &'a self,
         tags: &'a TagBook,
     ) -> impl Iterator<Item = &'a (Option<Uuid>, Appointment)> {
+        self.on_today()
+            .filter(move |(source, e)| self.visible(tags, *source, e))
+    }
+
+    /// Every loaded appointment of today, whichever period is in view.
+    fn on_today(&self) -> impl Iterator<Item = &(Option<Uuid>, Appointment)> {
         let today = Local::now().date_naive();
         let list = if self.range().is_some_and(|range| covers(range, today)) {
             &self.events
         } else {
             &self.today
         };
-        list.iter()
-            .filter(move |(source, e)| on_day(e, today) && self.visible(tags, *source, e))
+        list.iter().filter(move |(_, e)| on_day(e, today))
     }
 
     /// Brings the open details up to date with freshly loaded rows, unless they are being edited.

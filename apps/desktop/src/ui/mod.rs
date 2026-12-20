@@ -15,6 +15,7 @@ pub(crate) mod inline_media;
 pub(crate) mod link_prompt;
 pub(crate) mod mail_search;
 mod mailbox;
+mod return_menu;
 pub(crate) mod select;
 mod selection;
 mod sync_status;
@@ -125,7 +126,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(root);
     let root = context_menu::overlay(s, p, bounds, root);
     let root = if s.screen == Screen::Mail {
-        tags::menu_overlay(s, p, selection::menu_overlay(s, p, root))
+        let root = tags::menu_overlay(s, p, selection::menu_overlay(s, p, root));
+        return_menu::overlay(s, p, bounds, root)
     } else {
         root
     };

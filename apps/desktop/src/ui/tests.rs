@@ -3,6 +3,7 @@ mod focus;
 mod form_layout;
 mod header;
 mod reading_preferences;
+mod returns;
 mod screening;
 mod screens;
 mod selection;
@@ -89,7 +90,7 @@ fn opening_a_message_answers_with_its_list_header_while_the_body_loads() {
         .trim()
         .trim_matches('"');
     assert!(shows(sender), "sender of the opening message");
-    assert!(!shows(crate::i18n::Label::Select.get()));
+    assert!(rt.find("day-overview").is_none());
 }
 #[test]
 fn replying_should_address_the_sender_and_preserve_the_account() {

@@ -1,5 +1,6 @@
 mod calendar;
 mod collections;
+mod comeback;
 mod contacts;
 mod drafts;
 mod filing_rules;
@@ -170,6 +171,10 @@ fn main() {
             ("mail-selection", scenes::mail_selection),
             ("mail-drag", scenes::mail_drag),
             ("power-through", scenes::power_through),
+            ("focus-returns", scenes::focus_returns),
+            ("return-menu", scenes::return_menu),
+            ("order-mail", scenes::order_mail),
+            ("day-overview", calendar::overview::scene),
             ("settings-screener", |s| {
                 scenes::settings(s, settings::Tab::Mail);
                 s.screening.accounts.insert(s.accounts[0].id);
@@ -331,6 +336,7 @@ fn main() {
                 let theme_changed = s.appearance.apply_desktop_theme(desktop);
                 if minute_changed {
                     s.check_alerts();
+                    s.return_due();
                 }
                 let save_failed = s.autosave();
                 let sync = s.auto_sync_due(std::time::Instant::now());
@@ -342,7 +348,10 @@ fn main() {
                 }
                 if sync || reopened {
                     s.check_mail(!visible || reopened);
-                    if visible && s.screen == state::Screen::Calendar && s.calendar.editor.is_none()
+                    // The Mail page shows today's appointments.
+                    if visible
+                        && matches!(s.screen, state::Screen::Calendar | state::Screen::Mail)
+                        && s.calendar.editor.is_none()
                     {
                         s.reload_calendar();
                     }
@@ -355,7 +364,9 @@ fn main() {
                         || (minute_changed
                             && matches!(
                                 s.screen,
-                                state::Screen::Calendar | state::Screen::Reminders
+                                state::Screen::Calendar
+                                    | state::Screen::Reminders
+                                    | state::Screen::Mail
                             )))
             });
         }
@@ -383,6 +394,9 @@ fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     use rune::Key;
     use state::Screen;
     if ui::mail_search::shortcut(s, event, tx) {
+        return true;
+    }
+    if s.return_key(event) {
         return true;
     }
     // A prompt or popover owns the keyboard until it closes.
@@ -460,6 +474,15 @@ fn shortcut(s: &mut State, event: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     }
     match (&s.screen, &event.key) {
         (Screen::Reminders, Key::Command('n')) => s.new_reminder(),
+        // Back to the day overview. A draft window keeps Escape for itself.
+        (Screen::Mail, Key::Escape)
+            if s.message_menu.is_none()
+                && s.draft_window
+                    .is_none_or(|w| w.size == state::ComposeSize::Minimized)
+                && (s.selected.is_some() || s.reader.pending.is_some()) =>
+        {
+            s.clear_reader()
+        }
         (Screen::Mail, Key::Command('n')) => s.compose(mail_core::Draft::default()),
         (Screen::Mail, Key::Command('r'))
             if s.draft_window.is_none() && s.message_menu.is_none() =>

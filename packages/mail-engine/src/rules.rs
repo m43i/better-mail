@@ -248,7 +248,7 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
 }
 
 /// Whether this folder is the account's inbox.
-pub(super) fn is_inbox(tx: &Connection, account: Uuid, folder: &str) -> Result<bool> {
+pub(crate) fn is_inbox(tx: &Connection, account: Uuid, folder: &str) -> Result<bool> {
     if folder.eq_ignore_ascii_case("INBOX") {
         return Ok(true);
     }
